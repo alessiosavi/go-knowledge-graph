@@ -6,21 +6,17 @@ import (
 )
 
 const answerProductExample = "shop.example:123"
-const answerAlternativeExample = "shop.example:456"
-const answerMarkerRule = "Mark each product by its role in your answer. " +
-	"Use [[product_id]] for a product that answers the request. " +
-	"Use [[!alt: product_id]] for a product you suggest instead because it does not fully meet the request. " +
+const answerMarkerRule = "Use [[product_id]] for a product that answers the request. " +
 	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
-	"When making recommendations, if no candidate meets the request, say so and use no plain product marker for recommendation candidates. " +
-	"Keep plain [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
+	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
+	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
 	"even if they do not meet the request, unless the shopper excludes them. " +
 	"Place each product marker right after its name, using the full store-prefixed product_id " +
 	"(for example Example Lamp [[" + answerProductExample + "]]); " +
 	"if a product_id contains brackets, commas, spaces or a line break, use its id instead. " +
 	"Mark each passage you rely on as [[chunk id]], one marker per id. Write no other ids, hashes or links."
 
-const answerMarkerExample = "Example with placeholder ids (not real products): \"Example Lamp [[" + answerProductExample + "]] is dimmable.\" " +
-	"When nothing fully meets the request: \"None of these lamps is cordless; the closest option is Example Clip Light [[!alt: " + answerAlternativeExample + "]].\""
+const answerMarkerExample = "Example with placeholder ids (not real products): \"Example Lamp [[" + answerProductExample + "]] is dimmable.\""
 
 const answerRetrievalRules = "- When the shopper names or points to specific products, find and open each of them " +
 	"(search by name or code, or get_product by a known id) before answering.\n" +

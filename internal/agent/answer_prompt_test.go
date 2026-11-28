@@ -39,13 +39,17 @@ func TestAnswerPromptProductRoles(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, want := range []string{
 				"Use [[product_id]] for a product that answers the request.",
-				"Use [[!alt: product_id]] for a product you suggest instead because it does not fully meet the request.",
 				"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker.",
 				"Do not say a product lacks a feature unless what you read says so.",
 				"Answer in the language of the question.",
 			} {
 				if !strings.Contains(tc.prompt, want) {
 					t.Errorf("prompt missing %q", want)
+				}
+			}
+			for _, forbidden := range []string{"!alt", "alternativ", "by its role"} {
+				if strings.Contains(strings.ToLower(tc.prompt), forbidden) {
+					t.Errorf("prompt contains %q", forbidden)
 				}
 			}
 		})
@@ -59,8 +63,8 @@ func TestAnswerPromptLimitsNoMatchRuleToRecommendations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, want := range []string{
-				"When making recommendations, if no candidate meets the request, say so and use no plain product marker for recommendation candidates.",
-				"Keep plain [[product_id]] markers for products the shopper explicitly asked to compare or asked about, even if they do not meet the request, unless the shopper excludes them.",
+				"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. ",
+				"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, even if they do not meet the request, unless the shopper excludes them.",
 			} {
 				if !strings.Contains(tc.prompt, want) {
 					t.Errorf("prompt missing %q", want)
@@ -68,6 +72,9 @@ func TestAnswerPromptLimitsNoMatchRuleToRecommendations(t *testing.T) {
 			}
 			if strings.Contains(tc.prompt, "If nothing meets the request, say so and use no plain product marker.") {
 				t.Error("prompt still applies the no-match rule to all products")
+			}
+			if strings.Contains(tc.prompt, "use no plain product marker") {
+				t.Error("prompt still refers to plain product markers")
 			}
 		})
 	}
@@ -120,24 +127,18 @@ func TestAnswerPromptCitationExample(t *testing.T) {
 		{"budget-final", answerFinalPrompt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, want := range []string{
-				`"Example Lamp [[shop.example:123]] is dimmable."`,
-				"Example Clip Light [[!alt: shop.example:456]]",
-				"None of these lamps is cordless; the closest option is Example Clip Light [[!alt: shop.example:456]].",
-			} {
-				if !strings.Contains(tc.prompt, want) {
-					t.Errorf("prompt missing %q", want)
-				}
+			const want = `"Example Lamp [[shop.example:123]] is dimmable."`
+			if !strings.Contains(tc.prompt, want) {
+				t.Errorf("prompt missing %q", want)
 			}
 		})
 	}
 
 	seen := newSeenIndex()
 	seen.addProduct("graph1", "shop.example:123")
-	seen.addProduct("graph2", "shop.example:456")
 	marks := resolveMarks(answerMarkerExample, seen)
 	if !slices.Equal(marks.Products, []string{"shop.example:123"}) ||
-		!slices.Equal(marks.Alternatives, []string{"shop.example:456"}) || marks.NotReturned != 0 {
-		t.Errorf("marks = %+v, want product shop.example:123 and alternative shop.example:456 with no dropped tokens", marks)
+		len(marks.Alternatives) != 0 || marks.NotReturned != 0 {
+		t.Errorf("marks = %+v, want product shop.example:123 with no alternatives or dropped tokens", marks)
 	}
 }

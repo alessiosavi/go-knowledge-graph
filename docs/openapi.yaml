@@ -2448,15 +2448,22 @@ components:
         products:
           type: array
           maxItems: 10
-          description: Cited matches and products the shopper asked about, in first match-citation order.
+          description: |
+            Cards for products the answer cites, including matches and products
+            the shopper asked about, ordered by each product's first
+            `[[product_id]]` marker, even if it was cited earlier as an alternative.
+            Fit is unverified. A reply can include cards even when summary says
+            nothing meets the request. Read summary for the verdict.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         alternatives:
           type: array
           maxItems: 10
           description: |
-            Cited alternatives in first alternative-citation order. The two
-            lists share a limit of ten cards, with products taking priority.
+            Cards for products the model marks with `[[!alt: product_id]]`, in
+            first alternative-citation order. The answer prompt omits this
+            marker, so the list is normally empty. The two lists share a
+            limit of ten cards, with products taking priority.
             A product cited in both roles appears in products only.
           items:
             $ref: "#/components/schemas/AgentProductCard"

@@ -591,12 +591,15 @@ per turn and 4 KiB total. The caller must provide history from the same
 domain. Each request reads its own evidence.
 
 The response uses contract `gkg-answer/1`. Treat `summary` as unverified
-model text. `products` contains cards for cited matches and products the
-shopper asked about. `alternatives` contains cards for cited suggestions
-that do not fully meet the request. Both lists use the same card shape with
-released feature evidence. Each list keeps its first-citation order and the
-lists share a limit of 10 cards, with `products` taking priority. A product
-cited in both roles appears in `products` only.
+model text. `products` contains cards for products the answer cites, including
+matches and products the shopper asked about. Fit is unverified. A reply can
+include cards even when `summary` says nothing meets the request. Read `summary`
+for the verdict. `alternatives` contains cards for products the model marks with
+`[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
+normally empty. Both lists use the same card shape with released feature
+evidence. Each list keeps its first-citation order and the lists share a limit
+of 10 cards, with `products` taking priority. A product cited in both roles
+appears in `products` only.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding
