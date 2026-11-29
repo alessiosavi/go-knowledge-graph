@@ -25,7 +25,7 @@ The tool set is the same on both transports:
 | `traverse`       | walk fact edges up to two hops with direction/relation filters          |
 | `list_documents` | documents with metadata, filterable by status and domain                           |
 | `cypher`         | guarded read-only Cypher with row cap and timeout                       |
-| `get_product`    | product metadata, active-release observations, and up to three associated pages by graph ID or exact store and source product ID (`pages_missing` when none) |
+| `get_product`    | product metadata, active-release observations, and up to three associated pages (`pages_missing` when none) by graph ID or by source `product_id` with its store prefix. `store` is optional with the prefix and required for a bare `product_id`. |
 | `find_products`  | products and matching evidence by feature value or numeric bounds       |
 | `list_features`  | active-release feature definitions and per-store key settings           |
 

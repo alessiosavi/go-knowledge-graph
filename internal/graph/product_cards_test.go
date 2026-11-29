@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -88,6 +89,35 @@ CREATE (p)-[:HAS_FEATURE {source_key:'stale', release_id:'old-release', raw:'sta
 	second, ok := got.Cards[cardTestOther]
 	if len(got.Cards) != 2 || !ok || second.Features == nil || len(second.Features) != 0 || second.FeaturesOmitted != 0 {
 		t.Fatalf("unexpected batch membership or second card: size=%d second=%+v found=%t", len(got.Cards), second, ok)
+	}
+}
+
+func TestGetProductAcceptsStorePrefixedIDs(t *testing.T) {
+	const store = "shop.example"
+	st := scopedReadTestStore(t)
+	seedCardProduct(t, st, store, cardTestProduct, store, cardTestProduct, cardTestDomain)
+	wantID := productobs.ProductID(store, cardTestProduct)
+	tests := []struct {
+		name    string
+		lookup  ProductLookup
+		wantErr error
+	}{
+		{name: "prefixed product ID", lookup: ProductLookup{ProductID: cardTestProduct, SeedDomain: cardTestDomain}},
+		{name: "store and bare suffix", lookup: ProductLookup{Store: store, ProductID: "1", SeedDomain: cardTestDomain}},
+		{name: "source ID in graph ID field", lookup: ProductLookup{ID: cardTestProduct, SeedDomain: cardTestDomain}},
+		{name: "unknown product", lookup: ProductLookup{ProductID: "shop.example:missing", SeedDomain: cardTestDomain}, wantErr: ErrNotFound},
+		{name: "outside seed domain", lookup: ProductLookup{ProductID: cardTestProduct, SeedDomain: "scoped-other"}, wantErr: ErrNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := st.GetProduct(t.Context(), tc.lookup)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("GetProduct(%+v) error = %v, want %v", tc.lookup, err, tc.wantErr)
+			}
+			if tc.wantErr == nil && (got.ID != wantID || got.Store != store || got.ProductID != cardTestProduct || got.Domain != cardTestDomain) {
+				t.Errorf("GetProduct(%+v) = %+v, want product %s (%s) in %s", tc.lookup, got.Product, cardTestProduct, wantID, cardTestDomain)
+			}
+		})
 	}
 }
 

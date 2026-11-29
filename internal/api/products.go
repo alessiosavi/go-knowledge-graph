@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
@@ -46,6 +47,9 @@ func (s *Server) handleProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	if id == "" {
 		lookup.Store, lookup.ProductID = params.Get("store"), params.Get("product_id")
+	} else if strings.Contains(id, ":") {
+		writeProductReadError(w, r, graph.ErrNotFound)
+		return
 	}
 	if !s.storeOr503(w) {
 		return

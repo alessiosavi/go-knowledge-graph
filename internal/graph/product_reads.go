@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 
@@ -19,8 +20,8 @@ var (
 
 type ProductLookup struct {
 	ID        string   `json:"id,omitempty" jsonschema:"Graph product ID"`
-	Store     string   `json:"store,omitempty" jsonschema:"Store for an exact lookup by product_id"`
-	ProductID string   `json:"product_id,omitempty" jsonschema:"Full source product ID including its store prefix"`
+	Store     string   `json:"store,omitempty" jsonschema:"Required when product_id lacks its store prefix"`
+	ProductID string   `json:"product_id,omitempty" jsonschema:"Source product ID with its store prefix. A bare product ID requires store"`
 	Domain    string   `json:"domain,omitempty" jsonschema:"Optional domain slug for associated pages; empty includes all domains"`
 	WithTexts bool     `json:"with_texts,omitempty" jsonschema:"Include stored attribute texts (default false)"`
 	TextKeys  []string `json:"text_keys,omitempty" jsonschema:"Optional exact source keys to select when with_texts is true"`
@@ -29,7 +30,8 @@ type ProductLookup struct {
 }
 
 const ProductLookupDescription = "Get a product with its active feature observations and up to three associated pages. " +
-	"Provide id, or both store and the full source product_id. The optional domain filters associated pages. " +
+	"Provide id or a store-prefixed product_id with optional store. A bare product_id requires store. " +
+	"The optional domain filters associated pages. " +
 	"Set with_texts to read stored attribute texts and text_keys to filter by exact source key. Checked means the key is in the active release."
 
 type Product struct {
@@ -102,16 +104,33 @@ RETURN properties(p) AS product, CASE WHEN s.domain IS NOT NULL THEN s.domain EL
        properties(f) AS feature, properties(e) AS edge
 ORDER BY f.id, e.source_key`
 
+func resolveProductLookup(lookup ProductLookup) (id, store, productID string, err error) {
+	id, store, productID = lookup.ID, lookup.Store, lookup.ProductID
+	switch {
+	case id == "" && productID == "", id != "" && (store != "" || productID != ""):
+		return "", "", "", fmt.Errorf("%w: provide id alone or use product_id with optional store", ErrProductReadInput)
+	case id != "" && !strings.Contains(id, ":"):
+		return id, "", "", nil
+	case id != "":
+		productID = id
+	}
+	if store == "" {
+		store, err = productobs.ImportIdentityPrefix(productID)
+		if err != nil {
+			return "", "", "", fmt.Errorf("%w: product_id needs a valid store prefix or an explicit store", ErrProductReadInput)
+		}
+	} else if prefix := store + ":"; !strings.HasPrefix(productID, prefix) {
+		productID = prefix + productID
+	}
+	return productobs.ProductID(store, productID), store, productID, nil
+}
+
 // GetProduct reads the product, active observations, and direct pages in one
 // snapshot and resolves derived page-key matches against a subsequent snapshot.
 func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDetail, error) {
-	id := lookup.ID
-	switch {
-	case id != "" && lookup.Store == "" && lookup.ProductID == "":
-	case id == "" && lookup.Store != "" && lookup.ProductID != "":
-		id = productobs.ProductID(lookup.Store, lookup.ProductID)
-	default:
-		return ProductDetail{}, fmt.Errorf("%w: provide id or both store and product_id", ErrProductReadInput)
+	id, store, productID, err := resolveProductLookup(lookup)
+	if err != nil {
+		return ProductDetail{}, err
 	}
 	if lookup.Domain != "" && !ValidDomain(lookup.Domain) {
 		return ProductDetail{}, fmt.Errorf("%w: invalid domain slug", ErrProductReadInput)
@@ -119,9 +138,9 @@ func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDe
 	var out ProductDetail
 	var domain string
 	pages := newProductPageSelection(productPageLimit)
-	err := s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
+	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		rows, err := txRows(ctx, tx, getProductQuery, map[string]any{
-			"id": id, "store": lookup.Store, "product": lookup.ProductID, "seed_domain": lookup.SeedDomain,
+			"id": id, "store": store, "product": productID, "seed_domain": lookup.SeedDomain,
 		})
 		if err != nil {
 			return err

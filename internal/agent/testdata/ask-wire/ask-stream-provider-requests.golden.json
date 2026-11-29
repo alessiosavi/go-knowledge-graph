@@ -253,7 +253,7 @@
         "type": "function",
         "function": {
           "name": "get_product",
-          "description": "Get a product with its active feature observations and up to three associated pages. Provide id, or both store and the full source product_id. The optional domain filters associated pages. Set with_texts to read stored attribute texts and text_keys to filter by exact source key. Checked means the key is in the active release. The agent returns up to eight texts. See texts_omitted for the number omitted. Pages include via (ref, url, page in precedence order), chunk_ids (up to three passage IDs in sequence order), and chunk_count. pages_missing means no associated pages were found. pages_partial means page-key coverage is unknown and pages_missing is false. with_mentions defaults to true and includes passages from done documents with exact matches for the product's catalogue_code or product_reference. Domain also filters passages. Retrieval is approximate: it can miss splits inside stored codes (151L-Z, A-B12345, TC 2SL), fullwidth forms, case-mapping differences (ß, İ) and tokens of 40 bytes or more; mentions_partial means search limits or skipped clauses may have left matches unchecked. mentions_error means mentions could not be computed (index_too_large, index_unavailable or search_unavailable); the product itself is still returned. Use gkg products mentions-scan for the complete offline scan. Within the result budget, the tool retains the first page and mention when present. It drops additional mentions and pages before trimming features. See mentions_omitted_for_budget, pages_omitted_for_budget and features_omitted for the counts.",
+          "description": "Get a product with its active feature observations and up to three associated pages. Provide id or a store-prefixed product_id with optional store. A bare product_id requires store. The optional domain filters associated pages. Set with_texts to read stored attribute texts and text_keys to filter by exact source key. Checked means the key is in the active release. The agent returns up to eight texts. See texts_omitted for the number omitted. Pages include via (ref, url, page in precedence order), chunk_ids (up to three passage IDs in sequence order), and chunk_count. pages_missing means no associated pages were found. pages_partial means page-key coverage is unknown and pages_missing is false. with_mentions defaults to true and includes passages from done documents with exact matches for the product's catalogue_code or product_reference. Domain also filters passages. Retrieval is approximate: it can miss splits inside stored codes (151L-Z, A-B12345, TC 2SL), fullwidth forms, case-mapping differences (ß, İ) and tokens of 40 bytes or more; mentions_partial means search limits or skipped clauses may have left matches unchecked. mentions_error means mentions could not be computed (index_too_large, index_unavailable or search_unavailable); the product itself is still returned. Use gkg products mentions-scan for the complete offline scan. Within the result budget, the tool retains the first page and mention when present. It drops additional mentions and pages before trimming features. See mentions_omitted_for_budget, pages_omitted_for_budget and features_omitted for the counts.",
           "parameters": {
             "properties": {
               "domain": {
@@ -272,11 +272,11 @@
                 "type": "integer"
               },
               "product_id": {
-                "description": "Full source product ID including its store prefix",
+                "description": "Source product ID with its store prefix. A bare product ID requires store",
                 "type": "string"
               },
               "store": {
-                "description": "Store for an exact lookup by product_id",
+                "description": "Required when product_id lacks its store prefix",
                 "type": "string"
               },
               "text_keys": {
@@ -655,7 +655,7 @@
         "type": "function",
         "function": {
           "name": "get_product",
-          "description": "Get a product with its active feature observations and up to three associated pages. Provide id, or both store and the full source product_id. The optional domain filters associated pages. Set with_texts to read stored attribute texts and text_keys to filter by exact source key. Checked means the key is in the active release. The agent returns up to eight texts. See texts_omitted for the number omitted. Pages include via (ref, url, page in precedence order), chunk_ids (up to three passage IDs in sequence order), and chunk_count. pages_missing means no associated pages were found. pages_partial means page-key coverage is unknown and pages_missing is false. with_mentions defaults to true and includes passages from done documents with exact matches for the product's catalogue_code or product_reference. Domain also filters passages. Retrieval is approximate: it can miss splits inside stored codes (151L-Z, A-B12345, TC 2SL), fullwidth forms, case-mapping differences (ß, İ) and tokens of 40 bytes or more; mentions_partial means search limits or skipped clauses may have left matches unchecked. mentions_error means mentions could not be computed (index_too_large, index_unavailable or search_unavailable); the product itself is still returned. Use gkg products mentions-scan for the complete offline scan. Within the result budget, the tool retains the first page and mention when present. It drops additional mentions and pages before trimming features. See mentions_omitted_for_budget, pages_omitted_for_budget and features_omitted for the counts.",
+          "description": "Get a product with its active feature observations and up to three associated pages. Provide id or a store-prefixed product_id with optional store. A bare product_id requires store. The optional domain filters associated pages. Set with_texts to read stored attribute texts and text_keys to filter by exact source key. Checked means the key is in the active release. The agent returns up to eight texts. See texts_omitted for the number omitted. Pages include via (ref, url, page in precedence order), chunk_ids (up to three passage IDs in sequence order), and chunk_count. pages_missing means no associated pages were found. pages_partial means page-key coverage is unknown and pages_missing is false. with_mentions defaults to true and includes passages from done documents with exact matches for the product's catalogue_code or product_reference. Domain also filters passages. Retrieval is approximate: it can miss splits inside stored codes (151L-Z, A-B12345, TC 2SL), fullwidth forms, case-mapping differences (ß, İ) and tokens of 40 bytes or more; mentions_partial means search limits or skipped clauses may have left matches unchecked. mentions_error means mentions could not be computed (index_too_large, index_unavailable or search_unavailable); the product itself is still returned. Use gkg products mentions-scan for the complete offline scan. Within the result budget, the tool retains the first page and mention when present. It drops additional mentions and pages before trimming features. See mentions_omitted_for_budget, pages_omitted_for_budget and features_omitted for the counts.",
           "parameters": {
             "properties": {
               "domain": {
@@ -674,11 +674,11 @@
                 "type": "integer"
               },
               "product_id": {
-                "description": "Full source product ID including its store prefix",
+                "description": "Source product ID with its store prefix. A bare product ID requires store",
                 "type": "string"
               },
               "store": {
-                "description": "Store for an exact lookup by product_id",
+                "description": "Required when product_id lacks its store prefix",
                 "type": "string"
               },
               "text_keys": {

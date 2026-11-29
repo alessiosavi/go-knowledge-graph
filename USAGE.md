@@ -1861,7 +1861,8 @@ retain `measurements.json`.
 ### Read products and features
 
 ```sh
-curl -s 'http://localhost:8080/v1/products?store=example.test&product_id=example.test%3A42'
+curl -s 'http://localhost:8080/v1/products?product_id=example.test%3A42'
+curl -s 'http://localhost:8080/v1/products?store=example.test&product_id=42'
 curl -s 'http://localhost:8080/v1/products/stores'
 curl -s 'http://localhost:8080/v1/features'
 curl -s 'http://localhost:8080/v1/products/search' -H 'Content-Type: application/json' \
@@ -1869,6 +1870,11 @@ curl -s 'http://localhost:8080/v1/products/search' -H 'Content-Type: application
 ```
 
 Use `GET /v1/products/{id}` when you have a graph product ID from search.
+Use `GET /v1/products?product_id=example.test%3A42` when you have a source ID
+with its store prefix. This returns HTTP 200 for an existing product and HTTP
+404 for a missing product. A bare `product_id` requires `store`, which supplies
+the prefix.
+
 Both lookups return product metadata and a `features` array with raw
 observations and their feature revisions. Feature edges appear only when
 their release ID matches the active release. After activation, a product
@@ -1975,10 +1981,10 @@ size to continue. A change to any of these parameters, a release activation,
 or a watermark change in the searched scope invalidates the cursor. Start
 again without it after HTTP 400 with `error: stale_cursor`.
 
-MCP clients can call `get_product` with `id` or `store` and `product_id`,
-`find_products` with the search fields above, and `list_features` with
-empty arguments. Large `find_products` pages are available in
-`structuredContent`.
+MCP clients can call `get_product` with `id` or a store-prefixed `product_id`.
+A bare `product_id` requires `store`. Call `find_products` with the search
+fields above and `list_features` with empty arguments. Large `find_products`
+pages are available in `structuredContent`.
 
 #### Catalogue passages for a product
 

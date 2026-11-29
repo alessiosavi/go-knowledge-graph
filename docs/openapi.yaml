@@ -653,16 +653,19 @@ paths:
       tags: [products]
       operationId: lookupProduct
       summary: >-
-        Look up a product by exact store and source ID with active feature observations and up to three associated pages
+        Look up a product by source ID with active feature observations and up to three associated pages
+      description: >-
+        A valid store-prefixed product_id without store returns HTTP 200 when the product exists or HTTP 404 when it is missing.
       parameters:
         - name: store
           in: query
-          required: true
+          required: false
+          description: Required when product_id lacks its store prefix.
           schema: { type: string }
         - name: product_id
           in: query
           required: true
-          description: Full source product ID, including its store prefix.
+          description: Source product ID. When store is supplied, its prefix is added to a bare product ID.
           schema: { type: string }
         - $ref: "#/components/parameters/ProductPageDomain"
         - $ref: "#/components/parameters/WithProductMentions"

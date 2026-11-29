@@ -270,8 +270,8 @@ func toolDefs() []toolDef {
 				"type": "object",
 				"properties": map[string]any{
 					"id":             map[string]any{"type": "string", "description": "Graph product ID"},
-					"store":          map[string]any{"type": "string", "description": "Store for an exact lookup by product_id"},
-					"product_id":     map[string]any{"type": "string", "description": "Full source product ID including its store prefix"},
+					"store":          map[string]any{"type": "string", "description": "Required when product_id lacks its store prefix"},
+					"product_id":     map[string]any{"type": "string", "description": "Source product ID with its store prefix. A bare product ID requires store"},
 					"domain":         map[string]any{"type": "string", "description": "Optional domain slug for associated pages and passages within the request scope. A domain outside the request scope is rejected."},
 					"with_texts":     map[string]any{"type": "boolean", "default": false, "description": "Include stored attribute texts"},
 					"text_keys":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional exact source keys to read with with_texts"},

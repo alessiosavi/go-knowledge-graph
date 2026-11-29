@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -93,23 +94,30 @@ func TestProductMentionReadScale(t *testing.T) {
 	f := newPushFixture(t)
 	ctx := t.Context()
 	const code = "mention-scale-code"
+	const batchSize = 1000
 	f.query(`MATCH (s:ProductStore {store:$store}) DETACH DELETE s`, map[string]any{"store": pushStore})
 	f.query(`CREATE (:FeatureRev {id:'catalogue_code', key:$key})`, map[string]any{"key": code})
 	for storeIdx := range 2 {
 		store := fmt.Sprintf("mention-scale-%d.test", storeIdx)
 		f.query(`CREATE (:ProductStore {store:$store, domain:$domain, product_count:10000})`,
 			map[string]any{"store": store, "domain": fmt.Sprintf("mention-scale-%d", storeIdx)})
-		for start := 0; start < 10000; start += 1000 {
+		for start := 0; start < 10000; start += batchSize {
+			rows := make([]map[string]any, batchSize)
+			for offset := range rows {
+				i := start + offset
+				productID := store + ":" + strconv.Itoa(i)
+				rows[offset] = map[string]any{"i": i, "id": productobs.ProductID(store, productID), "product_id": productID}
+			}
 			f.query(`MATCH (f:FeatureRev {key:$key})
-				UNWIND range($start, $end) AS i
-				WITH f, i, $store + ':' + toString(i) AS id, 'QZ' + toString($j) + 'X' + toString(i) + 'Y' AS code
-				CREATE (p:Product {id:id, store:$store, product_id:id, title:'Scale fixture product'})
+				UNWIND $rows AS row
+				WITH f, row, 'QZ' + toString($j) + 'X' + toString(row.i) + 'Y' AS code
+				CREATE (p:Product {id:row.id, store:$store, product_id:row.product_id, title:'Scale fixture product'})
 				CREATE (p)-[:HAS_FEATURE {release_id:$release,
-					items_fold:[j IN range(0, CASE WHEN i = 0 THEN 63 ELSE 0 END) | code + 'L' + toString(j)]}]->(f)
-				WITH p, f, i, code UNWIND range(1, 5) AS j
+					items_fold:[j IN range(0, CASE WHEN row.i = 0 THEN 63 ELSE 0 END) | code + 'L' + toString(j)]}]->(f)
+				WITH p, f, row, code UNWIND range(1, 5) AS j
 				CREATE (p)-[:HAS_FEATURE {release_id:$release,
-					value_fold:CASE WHEN i < 2 AND j = 1 THEN code + '-' + toString(j) ELSE code + toString(j) END}]->(f)`,
-				map[string]any{"key": code, "start": start, "end": start + 999, "store": store, "j": storeIdx, "release": pushA})
+					value_fold:CASE WHEN row.i < 2 AND j = 1 THEN code + '-' + toString(j) ELSE code + toString(j) END}]->(f)`,
+				map[string]any{"key": code, "rows": rows, "store": store, "j": storeIdx, "release": pushA})
 		}
 	}
 	startCold := time.Now()
@@ -188,7 +196,8 @@ func TestProductMentionReadScale(t *testing.T) {
 		samples = append(samples, sample{rng.IntN(2), 2 + rng.IntN(2498), rng.IntN(2) == 0})
 	}
 	lookupFor := func(s sample) ProductLookup {
-		lookup := ProductLookup{ID: fmt.Sprintf("mention-scale-%d.test:%d", s.store, s.product)}
+		store := fmt.Sprintf("mention-scale-%d.test", s.store)
+		lookup := ProductLookup{ID: productobs.ProductID(store, fmt.Sprintf("%s:%d", store, s.product))}
 		if s.scoped {
 			lookup.Domain = fmt.Sprintf("mention-scale-%d", s.store)
 		}
