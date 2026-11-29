@@ -458,8 +458,11 @@ The browser never sees the provider key.
 
 When `GET /v1/agent/status` reports `answer: true`, the **Mode** selector
 offers **Structured answer**. Choose one domain. The panel selects it for you
-when exactly one domain has a product store binding. Read the unverified
-model summary alongside the product cards, comparisons and cited passages.
+when exactly one domain has a product store binding. In **Answer**, product
+names in the unverified model summary jump to their cards. Use **Only
+differences** to find specs that vary across products and open **Sources**
+to read cited excerpts. Switch to **Data** to inspect, copy, or download the
+response as JSON.
 Tick **Use in follow-up** on up to ten cards to send them with the next question.
 The panel also sends recent turns from this conversation. **New conversation**
 clears the selections and history, as does changing the domain or mode.

@@ -535,6 +535,7 @@
     updateAnswerContext();
     if (clearResult) {
       followUpBoxes = [];
+      clearAnswerJSONDownload();
       $("ask-answer").replaceChildren();
       $("ask-evidence").replaceChildren();
       setAnswerDownload("");
@@ -895,40 +896,418 @@
     return evidence.items?.length ? evidence.items.join(", ") : evidence.raw;
   }
 
+  function evidenceName(evidence) {
+    return evidence?.feature?.name || evidence?.feature?.key || evidence?.source_key;
+  }
+
+  function answerExternalLink(href, label) {
+    if (!/^https?:\/\//i.test(href)) return null;
+    const link = el("a", "", label);
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
+
+  function unescapeMarkdown(text) {
+    return text.replace(/\\([*_`\[])/g, "$1");
+  }
+
+  const markdownMathSymbols = new Map([
+    ["le", "≤"], ["leq", "≤"], ["ge", "≥"], ["geq", "≥"],
+    ["pm", "±"], ["times", "×"], ["approx", "≈"], ["%", "%"], [",", "\u2009"],
+  ]);
+
+  function convertMarkdownMath(text) {
+    return text.replace(/\$(?=[^$]*\\[a-zA-Z%,])([^$]*)\$/g, (_, math) =>
+      math.replace(/\\([a-zA-Z]+|[%,])/g, (command, name) => markdownMathSymbols.get(name) ?? command));
+  }
+
+  function markdownInlineText(text) {
+    return unescapeMarkdown(convertMarkdownMath(text));
+  }
+
+  function markdownWordEdge(text, index, before) {
+    const adjacent = before ? text.slice(Math.max(0, index - 2), index) : text.slice(index, index + 2);
+    return before ? /[\p{L}\p{N}_]$/u.test(adjacent) : /^[\p{L}\p{N}_]/u.test(adjacent);
+  }
+
+  // Index closing delimiters once per line so unmatched openers never repeatedly
+  // scan the rest of an excerpt. Escapes and runs of delimiters are single tokens.
+  function markdownDelimiters(text) {
+    const tokens = Array.from(text.matchAll(/\\[*_`\[]|\*+|_+|`|\[|\]\(|\]|[()]/g), (match) => ({
+      mark: match[0], start: match.index, end: match.index + match[0].length,
+    }));
+    const closing = new Map();
+    const parens = [];
+    let star;
+    let bracket;
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const token = tokens[i];
+      const { mark, end } = token;
+      switch (mark) {
+        case "*": token.close = star?.mark === "*" ? star : undefined; break;
+        case "[": token.close = bracket?.mark === "](" ? bracket : undefined; break;
+        case ")": parens.push(token); break;
+        case "(":
+        case "](": token.close = parens.pop(); break;
+        case "_":
+          token.close = closing.get(mark);
+          if (!markdownWordEdge(text, end, false)) closing.set(mark, token);
+          break;
+        case "**":
+        case "__":
+        case "`":
+          token.close = closing.get(mark);
+          closing.set(mark, token);
+          break;
+      }
+      if (mark[0] === "*") star = token;
+      if (mark === "[" || mark.startsWith("]")) bracket = token;
+    }
+    return tokens;
+  }
+
+  function renderMarkdownInline(container, text, allowEmphasis = true) {
+    let position = 0;
+    // Convert math only in the text between rendered inline elements.
+    function appendText(end) {
+      if (position < end) container.append(document.createTextNode(markdownInlineText(text.slice(position, end))));
+    }
+    for (const { mark, start, end, close } of markdownDelimiters(text)) {
+      if (start < position || !close || close.start === end) continue;
+      let node;
+      let finish = close.end;
+      switch (mark) {
+        case "**":
+        case "__":
+        case "*":
+        case "_": {
+          if (!allowEmphasis || (mark === "*" && /\s/.test(text[end])) ||
+            (mark === "_" && markdownWordEdge(text, start, true))) break;
+          const strong = mark.length === 2;
+          const content = text.slice(end, close.start);
+          const label = strong ? content.trim() : content;
+          if (label) {
+            node = el(strong ? "strong" : "em");
+            renderMarkdownInline(node, label, false);
+          }
+          break;
+        }
+        case "`":
+          node = el("code", "", text.slice(end, close.start));
+          break;
+        case "[": {
+          if (!close.close) break;
+          finish = close.close.end;
+          const href = text.slice(close.end, close.close.start);
+          node = answerExternalLink(href, markdownInlineText(text.slice(end, close.start)));
+          node ||= document.createTextNode(text.slice(start, finish));
+          break;
+        }
+      }
+      if (!node) continue;
+      appendText(start);
+      container.append(node);
+      position = finish;
+    }
+    appendText(text.length);
+  }
+
+  function markdownLine(line) {
+    if (!line.trim()) return { tag: "" };
+    if (/^(?:---|\*\*\*)\s*$/.test(line)) return { tag: "hr", text: line };
+    const startsWithPipe = line.startsWith("|");
+    // Chunk boundaries can leave incomplete delimiter rows such as "----|" or "|---".
+    if (line.includes("|") && /^[\s:|-]+$/.test(line) && !(startsWithPipe && line.endsWith("|"))) {
+      return { tag: "debris" };
+    }
+    const heading = /^#{1,6}[ \t]+(.*)$/.exec(line);
+    if (heading) return { tag: "heading", text: heading[1] };
+    const list = /^([*+-]|\d+[.)])[ \t]+(.*)$/.exec(line);
+    if (list) return { tag: list[1].length === 1 ? "ul" : "ol", text: list[2], marker: list[1] };
+    return { tag: startsWithPipe ? "table" : "p", text: line };
+  }
+
+  function markdownPipeCells(line) {
+    const cells = [];
+    const row = line.trimEnd();
+    let cell = "";
+    for (let i = 1; i < row.length; i++) {
+      const ch = row[i];
+      if (ch === "\\" && (row[i + 1] === "|" || row[i + 1] === "\\")) {
+        cell += row[++i];
+      } else if (ch === "|") {
+        cells.push(cell.trim());
+        cell = "";
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell || !row.endsWith("|")) cells.push(cell.trim());
+    return cells;
+  }
+
+  function renderMarkdownTable(lines) {
+    const first = markdownPipeCells(lines[0].text);
+    const second = lines[1] ? markdownPipeCells(lines[1].text) : [];
+    const hasHeader = second.length > 0 && second.length === first.length &&
+      second.every((cell) => /^:?-{2,}:?$/.test(cell));
+    const wrapper = el("div", "md-table");
+    const table = el("table");
+    const tbody = el("tbody");
+    wrapper.append(table);
+    lines.forEach(({ text }, index) => {
+      if (index === 1 && hasHeader) return;
+      const row = el("tr");
+      const header = index === 0 && hasHeader;
+      const cells = index === 0 ? first : index === 1 ? second : markdownPipeCells(text);
+      for (const value of cells) {
+        const cell = el(header ? "th" : "td");
+        if (header) cell.scope = "col";
+        renderMarkdownInline(cell, value);
+        row.append(cell);
+      }
+      if (header) {
+        const thead = el("thead");
+        thead.append(row);
+        table.append(thead);
+      } else {
+        tbody.append(row);
+      }
+    });
+    table.append(tbody);
+    return wrapper;
+  }
+
+  function renderMarkdownInto(container, text, { decorate } = {}) {
+    const lines = (text || "").split(/\r\n?|\n/).map(markdownLine).filter((line) => line.tag !== "debris");
+    for (let i = 0; i < lines.length; i++) {
+      const { tag, text, marker } = lines[i];
+      if (!tag) continue;
+      if (tag === "hr") {
+        container.append(el("hr"));
+        continue;
+      }
+      if (tag === "heading") {
+        const heading = el("p", "md-h");
+        renderMarkdownInline(heading, text);
+        container.append(heading);
+        continue;
+      }
+      let end = i + 1;
+      while (lines[end]?.tag === tag) end++;
+      const group = lines.slice(i, end);
+      i = end - 1;
+      if (tag === "table") {
+        container.append(renderMarkdownTable(group));
+        continue;
+      }
+      const block = el(tag);
+      if (tag === "ol") {
+        const start = Number(marker.slice(0, -1));
+        if (start !== 1) block.start = start;
+      }
+      for (const [index, line] of group.entries()) {
+        if (tag === "p") {
+          if (index) block.append(el("br"));
+          renderMarkdownInline(block, line.text);
+        } else {
+          const item = el("li");
+          renderMarkdownInline(item, line.text);
+          block.append(item);
+        }
+      }
+      container.append(block);
+    }
+    decorate?.(container);
+  }
+
+  function answerMentionBlocks(container, decorate) {
+    for (const node of container.childNodes) {
+      if (["P", "LI", "TD", "TH"].includes(node.tagName)) decorate(node);
+      else if (node.nodeType === 1) answerMentionBlocks(node, decorate);
+    }
+  }
+
+  function answerMentionText(block) {
+    const parts = [];
+    let text = "";
+    function collect(node, linked) {
+      const lineBreak = node.tagName === "BR";
+      if (node.nodeType === 3 || lineBreak) {
+        const start = text.length;
+        text += lineBreak ? "\n" : node.textContent;
+        if (start < text.length) parts.push({ node, start, end: text.length, blocked: linked || lineBreak });
+      } else {
+        for (const child of node.childNodes) collect(child, linked || node.tagName === "A");
+      }
+    }
+    collect(block, false);
+    return { text, parts };
+  }
+
+  function answerMentionLink(label, article, timers) {
+    const link = el("a", "mention", label);
+    link.href = "#";
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      article.focus({ preventScroll: true });
+      article.scrollIntoView({ block: "nearest", behavior: reduced ? "instant" : "smooth" });
+      article.classList.add("is-targeted");
+      clearTimeout(timers.get(article));
+      timers.set(article, setTimeout(() => article.classList.remove("is-targeted"), 1600));
+    });
+    return link;
+  }
+
+  function linkAnswerMentions(container, entries) {
+    const wordCharacter = "[\\p{L}\\p{N}\\p{M}]";
+    const titles = [];
+    for (const { card, article } of entries) {
+      const length = Array.from(card.title || "").length;
+      if (length < 4) continue;
+      const title = card.title.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+      // Look ahead so a rejected overlap cannot hide another occurrence.
+      const pattern = "(?<!" + wordCharacter + ")(?=(" + title + ")(?!" + wordCharacter + "))";
+      titles.push({ length, pattern: new RegExp(pattern, "giu"), article });
+    }
+    if (!titles.length) return;
+    titles.sort((a, b) => b.length - a.length);
+    const timers = new WeakMap();
+
+    answerMentionBlocks(container, (block) => {
+      const { text, parts } = answerMentionText(block);
+      const occupied = new Uint8Array(text.length);
+      // Keep link text for boundary checks and reserve its range against matches.
+      for (const { start, end, blocked } of parts) {
+        if (blocked) occupied.fill(1, start, end);
+      }
+      const matches = [];
+      for (const { pattern, article } of titles) {
+        for (const match of text.matchAll(pattern)) {
+          const start = match.index;
+          const end = start + match[1].length;
+          if (occupied.subarray(start, end).includes(1)) continue;
+          occupied.fill(1, start, end);
+          matches.push({ start, end, article });
+        }
+      }
+      matches.sort((a, b) => a.start - b.start);
+
+      let matchIndex = 0;
+      for (const { node, start, end, blocked } of parts) {
+        if (blocked || !(matches[matchIndex]?.start < end)) continue;
+        const nodes = [];
+        let position = start;
+        while (matches[matchIndex]?.start < end) {
+          const match = matches[matchIndex];
+          const pieceStart = Math.max(start, match.start);
+          const pieceEnd = Math.min(end, match.end);
+          const prefix = text.slice(position, pieceStart);
+          if (prefix) nodes.push(document.createTextNode(prefix));
+          nodes.push(answerMentionLink(text.slice(pieceStart, pieceEnd), match.article, timers));
+          position = pieceEnd;
+          if (match.end > end) break;
+          matchIndex++;
+        }
+        const suffix = text.slice(position, end);
+        if (suffix) nodes.push(document.createTextNode(suffix));
+        node.replaceWith(...nodes);
+      }
+    });
+  }
+
   function answerSection(title, count) {
     const section = el("section");
-    section.append(el("h3", "", `${title} (${count})`));
+    const heading = el("h3", "", title);
+    if (count !== undefined) heading.append(el("span", "muted answer-count", " " + count));
+    section.append(heading);
     return section;
   }
 
-  function renderAnswerProducts(title, cards, boxes) {
-    const section = answerSection(title, cards.length);
-    const list = el("ul", "list");
-    for (const card of cards) {
-      const item = el("li", "answer-card");
+  function answerCount(count, noun) {
+    return count + " " + noun + (count === 1 ? "" : "s");
+  }
+
+  function answerSpecs(features) {
+    const specs = el("dl", "answer-specs");
+    for (const evidence of features) {
+      specs.append(el("dt", "", evidenceName(evidence)), el("dd", "", evidenceValue(evidence)));
+    }
+    return specs;
+  }
+
+  function passageTitle(passage) {
+    return passage.document_title || passage.source || passage.document_id;
+  }
+
+  function answerCardDetails(card, features, passages) {
+    const notes = card.texts || [];
+    const sources = (card.passage_ids || []).map((id) => passages.get(id)).filter(Boolean);
+    const omitted = (card.features_omitted || 0) + (card.texts_omitted || 0);
+    const counts = [
+      features.length && answerCount(features.length, "more spec"),
+      notes.length && answerCount(notes.length, "note"),
+      sources.length && answerCount(sources.length, "source"),
+    ].filter(Boolean);
+    if (!counts.length && !omitted) return null;
+
+    const details = el("details", "answer-card-details");
+    details.append(el("summary", "", counts.join(", ") || omitted + " more not returned"));
+    if (features.length) details.append(answerSpecs(features));
+    if (card.features_omitted) details.append(el("p", "muted", card.features_omitted + " more not returned"));
+    if (notes.length || card.texts_omitted) {
+      details.append(el("h5", "", "Notes"));
+      for (const note of notes) {
+        const key = note.key.replace(/_/g, " ");
+        const prefix = key + ":";
+        const text = note.text.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+          ? note.text.slice(prefix.length).trimStart() : note.text;
+        details.append(
+          el("p", "answer-note-key muted", key),
+          el("p", "answer-note", text + (note.excerpt_cut ? "…" : "")),
+        );
+      }
+      if (card.texts_omitted) details.append(el("p", "muted", card.texts_omitted + " more not returned"));
+    }
+    if (sources.length) {
+      details.append(el("h5", "", "Sources"));
+      const list = el("ul", "answer-card-sources");
+      for (const passage of sources) {
+        const item = el("li");
+        item.append(documentLink(passage.document_id, passageTitle(passage)));
+        list.append(item);
+      }
+      details.append(list);
+    }
+    return details;
+  }
+
+  function renderAnswerProducts(title, entries, passages, boxes) {
+    const section = answerSection(title, entries.length);
+    if (!entries.length) {
+      section.append(el("p", "muted answer-empty", "No products cited."));
+      return section;
+    }
+    const grid = el("div", "answer-grid");
+    for (const { card, article } of entries) {
       const heading = el("h4");
       const title = card.title || card.product_id;
-      if (/^https?:\/\//i.test(card.link)) {
-        const link = el("a", "node-link", title);
-        link.href = card.link;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        heading.append(link);
-      } else {
-        heading.textContent = title;
-      }
-      item.append(heading);
-      const meta = [card.brand, card.category, card.subcategory].filter(Boolean).join(" · ");
-      if (meta) item.append(el("div", "snippet", meta));
-      item.append(el("div", "snippet", card.product_id));
+      const link = answerExternalLink(card.link, title);
+      if (link) heading.append(link);
+      else heading.textContent = title;
+      article.append(heading);
+
+      if (card.brand) article.append(el("p", "answer-card-meta muted", card.brand));
+      const category = [card.category, card.subcategory].filter(Boolean).join(" › ");
+      if (category) article.append(el("p", "answer-card-meta muted", category));
       const features = card.features || [];
-      const shown = features.slice(0, 8);
-      for (const evidence of shown) {
-        const name = evidence.feature?.name || evidence.feature?.key || evidence.source_key;
-        item.append(el("div", "", `${name}: ${evidenceValue(evidence)}`));
-      }
-      const more = features.length - shown.length + (card.features_omitted || 0);
-      if (more) item.append(el("div", "snippet", `+${more} more`));
+      if (features.length) article.append(answerSpecs(features.slice(0, 4)));
+      const details = answerCardDetails(card, features.slice(4), passages);
+      if (details) article.append(details);
+
       const tick = el("input");
       tick.type = "checkbox";
       tick.value = card.product_id;
@@ -936,16 +1315,19 @@
       boxes.push(tick);
       const label = el("label");
       label.append(tick, document.createTextNode("Use in follow-up"));
-      item.append(label);
-      list.append(item);
+      const footer = el("footer");
+      footer.append(label, el("small", "muted", card.product_id));
+      article.append(footer);
+      grid.append(article);
     }
-    section.append(list);
+    section.append(grid);
     return section;
   }
 
-  function renderAnswerComparison(comparison, cards) {
-    const titles = new Map(cards.map((card) => [card.product_id, card.title]));
+  function renderAnswerComparison(comparison, titles) {
+    const section = answerSection("Comparison");
     const wrapper = el("div", "answer-comparison");
+    wrapper.tabIndex = 0;
     const table = el("table");
     table.setAttribute("aria-label", "Product comparison");
     const thead = el("thead");
@@ -957,61 +1339,235 @@
       headers.append(header);
     }
     thead.append(headers);
+
+    const equalRows = [];
     for (const row of comparison.rows) {
       const cells = comparison.product_ids.map((id) => row.cells[id]);
-      const name = cells.find((cell) => cell != null)?.[0]?.feature?.name || row.feature_id;
-      const tr = el("tr");
-      const header = el("th", "", name);
+      const values = cells.map((cell) => cell == null ? null : cell.map(evidenceValue).join("; "));
+      const differs = new Set(values).size > 1;
+      const tr = el("tr", differs ? "differs" : "");
+      if (!differs) equalRows.push(tr);
+      const header = el("th", "", cells.find((cell) => cell?.length)?.[0]?.feature?.name || row.feature_id);
       header.scope = "row";
+      if (differs) {
+        const marker = el("span", "answer-diff-marker");
+        marker.setAttribute("aria-label", "Differs");
+        marker.setAttribute("role", "img");
+        header.append(marker);
+      }
       tr.append(header);
-      for (const cell of cells) tr.append(el("td", "", cell?.map(evidenceValue).join("; ") ?? "—"));
+      for (const value of values) tr.append(el("td", "", value ?? "—"));
       tbody.append(tr);
     }
     table.append(thead, tbody);
     wrapper.append(table);
-    return wrapper;
+
+    const controls = el("div", "answer-comparison-controls");
+    const count = el("span", "muted",
+      answerCount(comparison.rows.length, "spec") + ", " + (comparison.rows.length - equalRows.length) + " differ",
+    );
+    const filter = el("input");
+    filter.type = "checkbox";
+    filter.addEventListener("change", () => {
+      for (const row of equalRows) row.hidden = filter.checked;
+    });
+    const label = el("label");
+    label.append(filter, document.createTextNode("Only differences"));
+    controls.append(count, label);
+    section.append(controls, wrapper);
+    return section;
   }
 
-  function renderAnswerPassages(passages) {
-    const section = answerSection("Passages", passages.length);
-    for (const passage of passages) {
-      const entry = el("div");
-      const title = passage.document_title || passage.source || passage.document_id;
-      entry.append(documentLink(passage.document_id, title));
-      if (passage.document_date) {
-        entry.append(el("span", "muted", ` · ${passage.document_date}`));
+  function renderAnswerPassages(passages, titles) {
+    const section = answerSection("Sources");
+    section.className = "answer-sources";
+    passages.forEach((passage, index) => {
+      const entry = el("details", "answer-source");
+      entry.open = index === 0;
+      const summary = el("summary");
+      summary.append(documentLink(passage.document_id, passageTitle(passage)));
+      const date = passage.document_date ? new Date(passage.document_date) : null;
+      if (date && !Number.isNaN(date.getTime())) {
+        const time = el("time", "muted", date.toLocaleDateString("en-GB", {
+          day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+        }));
+        time.dateTime = passage.document_date;
+        summary.append(time);
       }
-      for (const excerpt of passage.excerpts || []) entry.append(el("p", "snippet", excerpt.text));
+      const linked = new Set((passage.links || []).map(({ product_id }) => product_id));
+      if (linked.size) {
+        summary.append(el("span", "muted answer-source-links",
+          "Linked to: " + Array.from(linked, (id) => titles.get(id) || id).join(", "),
+        ));
+      }
+      entry.append(summary);
+      if (passage.excerpts?.length) {
+        const body = el("div", "answer-excerpts");
+        body.tabIndex = 0;
+        for (const excerpt of passage.excerpts) {
+          const part = el("div", "answer-excerpt");
+          renderMarkdownInto(part, excerpt.text);
+          body.append(part);
+        }
+        entry.append(body);
+      }
       section.append(entry);
-    }
+    });
     return section;
+  }
+
+  let answerJSONURL;
+
+  function clearAnswerJSONDownload() {
+    if (answerJSONURL) URL.revokeObjectURL(answerJSONURL);
+    answerJSONURL = undefined;
+  }
+
+  function renderAnswerJSON(res) {
+    const json = JSON.stringify(res, null, 2);
+    const view = el("div", "answer-data");
+    const toolbar = el("div", "answer-json-toolbar");
+    const copy = el("button", "", "Copy JSON");
+    copy.type = "button";
+    const feedback = el("span", "muted");
+    feedback.setAttribute("role", "status");
+    let copyTimer;
+    copy.addEventListener("click", async () => {
+      clearTimeout(copyTimer);
+      copy.disabled = true;
+      feedback.textContent = "";
+      try {
+        await navigator.clipboard.writeText(json);
+        copy.textContent = "Copied";
+        copyTimer = setTimeout(() => { copy.textContent = "Copy JSON"; }, 1500);
+      } catch (_) {
+        copy.textContent = "Copy JSON";
+        feedback.textContent = "Copy failed: select the text below";
+      } finally {
+        copy.disabled = false;
+      }
+    });
+    const download = el("a", "", "Download JSON");
+    const file = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(file);
+    clearAnswerJSONDownload();
+    answerJSONURL = url;
+    download.href = url;
+    download.download = "gkg-answer.json";
+    const size = file.size < 1000 ? file.size + " B" : (file.size / 1000).toFixed(1) + " KB";
+    toolbar.append(copy, download, el("span", "muted", size), feedback);
+
+    const pre = el("pre", "answer-json");
+    pre.tabIndex = 0;
+    const tokens = /"(?:[^"\\]|\\.)*"(:)?|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|true|false|null/gi;
+    let position = 0;
+    for (const match of json.matchAll(tokens)) {
+      const key = Boolean(match[1]);
+      const token = key ? match[0].slice(0, -1) : match[0];
+      const kind = key ? "json-key" : token[0] === '"' ? "json-string" : "json-value";
+      if (position < match.index) pre.append(document.createTextNode(json.slice(position, match.index)));
+      pre.append(el("span", kind, token));
+      position = match.index + token.length;
+    }
+    if (position < json.length) pre.append(document.createTextNode(json.slice(position)));
+    view.append(toolbar, pre);
+    return view;
+  }
+
+  const answerWarnings = new Map([
+    ["truncated", "reply cut short"], ["budget_final", "tool budget reached"],
+    ["no_answer", "no answer produced"], ["final_turn_failed", "final model turn failed"],
+  ]);
+
+  function incompleteAnswerLabel(res, partialLabel) {
+    if (res.complete !== false) return "";
+    return res.warnings?.includes("truncated") ? partialLabel + ": reply cut short" : "No usable answer";
+  }
+
+  function structuredAnswerAnnouncement(res) {
+    const incomplete = incompleteAnswerLabel(res, "Partial answer");
+    if (incomplete) return incomplete;
+    const products = res.products?.length ?? 0;
+    const alternatives = res.alternatives?.length ?? 0;
+    const sources = res.passages?.length ?? 0;
+    const counts = [
+      products && answerCount(products, "product"),
+      alternatives && answerCount(alternatives, "alternative"),
+      sources && answerCount(sources, "source"),
+    ];
+    return "Answer ready: " + (counts.filter(Boolean).join(", ") || "no products");
+  }
+
+  function answerViewBar(res, reading, data) {
+    const bar = el("div", "answer-view-bar");
+    const switcher = el("div", "answer-switch");
+    switcher.setAttribute("role", "group");
+    switcher.setAttribute("aria-label", "Structured answer view");
+    const answer = el("button", "", "Answer");
+    const json = el("button", "", "Data");
+    function showData(visible) {
+      reading.hidden = visible;
+      data.hidden = !visible;
+      answer.setAttribute("aria-pressed", String(!visible));
+      json.setAttribute("aria-pressed", String(visible));
+    }
+    answer.type = json.type = "button";
+    answer.addEventListener("click", () => showData(false));
+    json.addEventListener("click", () => showData(true));
+    showData(false);
+    switcher.append(answer, json);
+    const status = el("div", "answer-status");
+    const label = incompleteAnswerLabel(res, "Partial") || "Complete";
+    status.append(
+      el("span", res.complete === false ? "answer-status-pill partial" : "answer-status-pill complete", label),
+      el("span", "muted", ((res.trace?.ms ?? 0) / 1000).toFixed(1) + " s"),
+    );
+    bar.append(switcher, status);
+    return bar;
   }
 
   function renderStructuredAnswer(res) {
     const result = el("div", "structured-answer");
-    result.append(el("small", "muted", "Summary (unverified model text)"), el("p", "answer", res.summary));
-    if (res.complete === false) {
-      // complete=false covers a cut-short reply and runs with no usable answer.
-      const cutShort = res.warnings?.includes("truncated");
-      result.append(el("p", "answer-partial", cutShort
-        ? "Partial answer: the reply was cut short."
-        : "Incomplete answer: the agent produced no usable answer."));
-    }
-    if (res.warnings?.length) result.append(el("p", "muted", `Warnings: ${res.warnings.join(", ")}`));
+    const reading = el("div", "answer-reading");
     const products = res.products || [];
     const alternatives = res.alternatives || [];
+    const entries = [...products, ...alternatives].map((card, index) => {
+      const article = el("article", "answer-card");
+      article.id = "answer-card-" + index;
+      article.tabIndex = -1;
+      return { card, article };
+    });
+    const titles = new Map(entries.map(({ card }) => [card.product_id, card.title]));
+    const passages = res.passages || [];
+    const byChunk = new Map(passages.map((passage) => [passage.chunk_id, passage]));
     const boxes = [];
-    result.append(renderAnswerProducts("Products", products, boxes));
-    if (alternatives.length) result.append(renderAnswerProducts("Alternatives", alternatives, boxes));
-    if (res.comparison?.rows.length) {
-      result.append(renderAnswerComparison(res.comparison, [...products, ...alternatives]));
+
+    const summary = el("section", "answer-summary");
+    const prose = el("div", "answer-model");
+    renderMarkdownInto(prose, res.summary, { decorate: (container) => linkAnswerMentions(container, entries) });
+    summary.append(prose, el("p", "answer-summary-note muted",
+      "Written by the model. Check it against the products and sources below.",
+    ));
+    if (res.warnings?.length) {
+      const warnings = res.warnings.map((code) => answerWarnings.get(code) || code);
+      summary.append(el("p", "answer-warnings muted", "Warnings: " + warnings.join(", ")));
     }
-    result.append(renderAnswerPassages(res.passages || []));
+    reading.append(summary, renderAnswerProducts("Products", entries.slice(0, products.length), byChunk, boxes));
+    if (alternatives.length) reading.append(renderAnswerProducts("Alternatives", entries.slice(products.length), byChunk, boxes));
+    if (res.comparison?.rows.length) reading.append(renderAnswerComparison(res.comparison, titles));
+    if (passages.length) reading.append(renderAnswerPassages(passages, titles));
+
     const dropped = res.dropped || {};
     const trace = res.trace || {};
-    result.append(el("p", "muted answer-debug",
-      `dropped: ${dropped.not_returned ?? 0} not returned, ${dropped.not_found ?? 0} not found · ${trace.steps ?? 0} step(s) · ${trace.ms ?? 0} ms`,
-    ));
+    const trail = el("p", "muted answer-debug");
+    if (trace.tools?.length) trail.append(el("span", "", trace.tools.join(" › ")));
+    trail.append(
+      el("span", "", answerCount(trace.steps ?? 0, "step")),
+      el("span", "", "dropped " + (dropped.not_returned ?? 0) + " not returned, " + (dropped.not_found ?? 0) + " not found"),
+    );
+    reading.append(trail);
+    const data = renderAnswerJSON(res);
+    result.append(answerViewBar(res, reading, data), reading, data);
     setAnswerDownload("");
     $("ask-evidence").replaceChildren();
     $("ask-answer").replaceChildren(result);
@@ -1061,7 +1617,7 @@
       if (res.summary) answerHistory.push({ role: "assistant", text: res.summary });
       answerHistory = answerHistory.slice(-6);
       updateAnswerContext();
-      statusNode.textContent = "";
+      statusNode.textContent = structuredAnswerAnnouncement(res);
     } catch (err) {
       if (structuredRequest !== controller) return;
       statusNode.textContent = structuredError(err);

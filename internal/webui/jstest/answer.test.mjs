@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { deepText, holdJSONReply, page } from "./page.mjs";
@@ -45,6 +46,20 @@ function descendants(node) {
 
 function result(p) {
   return get(p, "ask-answer");
+}
+
+function withClass(node, className) {
+  const match = descendants(node).find((child) => child.classList.contains(className));
+  assert.ok(match, `missing .${className}`);
+  return match;
+}
+
+function reading(p) {
+  return withClass(result(p), "answer-reading");
+}
+
+function tags(node, tag) {
+  return descendants(node).filter((child) => child.tag === tag);
 }
 
 function checkboxes(p) {
@@ -252,21 +267,23 @@ test("structured results use text nodes, safe links, cards, comparison and passa
   const previousHTMLWrites = p.innerHTMLWrites.length;
   await ask(p);
 
-  const actual = deepText(result(p));
+  const view = reading(p);
+  const actual = deepText(view);
   for (const phrase of [
-    "Summary (unverified model text)", summaryAsText, "Partial answer: the reply was cut short.",
-    "Warnings: truncated, budget_final", "Products (3)", "Lamp 1125", "Beacon · Lighting · Desk lamps",
-    "shop.example:1125", "Brightness: 100 lm, 200 lm", "finish: Matte", "Material: Steel", "+5 more",
-    "Alternatives (1)", "Lamp 1113", "Passages (1)", "Lamp handbook", "Turn the knob.",
-    "Unplug before cleaning.", "2026-01-01", "dropped: 2 not returned, 1 not found · 3 step(s) · 120 ms",
+    "Written by the model. Check it against the products and sources below.", summaryAsText,
+    "Warnings: reply cut short, tool budget reached", "Products 3", "Lamp 1125", "Beacon", "Lighting › Desk lamps",
+    "shop.example:1125", "Brightness100 lm, 200 lm", "finishMatte", "MaterialSteel", "6 more specs", "3 more not returned",
+    "Alternatives 1", "Lamp 1113", "Sources", "Lamp handbook", "Turn the knob.",
+    "Unplug before cleaning.", "1 Jan 2026", "dropped 2 not returned, 1 not found",
   ]) {
     assert.ok(actual.includes(phrase), `missing ${phrase}`);
   }
+  assert.equal(deepText(withClass(result(p), "answer-status-pill")), "Partial: reply cut short");
   assert.equal(p.innerHTMLWrites.length, previousHTMLWrites);
-  assert.doesNotMatch(actual, /PRICEMARKER|feature 9/);
+  assert.doesNotMatch(actual, /PRICEMARKER/);
   assert.equal(get(p, "ask-download").hidden, true);
   assert.equal(get(p, "ask-evidence").children.length, 0);
-  const nodes = descendants(result(p));
+  const nodes = descendants(view);
   const links = nodes.filter((node) => node.tag === "a");
   const productLink = links.find((node) => node.textContent === featured.title);
   assert.equal(productLink.href, featured.link);
@@ -298,11 +315,12 @@ test("empty alternatives and null or rowless comparisons are omitted", async () 
       ],
     }));
     await ask(p);
-    const actual = deepText(result(p));
-    assert.match(actual, /Products \(0\)/);
+    const actual = deepText(reading(p));
+    assert.match(actual, /Products 0No products cited\./);
     assert.match(actual, /Fixture source.*doc-id/);
-    assert.match(actual, /Warnings: budget_final/);
-    assert.doesNotMatch(actual, /Alternatives|Partial answer/);
+    assert.match(actual, /Warnings: tool budget reached/);
+    assert.doesNotMatch(actual, /Alternatives/);
+    assert.equal(deepText(withClass(result(p), "answer-status-pill")), "Complete");
     assert.ok(!descendants(result(p)).some((node) => node.tag === "table"));
   }
   await ask(p, "Again?");
@@ -313,17 +331,15 @@ test("empty alternatives and null or rowless comparisons are omitted", async () 
 
 test("incomplete answers name their cause: cut short versus no usable answer", async () => {
   const p = await structured();
-  const noAnswer = "Incomplete answer: the agent produced no usable answer.";
-  for (const [warnings, summary, want, unwanted] of [
-    [["truncated"], firstSummary, "Partial answer: the reply was cut short.", /Incomplete answer|did not finish/],
-    [["no_answer"], "No answer could be produced.", noAnswer, /Partial answer|cut short|did not finish/],
-    [["final_turn_failed", "budget_final"], "No answer could be produced.", noAnswer, /Partial answer|cut short|did not finish/],
+  const noAnswer = "No usable answer";
+  for (const [warnings, summary, want] of [
+    [["truncated"], firstSummary, "Partial: reply cut short"],
+    [["no_answer"], "No answer could be produced.", noAnswer],
+    [["final_turn_failed", "budget_final"], "No answer could be produced.", noAnswer],
   ]) {
     p.replies.set(path, answer({ complete: false, warnings, summary, products: [] }));
     await ask(p);
-    const actual = deepText(result(p));
-    assert.ok(actual.includes(want), `missing "${want}" for ${warnings}`);
-    assert.doesNotMatch(actual, unwanted);
+    assert.equal(deepText(withClass(result(p), "answer-status-pill")), want);
   }
 });
 
@@ -574,7 +590,7 @@ test("an aborted ask settling after a new ask starts leaves the new ask busy", a
   assert.match(deepText(result(p)), /Current answer B/);
   assert.equal(submit.disabled, false);
   assert.equal(submit.textContent, "Ask");
-  assert.equal(status.textContent, "");
+  assert.equal(status.textContent, "Answer ready: 2 products");
 });
 
 test("structured request errors keep prior turns and ticks for a retry", async () => {
@@ -629,4 +645,518 @@ test("structured 401 uses the existing bearer sign-in flow", async () => {
   assert.equal(get(p, "auth-bar").hidden, false);
   assert.equal(get(p, "ask-status").textContent, "unauthorized — provide the API key");
   assert.equal(get(p, "ask-new-conversation").hidden, true);
+});
+
+test("structured Markdown renders the safe subset without HTML writes", async () => {
+  const p = await structured();
+  const summary = [
+    "## A heading",
+    "",
+    "**Lamp name ** and __bold__ and *tilted* and _soft_ and _two_words_.",
+    "silicone_type stays literal. * spaced* and [unsafe](javascript:evil) and [local](/relative)",
+    "[safe](https://shop.example/lamp) and \x60code\x60 and \\* \\_ \\\x60 \\[ and **unclosed",
+    summaryAsText + " <script>",
+    "",
+    "* first", "- second", "+ third",
+    "",
+    "1. first", "2) second",
+    "",
+    "---",
+    "| Spec | Value |",
+    "| :--- | ---: |",
+    "| Material | Steel \\| wood |",
+    "",
+    "***",
+    "| no header | first row |",
+    "| **bold cell** | _soft cell_ |",
+  ].join("\n");
+  p.replies.set(path, answer({ summary }));
+  const htmlWrites = p.innerHTMLWrites.length;
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.equal(p.innerHTMLWrites.length, htmlWrites);
+  assert.equal(withClass(model, "md-h").tag, "p");
+  assert.equal(deepText(withClass(model, "md-h")), "A heading");
+  assert.deepEqual(tags(model, "strong").map(deepText), ["Lamp name", "bold", "bold cell"]);
+  assert.deepEqual(tags(model, "em").map(deepText), ["tilted", "soft", "two_words", "soft cell"]);
+  assert.deepEqual(tags(model, "code").map(deepText), ["code"]);
+  assert.equal(tags(model, "br").length, 3);
+  assert.deepEqual(tags(model, "ul")[0].children.map(deepText), ["first", "second", "third"]);
+  assert.deepEqual(tags(model, "ol")[0].children.map(deepText), ["first", "second"]);
+  assert.equal(tags(model, "hr").length, 2);
+  const [withHeader, withoutHeader] = tags(model, "table");
+  assert.deepEqual(tags(withHeader, "th").map(deepText), ["Spec", "Value"]);
+  assert.deepEqual(tags(withHeader, "td").map(deepText), ["Material", "Steel | wood"]);
+  assert.deepEqual(tags(withoutHeader, "th"), []);
+  assert.deepEqual(tags(withoutHeader, "td").map(deepText), ["no header", "first row", "bold cell", "soft cell"]);
+  const links = tags(model, "a");
+  assert.deepEqual(links.map(deepText), ["safe"]);
+  assert.equal(links[0].href, "https://shop.example/lamp");
+  assert.equal(links[0].target, "_blank");
+  assert.equal(links[0].rel, "noopener noreferrer");
+  for (const literal of ["silicone_type", "* spaced*", "[unsafe](javascript:evil)", "[local](/relative)",
+    "* _ \x60 [", "**unclosed", summaryAsText, "<script>"]) {
+    assert.ok(deepText(model).includes(literal), "missing literal " + literal);
+  }
+  assert.deepEqual(tags(model, "img"), []);
+  assert.deepEqual(tags(model, "script"), []);
+});
+
+test("Markdown tables keep dash-valued data and recognize a separator only in the second row", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "| Spec | Value |", "| -- | 20 N |", "| -- | -- |",
+    "",
+    "| Spec | Value |", "| :-- | --: |", "| -- | 20 N |", "| -- | -- |",
+  ].join("\n") }));
+  await ask(p);
+  const [withoutHeader, withHeader] = tags(withClass(reading(p), "answer-model"), "table");
+  assert.deepEqual(tags(withoutHeader, "th").map(deepText), []);
+  assert.deepEqual(tags(withoutHeader, "td").map(deepText), ["Spec", "Value", "--", "20 N", "--", "--"]);
+  assert.deepEqual(tags(withHeader, "th").map(deepText), ["Spec", "Value"]);
+  assert.deepEqual(tags(withHeader, "td").map(deepText), ["--", "20 N", "--", "--"]);
+});
+
+test("Markdown tables keep complete rows that fail separator validation", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "| Input | Output |\n| : | - |\n\n| Input | Output |\n| :-- |" }));
+  await ask(p);
+  const tables = tags(withClass(reading(p), "answer-model"), "table");
+  assert.deepEqual(tables.map((table) => tags(table, "th").map(deepText)), [[], []]);
+  assert.deepEqual(tables.map((table) => tags(table, "tr").map((row) => row.children.map(deepText))), [
+    [["Input", "Output"], [":", "-"]],
+    [["Input", "Output"], [":--"]],
+  ]);
+});
+
+test("Markdown horizontal rules end tables without a blank line", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "| A | B |\n---\n| C | D |\n***  \n| E | F |" }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.tag), ["div", "hr", "div", "hr", "div"]);
+  assert.deepEqual(tags(model, "table").map((table) => tags(table, "td").map(deepText)), [
+    ["A", "B"], ["C", "D"], ["E", "F"],
+  ]);
+});
+
+test("Markdown tables discard an incomplete delimiter immediately after a header candidate", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "| Spec | Value |", "----|", "| Force | 20 N |",
+    "",
+    "| Spec | Value |", "|---", "| Force | 20 N |",
+  ].join("\n") }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.className), ["md-table", "md-table"]);
+  for (const table of tags(model, "table")) {
+    assert.deepEqual(tags(table, "th"), []);
+    assert.deepEqual(tags(table, "td").map(deepText), ["Spec", "Value", "Force", "20 N"]);
+  }
+});
+
+test("Markdown tables drop incomplete delimiters between data rows", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "| Spec | Value |\n----|\n| Force | 20 N |\n|---\n--|--\n| Width | 5 cm |" }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.className), ["md-table"]);
+  assert.deepEqual(tags(model, "th"), []);
+  assert.deepEqual(tags(model, "td").map(deepText), ["Spec", "Value", "Force", "20 N", "Width", "5 cm"]);
+});
+
+test("Markdown drops leading delimiter debris from a chunk boundary before a table", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: ["----|", "| Cartridge | X1 |", "| Maxi pack | X2 |", "", "Plain --- text | stays"].join("\n") }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.className), ["md-table", ""]);
+  assert.deepEqual(tags(model, "td").map(deepText), ["Cartridge", "X1", "Maxi pack", "X2"]);
+  assert.ok(!deepText(model).includes("----|"));
+  assert.ok(deepText(model).includes("Plain --- text | stays"));
+});
+
+test("product mentions respect boundaries and scroll to matching cards with motion preferences", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    summary: "Try **lamp PRO max ** or Lamp Pro. xLamp Pro, Lamp Pro2, éLamp Pro, x**Lamp Pro**, " +
+      "**Lamp Pro**2, LED and [Lamp Pro](https://shop.example/catalogue).",
+    products: [card(1, { title: "Lamp Pro" }), card(2, { title: "LED" })],
+    alternatives: [card(3, { title: "Lamp Pro Max" })],
+  }));
+  await ask(p);
+  const view = reading(p);
+  const model = withClass(view, "answer-model");
+  const links = tags(model, "a").filter((node) => node.classList.contains("mention"));
+  assert.deepEqual(links.map(deepText), ["lamp PRO max", "Lamp Pro"]);
+  assert.deepEqual(links.map((link) => link.href), ["#", "#"]);
+  assert.equal(tags(model, "a").length, 3);
+  const cards = tags(view, "article");
+  assert.deepEqual(cards.map((node) => node.id), ["answer-card-0", "answer-card-1", "answer-card-2"]);
+  links[0].dispatch("click");
+  assert.equal(cards[2].scrolls[0].block, "nearest");
+  assert.equal(cards[2].scrolls[0].behavior, "smooth");
+  assert.equal(cards[2].classList.contains("is-targeted"), true);
+  assert.equal(cards[0].classList.contains("is-targeted"), false);
+  assert.equal([...p.timers.values()][0].delay, 1600);
+  p.runTimers();
+  assert.equal(cards[2].classList.contains("is-targeted"), false);
+  p.motion.reduced = true;
+  links[1].dispatch("click");
+  assert.equal(cards[0].scrolls[0].block, "nearest");
+  assert.notEqual(cards[0].scrolls[0].behavior, "smooth");
+});
+
+test("product mentions resolve across inline formatting and keep existing links intact", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    summary: "**Lamp Pro** Max and Lamp Pro. Desk Clip Set Deluxe. " +
+      "Lamp [Pro](https://shop.example/catalogue) Max. Lamp\nPro.",
+    products: [card(1, { title: "Lamp Pro" }), card(2, { title: "Desk Clip" })],
+    alternatives: [card(3, { title: "Lamp Pro Max" }), card(4, { title: "Clip Set Deluxe" })],
+  }));
+  await ask(p);
+  const view = reading(p);
+  const model = withClass(view, "answer-model");
+  const links = tags(model, "a");
+  assert.deepEqual(links.map(deepText), ["Lamp Pro", " Max", "Lamp Pro", "Clip Set Deluxe", "Pro"]);
+  assert.equal(links[0].parentNode.tag, "strong");
+  assert.equal(links[1].parentNode.tag, "p");
+  assert.equal(links[4].href, "https://shop.example/catalogue");
+  assert.equal(links[4].classList.contains("mention"), false);
+  const [shortCard, overlapCard, longCard, longestOverlapCard] = tags(view, "article");
+  links[0].dispatch("click");
+  assert.equal(longCard.scrolls.length, 1);
+  links[1].dispatch("click");
+  assert.equal(longCard.scrolls.length, 2);
+  assert.equal(shortCard.scrolls.length, 0);
+  links[2].dispatch("click");
+  assert.equal(shortCard.scrolls.length, 1);
+  links[3].dispatch("click");
+  assert.equal(longestOverlapCard.scrolls.length, 1);
+  assert.equal(overlapCard.scrolls.length, 0);
+});
+
+test("product mention activation focuses its card before scrolling", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "Try Lamp Pro.", products: [card(1, { title: "Lamp Pro" })] }));
+  await ask(p);
+  const view = reading(p);
+  const mention = withClass(view, "mention");
+  const [article] = tags(view, "article");
+  mention.focus();
+  mention.dispatch("click");
+  assert.ok(p.document.activeElement === article, "mention activation must focus the target card");
+  assert.equal(article.tabIndex, -1);
+  assert.equal(article.focusOptions.preventScroll, true);
+  assert.equal(article.focusedOnScroll, true);
+});
+
+test("product mentions treat combining marks as word characters", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    summary: "éLamp Pro, e\u0301Lamp Pro, and Lamp Pro.",
+    products: [card(1, { title: "Lamp Pro" })],
+  }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(tags(model, "a").map(deepText), ["Lamp Pro"]);
+});
+
+test("the structured live region announces completion counts and incomplete outcomes", async () => {
+  const p = await structured();
+  const source = { chunk_id: "chunk-a", document_id: "doc-a" };
+  for (const [fields, expected] of [
+    [{ alternatives: [card(1), card(2)], passages: [source, { chunk_id: "chunk-b", document_id: "doc-b" }] },
+      "Answer ready: 2 products, 2 alternatives, 2 sources"],
+    [{ products: [card(1)] }, "Answer ready: 1 product"],
+    [{ products: [], passages: [source] }, "Answer ready: 1 source"],
+    [{ products: [] }, "Answer ready: no products"],
+    [{ complete: false, warnings: ["truncated"] }, "Partial answer: reply cut short"],
+    [{ complete: false, warnings: ["no_answer"] }, "No usable answer"],
+    [{ complete: false, warnings: ["final_turn_failed"] }, "No usable answer"],
+  ]) {
+    p.replies.set(path, answer(fields));
+    await ask(p);
+    const live = get(p, "ask-status");
+    assert.equal(live.textContent, expected);
+    assert.equal(live.className, "muted");
+  }
+});
+
+test("the structured live region announces an alternatives-only answer", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ products: [], alternatives: [card(1)] }));
+  await ask(p);
+  assert.equal(get(p, "ask-status").textContent, "Answer ready: 1 alternative");
+  assert.deepEqual(checkboxes(p).map((box) => box.value), ["shop.example:1"]);
+});
+
+test("structured run status shows elapsed time, warning words and empty results", async () => {
+  const p = await structured();
+  for (const [complete, warnings, label, warningText] of [
+    [true, [], "Complete", null],
+    [false, ["truncated"], "Partial: reply cut short", "reply cut short"],
+    [false, ["no_answer"], "No usable answer", "no answer produced"],
+    [false, ["final_turn_failed", "budget_final", "future_code"], "No usable answer",
+      "final model turn failed, tool budget reached, future_code"],
+  ]) {
+    p.replies.set(path, answer({
+      complete, warnings, products: [], trace: { steps: 2, ms: 3300, tools: ["find_products", "get_product"] },
+    }));
+    await ask(p);
+    assert.equal(deepText(withClass(result(p), "answer-status-pill")), label);
+    assert.match(deepText(result(p)), /3\.3 s/);
+    const view = reading(p);
+    assert.match(deepText(view), /No products cited\./);
+    assert.match(deepText(view), /find_products › get_product/);
+    assert.match(deepText(view), /2 steps/);
+    assert.match(deepText(view), /dropped 2 not returned, 1 not found/);
+    assert.match(deepText(withClass(view, "answer-model")), /Here are two lamps/);
+    assert.equal(tags(view, "article").length, 0);
+    assert.ok(!tags(view, "h3").some((node) => deepText(node) === "Sources"));
+    if (warningText) assert.ok(deepText(view).includes(warningText));
+    else assert.doesNotMatch(deepText(view), /Warnings/);
+  }
+});
+
+test("product cards disclose extra specs, notes, omissions and reader links", async () => {
+  const p = await structured();
+  const passage = { chunk_id: "chunk-manual", document_id: "doc/manual", document_title: "Desk lamp guide" };
+  const feature = (name) => ({ source_key: name, raw: "graph value" });
+  p.replies.set(path, answer({
+    products: [card(1, {
+      features: [brightness, finish, ...["Mount", "Switch", "Cable", "Base"].map(feature)],
+      features_omitted: 3, texts_omitted: 2,
+      texts: [{ key: "care_instructions", text: "*wipe with a dry cloth*", excerpt_cut: true }],
+      passage_ids: [passage.chunk_id, "missing-chunk"],
+      link: "javascript:evil", price: "PRICE-MARKER",
+    }), card(2, { category: "", subcategory: "Floor lamps" }),
+    card(3, { features: [], texts_omitted: 1 })],
+    passages: [passage],
+  }));
+  await ask(p);
+  const [first, second, third] = tags(reading(p), "article");
+  assert.match(deepText(first), /Lighting › Desk lamps/);
+  assert.match(deepText(second), /Floor lamps/);
+  assert.doesNotMatch(deepText(second), /›/);
+  const [visible, rest] = tags(first, "dl");
+  assert.equal(visible.parentNode, first);
+  assert.deepEqual(tags(visible, "dt").map(deepText), ["Brightness", "finish", "Mount", "Switch"]);
+  assert.deepEqual(tags(visible, "dd").map(deepText), ["100 lm, 200 lm", "Matte", "graph value", "graph value"]);
+  assert.deepEqual(tags(rest, "dt").map(deepText), ["Cable", "Base"]);
+  const [details] = tags(first, "details");
+  assert.equal(rest.parentNode, details);
+  assert.ok(!details.open);
+  assert.equal(deepText(details.children[0]), "2 more specs, 1 note, 1 source");
+  assert.match(deepText(details), /Notescare instructions\*wipe with a dry cloth\*…/);
+  assert.match(deepText(details), /3 more not returned/);
+  assert.match(deepText(details), /2 more not returned/);
+  assert.doesNotMatch(deepText(first), /PRICE-MARKER/);
+  assert.equal(tags(first, "h4")[0].children.length, 0);
+  assert.equal(tags(second, "details").length, 0);
+  assert.deepEqual(tags(third, "summary").map(deepText), ["1 more not returned"]);
+  const [link] = tags(details, "a");
+  assert.equal(deepText(link), passage.document_title);
+  link.dispatch("click");
+  await setImmediate();
+  assert.ok(p.requests.some((r) => r.path === "/v1/documents/doc%2Fmanual/content"));
+  assert.equal(get(p, "reader").hidden, false);
+});
+
+test("product card notes remove a repeated key prefix from the displayed text", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ products: [card(1, { texts: [
+    { key: "impression_precision", text: "impression precision: designed for precise reproduction" },
+    { key: "beam_width", text: "Beam Width:   measured at the shade", excerpt_cut: true },
+    { key: "care_instructions", text: "Follow the care instructions: wipe with a dry cloth" },
+  ] })] }));
+  await ask(p);
+  const [article] = tags(reading(p), "article");
+  const notes = descendants(article).filter((node) => node.classList.contains("answer-note"));
+  assert.deepEqual(notes.map(deepText), [
+    "designed for precise reproduction", "measured at the shade…",
+    "Follow the care instructions: wipe with a dry cloth",
+  ]);
+  assert.equal(deepText(withClass(article, "answer-note-key")), "impression precision");
+});
+
+test("comparison counts differing rows and filters with row and column headers", async () => {
+  const p = await structured();
+  const [first, second] = [card(1), card(2)];
+  p.replies.set(path, answer({
+    products: [first, second],
+    comparison: {
+      product_ids: [first.product_id, second.product_id],
+      rows: [
+        { feature_id: "equal", cells: { [first.product_id]: [brightness], [second.product_id]: [brightness] } },
+        { feature_id: "some-missing", cells: { [first.product_id]: [finish], [second.product_id]: null } },
+        { feature_id: "all-missing", cells: { [first.product_id]: null, [second.product_id]: null } },
+        { feature_id: "unequal", cells: { [first.product_id]: [finish], [second.product_id]: [brightness] } },
+      ],
+    },
+  }));
+  await ask(p);
+  const view = reading(p);
+  assert.match(deepText(view), /4 specs, 2 differ/);
+  const [table] = tags(view, "table");
+  const [thead, tbody] = table.children;
+  assert.deepEqual(thead.children[0].children.map(deepText), ["Feature", first.title, second.title]);
+  assert.ok(thead.children[0].children.every((th) => th.tag === "th" && th.scope === "col"));
+  assert.deepEqual(tbody.children.map((row) => deepText(row.children[0])), [
+    "Brightness", "some-missing", "all-missing", "unequal",
+  ]);
+  assert.ok(tbody.children.every((row) => row.children[0].tag === "th" && row.children[0].scope === "row"));
+  assert.deepEqual(tbody.children.map((row) => row.classList.contains("differs")), [false, true, false, true]);
+  const label = tags(view, "label").find((node) => deepText(node) === "Only differences");
+  assert.ok(label);
+  const [filter] = tags(label, "input");
+  tick(filter);
+  assert.deepEqual(tbody.children.map((row) => row.hidden), [true, false, true, false]);
+  tick(filter, false);
+  assert.ok(tbody.children.every((row) => !row.hidden));
+});
+
+test("sources disclose formatted dates, product associations and Markdown excerpts", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    passages: [
+      { chunk_id: "chunk-a", document_id: "doc-a", document_title: "Lamp handbook",
+        document_date: "2026-11-21T12:00:00Z",
+        links: [{ product_id: "shop.example:1125" }, { product_id: "shop.example:unknown" }],
+        excerpts: [{ text: "## Cleaning\n\n| Action | Item |\n| Wipe | **Lamp** |" }] },
+      { chunk_id: "chunk-b", document_id: "doc-b", source: "Fixture source", document_date: "not-a-date" },
+    ],
+  }));
+  await ask(p);
+  const sources = withClass(reading(p), "answer-sources");
+  const [first, second] = tags(sources, "details");
+  assert.equal(first.open, true);
+  assert.ok(!second.open);
+  assert.match(deepText(first.children[0]), /Lamp handbook/);
+  assert.match(deepText(first.children[0]), /21 Nov 2026/);
+  assert.match(deepText(first.children[0]), /Linked to: Lamp 1125, shop\.example:unknown/);
+  assert.deepEqual(tags(second.children[0], "time"), []);
+  assert.equal(deepText(second.children[0]), "Fixture source");
+  const excerpts = withClass(first, "answer-excerpts");
+  assert.equal(deepText(withClass(excerpts, "md-h")), "Cleaning");
+  assert.equal(tags(excerpts, "table").length, 1);
+  assert.deepEqual(tags(excerpts, "strong").map(deepText), ["Lamp"]);
+});
+
+test("ordered source excerpts preserve their opening step number", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ passages: [{
+    chunk_id: "chunk-a", document_id: "doc-a",
+    excerpts: [{ text: "7. Disconnect power\n8) Replace the bulb\n\n1. Test the lamp" }],
+  }] }));
+  await ask(p);
+  const excerpts = withClass(reading(p), "answer-excerpts");
+  const [middle, beginning] = tags(excerpts, "ol");
+  assert.equal(middle.start, 7);
+  assert.deepEqual(middle.children.map(deepText), ["Disconnect power", "Replace the bulb"]);
+  assert.equal(beginning.start, undefined);
+});
+
+test("Markdown converts supported inline math commands and keeps literal prices", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    summary: "($\\le 0,4\\%$)\n\n$5 and $6\n\n**$7 \\geq 6$** and \x60$\\le 3$\x60",
+    passages: [{ chunk_id: "chunk-a", document_id: "doc-a", excerpts: [
+      { text: "$2 \\ge 1 \\pm 1 \\times 3 \\approx 4\\,kg \\leq 5\\left$" },
+    ] }],
+  }));
+  await ask(p);
+  const view = reading(p);
+  const model = withClass(view, "answer-model");
+  const [formula, prices] = tags(model, "p");
+  assert.equal(deepText(formula), "(≤ 0,4%)");
+  assert.equal(deepText(prices), "$5 and $6");
+  assert.equal(deepText(tags(model, "strong")[0]), "7 ≥ 6");
+  assert.equal(deepText(tags(model, "code")[0]), "$\\le 3$");
+  assert.equal(deepText(withClass(view, "answer-excerpts")), "2 ≥ 1 ± 1 × 3 ≈ 4\u2009kg ≤ 5\\left");
+});
+
+test("Markdown math preserves same-line prices around code spans", async () => {
+  const p = await structured();
+  const price = "Price $5, use `\\le`, or $6.";
+  p.replies.set(path, answer({ summary: `${price}\n\n**${price}**\n\n($\\le 0,4\\%$)` }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(tags(model, "p").map(deepText), ["Price $5, use \\le, or $6.", "Price $5, use \\le, or $6.", "(≤ 0,4%)"]);
+  assert.deepEqual(tags(model, "code").map(deepText), ["\\le", "\\le"]);
+  assert.equal(tags(model, "code")[1].parentNode.tag, "strong");
+});
+
+test("Markdown math preserves same-line prices around links", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "Price $5, see [\\le](https://shop.example/guide), or $6." }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.equal(deepText(model), "Price $5, see \\le, or $6.");
+  const [link] = tags(model, "a");
+  assert.equal(deepText(link), "\\le");
+  assert.equal(link.href, "https://shop.example/guide");
+});
+
+test("Data view preserves selections, copies and downloads exact JSON, and resets on a new answer", async () => {
+  const p = await structured();
+  const payload = answer({ summary: 'A "quoted" résumé with {"braces": true}.', Extra: { "a\"b": null, value: -1.25e-8 } });
+  const expected = JSON.stringify(payload, null, 2);
+  p.replies.set(path, payload);
+  await ask(p);
+  const view = reading(p);
+  const buttons = tags(result(p), "button");
+  const [readButton, dataButton, copy] = ["Answer", "Data", "Copy JSON"].map((label) =>
+    buttons.find((button) => deepText(button) === label));
+  assert.ok(readButton && dataButton && copy);
+  const data = withClass(result(p), "answer-data");
+  const pre = withClass(data, "answer-json");
+  const selected = checkboxes(p)[0];
+  tick(selected);
+  assert.equal(view.hidden, false);
+  assert.equal(data.hidden, true);
+  assert.equal(readButton["aria-pressed"], "true");
+  assert.equal(dataButton["aria-pressed"], "false");
+  dataButton.dispatch("click");
+  assert.equal(view.hidden, true);
+  assert.equal(data.hidden, false);
+  assert.equal(readButton["aria-pressed"], "false");
+  assert.equal(dataButton["aria-pressed"], "true");
+  assert.equal(deepText(pre), expected);
+  assert.ok(deepText(withClass(pre, "json-key")).startsWith('"'));
+  assert.match(deepText(withClass(pre, "json-string")), /"/);
+  assert.ok(descendants(pre).some((node) => node.classList.contains("json-value") && deepText(node) === "null"));
+  assert.ok(descendants(pre).some((node) => node.classList.contains("json-value") && deepText(node) === "-1.25e-8"));
+  assert.match(deepText(withClass(data, "answer-json-toolbar")), /\d+\.\d KB/);
+  await copy.dispatch("click");
+  assert.deepEqual(p.clipboard.writes, [expected]);
+  assert.equal(deepText(copy), "Copied");
+  assert.equal([...p.timers.values()][0].delay, 1500);
+  p.runTimers();
+  assert.equal(deepText(copy), "Copy JSON");
+  p.clipboard.failure = new Error("clipboard denied");
+  await copy.dispatch("click");
+  assert.match(deepText(withClass(data, "answer-json-toolbar")), /Copy failed: select the text below/);
+  const download = tags(data, "a").find((node) => deepText(node) === "Download JSON");
+  assert.equal(download.download, "gkg-answer.json");
+  const url = download.href;
+  const file = resolveObjectURL(url);
+  assert.equal(file.type, "application/json");
+  assert.equal(await file.text(), expected);
+  readButton.dispatch("click");
+  assert.equal(data.hidden, true);
+  assert.equal(view.hidden, false);
+  assert.equal(selected.checked, true);
+  dataButton.dispatch("click");
+  p.replies.set(path, answer({ summary: "New answer" }));
+  await ask(p, "Try again?");
+  assert.deepEqual(latestBody(p).context.product_ids, [selected.value]);
+  assert.equal(reading(p).hidden, false);
+  assert.equal(withClass(result(p), "answer-data").hidden, true);
+  assert.equal(resolveObjectURL(url), undefined);
+  const nextURL = tags(withClass(result(p), "answer-data"), "a")[0].href;
+  await mode(p, "text");
+  assert.equal(resolveObjectURL(nextURL), undefined);
 });

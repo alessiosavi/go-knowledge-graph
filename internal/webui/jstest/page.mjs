@@ -21,8 +21,25 @@ class Element {
     this.dataset = {};
     this.listeners = new Map();
     this.children = [];
-    this.classList = { add() {} };
+    this.className = "";
+    this.classList = {
+      contains: (name) => this.className.split(/\s+/).includes(name),
+      add: (name) => {
+        if (!this.classList.contains(name)) this.className = [this.className, name].filter(Boolean).join(" ");
+      },
+      remove: (name) => {
+        this.className = this.className.split(/\s+/).filter((part) => part !== name).join(" ");
+      },
+    };
+    this.scrolls = [];
   }
+  get childNodes() {
+    if (this.tag === "#text" || !this.textContent) return this.children;
+    const text = Object.assign(new Element("#text"), { textContent: this.textContent, parentNode: this });
+    return [text, ...this.children];
+  }
+  get nodeType() { return this.tag === "#text" ? 3 : 1; }
+  get tagName() { return this.tag.toUpperCase(); }
   set innerHTML(value) {
     this.innerHTMLWrites.push({ tag: this.tag, value });
   }
@@ -31,13 +48,25 @@ class Element {
   }
   dispatch(name) {
     assert.ok(this.listeners.has(name), `missing ${name} listener`);
-    this.listeners.get(name)({ preventDefault() {}, stopPropagation() {} });
+    return this.listeners.get(name)({ preventDefault() {}, stopPropagation() {} });
   }
   append(...children) {
+    for (const child of children) child.parentNode = this;
     this.children.push(...children);
   }
   replaceChildren(...children) {
-    this.children = children;
+    this.children = [];
+    this.append(...children);
+  }
+  replaceWith(...nodes) {
+    const siblings = this.parentNode.children;
+    for (const node of nodes) node.parentNode = this.parentNode;
+    const index = siblings.indexOf(this);
+    if (index >= 0) siblings.splice(index, 1, ...nodes);
+    else {
+      this.parentNode.textContent = "";
+      siblings.unshift(...nodes);
+    }
   }
   querySelector(selector) {
     assert.equal(selector, "tbody");
@@ -48,6 +77,14 @@ class Element {
   }
   setAttribute(name, value) {
     this[name] = value;
+  }
+  focus(options) {
+    this.focusOptions = options;
+    this.ownerDocument.activeElement = this;
+  }
+  scrollIntoView(options) {
+    this.focusedOnScroll = this.ownerDocument.activeElement === this;
+    this.scrolls.push(options);
   }
 }
 
@@ -105,19 +142,38 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
   if (domainReply !== undefined) replies.set("/v1/domains", domainReply);
   let unauthorizedPath = "";
   let challenge = "";
-  vm.runInNewContext(script, {
-    document: {
-      readyState: "complete",
-      getElementById: (id) => elements.get(id),
-      createElement: (tag) => new Element(tag, false, innerHTMLWrites),
-      createElementNS: (_, tag) => new Element(tag, false, innerHTMLWrites),
-      createTextNode: (text) => Object.assign(new Element("#text"), { textContent: text }),
+  const clipboard = {
+    writes: [], failure: null,
+    async writeText(text) {
+      clipboard.writes.push(text);
+      if (clipboard.failure) throw clipboard.failure;
     },
+  };
+  const motion = { reduced: false };
+  const timers = new Map();
+  let nextTimer = 0;
+  const document = {
+    readyState: "complete",
+    activeElement: null,
+    getElementById: (id) => elements.get(id),
+    createElement: (tag) => Object.assign(new Element(tag, false, innerHTMLWrites), { ownerDocument: document }),
+    createElementNS: (_, tag) => document.createElement(tag),
+    createTextNode: (text) => Object.assign(new Element("#text"), { textContent: text }),
+  };
+  vm.runInNewContext(script, {
+    document,
     localStorage: {
       getItem: (name) => storage.get(name) ?? null,
       setItem: (name, value) => storage.set(name, value),
       removeItem: (name) => storage.delete(name),
     },
+    navigator: { clipboard },
+    window: { matchMedia: (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" && motion.reduced }) },
+    setTimeout: (fn, delay) => {
+      timers.set(++nextTimer, { fn, delay });
+      return nextTimer;
+    },
+    clearTimeout: (id) => timers.delete(id),
     Blob, URL, TextDecoder, TextEncoder, Option: class extends Element {
       constructor(text, value) { super("option", false, innerHTMLWrites); this.textContent = text; this.value = value; }
     },
@@ -138,7 +194,13 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
   });
   await setImmediate();
   return {
-    elements, storage, requests, replies, innerHTMLWrites,
+    document, elements, storage, requests, replies, innerHTMLWrites, clipboard, motion, timers,
+    runTimers() {
+      for (const [id, { fn }] of [...timers]) {
+        timers.delete(id);
+        fn();
+      }
+    },
     reject(path, header) {
       unauthorizedPath = path;
       challenge = header;
