@@ -281,6 +281,18 @@ func (p *probe) answer(wafText string, agentTimeout time.Duration) {
 		turn{"user", "Which document?"}, turn{"assistant", "The catalog document."},
 		turn{"user", "What is an example?"}, turn{"assistant", wafText},
 	)))
+	// The fixture domain has no store binding. The JSON error proves the request reached gkg.
+	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"domain":   domain,
+		"question": question,
+		"context": map[string]any{
+			"product_ids": []string{"shop.example:1125", "shop.example:1111"},
+			"history":     []turn{{"user", "Which products are mentioned?"}},
+		},
+	}))
+	var rejection map[string]any
+	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
+	expect(ok, fmt.Sprintf("answer-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
 	p.check("answer fixture DELETE", "DELETE", documentPath, nil, http.StatusOK)
 }
 

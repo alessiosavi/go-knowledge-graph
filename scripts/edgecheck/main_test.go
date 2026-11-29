@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,7 @@ func TestProbeAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		call    int32
+		status  int
 		body    string
 		failure string
 	}{
@@ -147,14 +149,17 @@ func TestProbeAnswer(t *testing.T) {
 		{name: "sixth-turn/incomplete", call: 5, body: incomplete, failure: "answer-history-sixth-turn"},
 		{name: "sixth-turn/wrong-summary", call: 5, body: wrongSummary, failure: "answer-history-sixth-turn"},
 		{name: "immediate-timeout", call: 4, failure: "answer-timeout"},
+		{name: "product-ids/waf-rejection", call: 6, status: http.StatusForbidden, body: `<html>Forbidden</html>`, failure: "answer-context-product-ids"},
+		{name: "product-ids/wrong-error", call: 6, status: http.StatusBadRequest, body: `{"error":"invalid_request"}`, failure: "answer-context-product-ids"},
+		{name: "product-ids/wrong-status", call: 6, status: http.StatusOK, body: `{"error":"invalid_context"}`, failure: "answer-context-product-ids"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testProbeAnswer(t, tc.call, tc.body, tc.failure)
+			testProbeAnswer(t, tc.call, tc.status, tc.body, tc.failure)
 		})
 	}
 }
 
-func testProbeAnswer(t *testing.T, failCall int32, failBody, wantFailure string) {
+func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wantFailure string) {
 	t.Helper()
 	const fixture = "<script>sample</script>\n#!/bin/bash"
 	const domain = "d-12345678"
@@ -180,7 +185,10 @@ func testProbeAnswer(t *testing.T, failCall int32, failBody, wantFailure string)
 			var body struct {
 				Domain   string
 				Question string
-				Context  struct{ History []struct{ Role, Text string } }
+				Context  struct {
+					History    []struct{ Role, Text string }
+					ProductIDs []string `json:"product_ids"`
+				}
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Domain != domain {
 				t.Errorf("invalid answer request %d: domain=%q, decode=%v", call, body.Domain, err)
@@ -225,6 +233,22 @@ func testProbeAnswer(t *testing.T, failCall int32, failBody, wantFailure string)
 						t.Error("earlier history turns must contain benign text")
 					}
 				}
+			case 6:
+				if body.Question == "" || !slices.Equal(body.Context.ProductIDs, []string{"shop.example:1125", "shop.example:1111"}) ||
+					len(history) != 1 || history[0].Role != "user" || history[0].Text == "" {
+					t.Errorf("product IDs probe must send a question, two store-prefixed IDs and one user turn: %+v", body)
+				}
+				if call == failCall {
+					if failStatus == http.StatusForbidden {
+						w.Header().Set("Content-Type", "text/html")
+					}
+					w.WriteHeader(failStatus)
+					fmt.Fprint(w, failBody)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"invalid_context"}`)
+				return
 			default:
 				t.Errorf("unexpected answer request %d", call)
 			}
@@ -247,7 +271,7 @@ func testProbeAnswer(t *testing.T, failCall int32, failBody, wantFailure string)
 		p.answer(fixture, agentTimeout)
 		return nil
 	}()
-	wantCalls := int32(5)
+	wantCalls := int32(6)
 	if wantFailure == "" {
 		if failure != nil {
 			t.Errorf("answer probes failed: %v", failure)

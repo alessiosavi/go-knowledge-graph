@@ -65,11 +65,11 @@
     } else {
       showAuthBar();
     }
-    return Object.assign(new Error(message), { classified: true });
+    return Object.assign(new Error(message), { classified: true, status: res.status });
   }
 
   // api talks to the gkg REST surface. A 401 selects Basic or bearer sign-in;
-  // errors carry the server's message and code when available.
+  // errors carry the HTTP status and the server's detail and code when available.
   async function api(path, options) {
     const opts = options || {};
     const headers = Object.assign(
@@ -80,6 +80,7 @@
     const res = await fetch(path, {
       method: opts.method || "GET",
       headers,
+      signal: opts.signal,
       body:
         opts.form instanceof FormData
           ? opts.form
@@ -96,10 +97,10 @@
     } catch (_) {
       data = null;
     }
-    if (!res.ok) {
+    if (!res.ok || (opts.expectedStatus !== undefined && res.status !== opts.expectedStatus)) {
       throw Object.assign(
         new Error((data && (data.detail || data.message)) || "HTTP " + res.status + " " + res.statusText),
-        { code: data && data.error },
+        { status: res.status, code: data && data.error, detail: data && data.detail },
       );
     }
     return data;
@@ -124,6 +125,7 @@
   const AUTO_DOMAIN_LABEL = "Auto (detect)";
   const INGEST_DOMAIN_RESELECT = "Choose a domain again (or Auto) before submitting";
   const domainNames = new Map();
+  const productBoundDomains = new Set();
   const domainName = (id) => domainNames.get(id) || id;
   let domainRequest = 0;
   let ingestDomainNeedsSelection = false;
@@ -194,12 +196,13 @@
     if (request !== domainRequest) return;
 
     domainNames.clear();
+    productBoundDomains.clear();
     for (const d of (Array.isArray(domains) ? domains : [])) {
       domainNames.set(d.id, d.name || d.id);
+      if (d.products_bound === true) productBoundDomains.add(d.id);
     }
-    for (const id of ["search-domain", "ask-domain"]) {
-      fillDomainPicker(id, "All domains", domainNames);
-    }
+    fillDomainPicker("search-domain", "All domains", domainNames);
+    const askSelectionLost = fillDomainPicker("ask-domain", "All domains", domainNames);
 
     const ingestLabels = new Map(domainNames);
     appendCollidingDomainIds(ingestLabels);
@@ -207,6 +210,8 @@
       // A suffixed label can collide with another label on the next pass.
     }
     fillIngestDomainPicker(ingestLabels);
+    if (askSelectionLost && structuredMode()) resetAnswerConversation(true);
+    chooseStructuredDomain();
   }
 
   // ---- search -------------------------------------------------------------
@@ -469,12 +474,92 @@
   // askStreaming mirrors GET /v1/agent/status's stream field: when true the
   // ask panel consumes the SSE endpoint; otherwise it uses the JSON one.
   let askStreaming = false;
+  const FOLLOW_UP_LIMIT = 10;
+  let followUpBoxes = [];
+  let answerHistory = [];
+  let autoStructuredDomain = null;
+  let structuredRequest = null;
+
+  function structuredMode() {
+    return $("ask-mode").value === "structured";
+  }
+
+  function chooseStructuredDomain() {
+    const picker = $("ask-domain");
+    if (structuredMode() && picker.value === "" && productBoundDomains.size === 1) {
+      autoStructuredDomain = productBoundDomains.values().next().value;
+      picker.value = autoStructuredDomain;
+    }
+  }
+
+  function clearAutomaticAskDomain() {
+    const picker = $("ask-domain");
+    if (picker.value === autoStructuredDomain) picker.value = "";
+    autoStructuredDomain = null;
+  }
+
+  function selectedProducts() {
+    return followUpBoxes.filter((box) => box.checked).map((box) => box.value);
+  }
+
+  function boundedAnswerHistory() {
+    const history = answerHistory.slice(-6).map(({ role, text }) => ({
+      role, text: Array.from(text).slice(0, 1000).join(""),
+    }));
+    const encoder = new TextEncoder();
+    let bytes = history.reduce((total, { text }) => total + encoder.encode(text).length, 0);
+    while (bytes > 4096) bytes -= encoder.encode(history.shift().text).length;
+    return history;
+  }
+
+  function updateAnswerContext() {
+    const selected = selectedProducts().length;
+    for (const box of followUpBoxes) box.disabled = !box.checked && selected >= FOLLOW_UP_LIMIT;
+    const turns = boundedAnswerHistory().length;
+    const visible = structuredMode() && (selected > 0 || turns > 0);
+    $("ask-new-conversation").hidden = !visible;
+    $("ask-context-note").textContent = visible
+      ? `Follow-up: ${selected} product(s) selected (max ${FOLLOW_UP_LIMIT}) · ${turns} earlier turn(s)`
+      : "";
+  }
+
+  function resetAnswerConversation(clearResult = false) {
+    const request = structuredRequest;
+    if (request) {
+      structuredRequest = null;
+      request.abort();
+      setBusy($("ask-submit"), false);
+    }
+    answerHistory = [];
+    for (const box of followUpBoxes) box.checked = false;
+    updateAnswerContext();
+    if (clearResult) {
+      followUpBoxes = [];
+      $("ask-answer").replaceChildren();
+      $("ask-evidence").replaceChildren();
+      setAnswerDownload("");
+    }
+    if (request || clearResult || structuredMode()) {
+      $("ask-status").textContent = "";
+      $("ask-status").className = "muted";
+    }
+  }
+
+  function showAskModes(available) {
+    $("ask-mode-row").hidden = !available;
+    if (available) return;
+    const wasStructured = structuredMode();
+    $("ask-mode").value = "text";
+    clearAutomaticAskDomain();
+    resetAnswerConversation(wasStructured);
+  }
 
   async function probeAgent() {
     try {
       const st = await api("/v1/agent/status");
       $("ask-panel").hidden = !(st && st.enabled);
       askStreaming = !!(st && st.enabled && st.stream);
+      showAskModes(!!(st && st.enabled && st.answer === true));
       const caps = st && st.generation;
       $("ask-settings").hidden = !caps;
       if (caps) {
@@ -493,6 +578,7 @@
     } catch (_) {
       $("ask-panel").hidden = true;
       askStreaming = false;
+      showAskModes(false);
     }
   }
 
@@ -502,6 +588,16 @@
     link.addEventListener("click", (ev) => {
       ev.preventDefault();
       loadEntity(id).catch(() => {});
+    });
+    return link;
+  }
+
+  function documentLink(id, label) {
+    const link = el("a", "node-link", label);
+    link.href = "#";
+    link.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      openDocument(id).catch(() => {});
     });
     return link;
   }
@@ -546,13 +642,7 @@
         if (h.kind === "entity" && h.id) {
           line.append(entityLink(h.id, h.title || h.id));
         } else if (h.kind === "chunk" && h.document_id) {
-          const link = el("a", "node-link", h.title || h.id || "chunk");
-          link.href = "#";
-          link.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            openDocument(h.document_id).catch(() => {});
-          });
-          line.append(link);
+          line.append(documentLink(h.document_id, h.title || h.id || "chunk"));
         } else {
           line.append(document.createTextNode(h.title || h.id || ""));
         }
@@ -591,13 +681,7 @@
         const line = el("div", "snippet");
         line.append(el("span", "badge", d.status || "unknown"));
         if (d.id) {
-          const link = el("a", "node-link", d.title || d.source || d.id);
-          link.href = "#";
-          link.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            openDocument(d.id).catch(() => {});
-          });
-          line.append(link);
+          line.append(documentLink(d.id, d.title || d.source || d.id));
           line.append(document.createTextNode(" · " + d.id));
         } else {
           line.append(document.createTextNode(d.title || d.source || ""));
@@ -807,18 +891,203 @@
     return request;
   }
 
+  function evidenceValue(evidence) {
+    return evidence.items?.length ? evidence.items.join(", ") : evidence.raw;
+  }
+
+  function answerSection(title, count) {
+    const section = el("section");
+    section.append(el("h3", "", `${title} (${count})`));
+    return section;
+  }
+
+  function renderAnswerProducts(title, cards, boxes) {
+    const section = answerSection(title, cards.length);
+    const list = el("ul", "list");
+    for (const card of cards) {
+      const item = el("li", "answer-card");
+      const heading = el("h4");
+      const title = card.title || card.product_id;
+      if (/^https?:\/\//i.test(card.link)) {
+        const link = el("a", "node-link", title);
+        link.href = card.link;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        heading.append(link);
+      } else {
+        heading.textContent = title;
+      }
+      item.append(heading);
+      const meta = [card.brand, card.category, card.subcategory].filter(Boolean).join(" · ");
+      if (meta) item.append(el("div", "snippet", meta));
+      item.append(el("div", "snippet", card.product_id));
+      const features = card.features || [];
+      const shown = features.slice(0, 8);
+      for (const evidence of shown) {
+        const name = evidence.feature?.name || evidence.feature?.key || evidence.source_key;
+        item.append(el("div", "", `${name}: ${evidenceValue(evidence)}`));
+      }
+      const more = features.length - shown.length + (card.features_omitted || 0);
+      if (more) item.append(el("div", "snippet", `+${more} more`));
+      const tick = el("input");
+      tick.type = "checkbox";
+      tick.value = card.product_id;
+      tick.addEventListener("change", updateAnswerContext);
+      boxes.push(tick);
+      const label = el("label");
+      label.append(tick, document.createTextNode("Use in follow-up"));
+      item.append(label);
+      list.append(item);
+    }
+    section.append(list);
+    return section;
+  }
+
+  function renderAnswerComparison(comparison, cards) {
+    const titles = new Map(cards.map((card) => [card.product_id, card.title]));
+    const wrapper = el("div", "answer-comparison");
+    const table = el("table");
+    table.setAttribute("aria-label", "Product comparison");
+    const thead = el("thead");
+    const tbody = el("tbody");
+    const headers = el("tr");
+    for (const title of ["Feature", ...comparison.product_ids.map((id) => titles.get(id) || id)]) {
+      const header = el("th", "", title);
+      header.scope = "col";
+      headers.append(header);
+    }
+    thead.append(headers);
+    for (const row of comparison.rows) {
+      const cells = comparison.product_ids.map((id) => row.cells[id]);
+      const name = cells.find((cell) => cell != null)?.[0]?.feature?.name || row.feature_id;
+      const tr = el("tr");
+      const header = el("th", "", name);
+      header.scope = "row";
+      tr.append(header);
+      for (const cell of cells) tr.append(el("td", "", cell?.map(evidenceValue).join("; ") ?? "—"));
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    wrapper.append(table);
+    return wrapper;
+  }
+
+  function renderAnswerPassages(passages) {
+    const section = answerSection("Passages", passages.length);
+    for (const passage of passages) {
+      const entry = el("div");
+      const title = passage.document_title || passage.source || passage.document_id;
+      entry.append(documentLink(passage.document_id, title));
+      if (passage.document_date) {
+        entry.append(el("span", "muted", ` · ${passage.document_date}`));
+      }
+      for (const excerpt of passage.excerpts || []) entry.append(el("p", "snippet", excerpt.text));
+      section.append(entry);
+    }
+    return section;
+  }
+
+  function renderStructuredAnswer(res) {
+    const result = el("div", "structured-answer");
+    result.append(el("small", "muted", "Summary (unverified model text)"), el("p", "answer", res.summary));
+    if (res.complete === false) {
+      // complete=false covers a cut-short reply and runs with no usable answer.
+      const cutShort = res.warnings?.includes("truncated");
+      result.append(el("p", "answer-partial", cutShort
+        ? "Partial answer: the reply was cut short."
+        : "Incomplete answer: the agent produced no usable answer."));
+    }
+    if (res.warnings?.length) result.append(el("p", "muted", `Warnings: ${res.warnings.join(", ")}`));
+    const products = res.products || [];
+    const alternatives = res.alternatives || [];
+    const boxes = [];
+    result.append(renderAnswerProducts("Products", products, boxes));
+    if (alternatives.length) result.append(renderAnswerProducts("Alternatives", alternatives, boxes));
+    if (res.comparison?.rows.length) {
+      result.append(renderAnswerComparison(res.comparison, [...products, ...alternatives]));
+    }
+    result.append(renderAnswerPassages(res.passages || []));
+    const dropped = res.dropped || {};
+    const trace = res.trace || {};
+    result.append(el("p", "muted answer-debug",
+      `dropped: ${dropped.not_returned ?? 0} not returned, ${dropped.not_found ?? 0} not found · ${trace.steps ?? 0} step(s) · ${trace.ms ?? 0} ms`,
+    ));
+    setAnswerDownload("");
+    $("ask-evidence").replaceChildren();
+    $("ask-answer").replaceChildren(result);
+    followUpBoxes = boxes;
+  }
+
+  function structuredError(err) {
+    if (err.status === 501 || err.code === "agent_disabled") {
+      showAskModes(false);
+      return "Structured answers are not enabled on this server.";
+    }
+    switch (err.status) {
+      case 400: return err.detail || "The request was rejected (HTTP 400).";
+      case 413: return "The question or conversation is too large. Shorten it or start a new conversation.";
+      case 502: return "gkg is unavailable right now (the agent or a graph read failed). Try again.";
+      case 504: return "gkg timed out before the answer was ready. Try again or narrow the question.";
+      default: return String(err.message || err);
+    }
+  }
+
+  async function askStructured(request, statusNode, submit) {
+    if (!request.domain) {
+      statusNode.textContent = "Choose a domain: structured answers are scoped to one domain.";
+      statusNode.className = "muted error";
+      return;
+    }
+    const productIDs = selectedProducts();
+    const history = boundedAnswerHistory();
+    const context = {};
+    if (productIDs.length) context.product_ids = productIDs;
+    if (history.length) context.history = history;
+    if (productIDs.length || history.length) request.context = context;
+
+    const controller = new AbortController();
+    structuredRequest = controller;
+    setBusy(submit, true, "Asking…");
+    statusNode.className = "muted";
+    statusNode.textContent = "thinking…";
+    try {
+      const res = await api("/v1/agent/answer", {
+        method: "POST", json: request, expectedStatus: 200, signal: controller.signal,
+      });
+      // The user may reset the conversation or leave its domain while waiting.
+      if (structuredRequest !== controller) return;
+      renderStructuredAnswer(res);
+      answerHistory.push({ role: "user", text: request.question });
+      if (res.summary) answerHistory.push({ role: "assistant", text: res.summary });
+      answerHistory = answerHistory.slice(-6);
+      updateAnswerContext();
+      statusNode.textContent = "";
+    } catch (err) {
+      if (structuredRequest !== controller) return;
+      statusNode.textContent = structuredError(err);
+      statusNode.className = "muted error";
+    } finally {
+      if (structuredRequest === controller) {
+        structuredRequest = null;
+        setBusy(submit, false);
+      }
+    }
+  }
+
   async function ask() {
     const question = $("ask-input").value.trim();
     const statusNode = $("ask-status");
     const submit = $("ask-submit");
     if (!question || submit.disabled) return;
     const request = askPayload(question);
+    if (structuredMode()) return askStructured(request, statusNode, submit);
     setAnswerDownload("");
     setBusy(submit, true, "Asking…");
     statusNode.className = "muted";
     statusNode.textContent = "thinking…";
     $("ask-answer").replaceChildren();
     $("ask-evidence").replaceChildren();
+    $("ask-mode").disabled = true;
     try {
       if (askStreaming) {
         try {
@@ -843,6 +1112,7 @@
       statusNode.textContent = String(err.message || err);
       statusNode.className = "muted error";
     } finally {
+      $("ask-mode").disabled = false;
       setBusy(submit, false);
     }
   }
@@ -1146,6 +1416,16 @@
     $("ask-settings").addEventListener("invalid", () => {
       $("ask-settings").open = true;
     }, true);
+    $("ask-mode").addEventListener("change", () => {
+      resetAnswerConversation(true);
+      if (structuredMode()) chooseStructuredDomain();
+      else clearAutomaticAskDomain();
+    });
+    $("ask-domain").addEventListener("change", () => {
+      autoStructuredDomain = null;
+      if (structuredMode()) resetAnswerConversation(true);
+    });
+    $("ask-new-conversation").addEventListener("click", () => resetAnswerConversation());
     $("ask-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       ask();

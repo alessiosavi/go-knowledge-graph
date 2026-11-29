@@ -124,6 +124,13 @@
           <select id="ask-domain">
             <option value="">All domains</option>
           </select>
+          <div id="ask-mode-row" hidden>
+            <label for="ask-mode">Mode</label>
+            <select id="ask-mode">
+              <option value="text">Answer (text)</option>
+              <option value="structured">Structured answer</option>
+            </select>
+          </div>
           <form id="ask-form" autocomplete="off">
             <details id="ask-settings" hidden>
               <summary>Generation settings</summary>
@@ -156,6 +163,8 @@
               <button type="submit" id="ask-submit">Ask</button>
             </div>
           </form>
+          <button type="button" id="ask-new-conversation" hidden>New conversation</button>
+          <p id="ask-context-note" class="muted" aria-live="polite"></p>
           <p id="ask-status" class="muted" aria-live="polite"></p>
           <div id="ask-answer"></div>
           <a id="ask-download" download="gkg-answer.md" hidden>Download Markdown</a>

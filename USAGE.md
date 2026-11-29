@@ -456,6 +456,14 @@ The renderer omits raw HTML and images. Links follow the
 reader’s policy. The UI falls back to plain text if `answer_html` is absent.
 The browser never sees the provider key.
 
+When `GET /v1/agent/status` reports `answer: true`, the **Mode** selector
+offers **Structured answer**. Choose one domain. The panel selects it for you
+when exactly one domain has a product store binding. Read the unverified
+model summary alongside the product cards, comparisons and cited passages.
+Tick **Use in follow-up** on up to ten cards to send them with the next question.
+The panel also sends recent turns from this conversation. **New conversation**
+clears the selections and history, as does changing the domain or mode.
+
 Product searches default to 10 hits and cap the requested limit at 20. The
 byte budget can shorten a page or omit hit evidence. Pass the returned cursor
 with the same filters and effective limit to continue. The feature list shows

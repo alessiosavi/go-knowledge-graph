@@ -222,6 +222,7 @@ svg#graph .edge line {
 svg#graph .edge text {
   font-size: 10px;
 }
+#ask-mode-row,
 #ask-settings {
   margin: 0.55rem 0;
 }
@@ -256,6 +257,42 @@ svg#graph .edge text {
 #ask-answer .answer {
   white-space: pre-wrap;
   margin: 0.2rem 0 0.6rem;
+}
+#ask-context-note {
+  margin: 0;
+}
+#ask-context-note:not(:empty) {
+  margin-top: 0.4rem;
+}
+.structured-answer {
+  overflow-wrap: anywhere;
+}
+.structured-answer h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.35rem;
+}
+.answer-card h4 {
+  margin: 0;
+}
+.answer-card label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+.answer-comparison {
+  overflow-x: auto;
+  margin-top: 0.85rem;
+}
+.answer-comparison th {
+  text-transform: none;
+  min-width: 7rem;
+}
+.answer-partial {
+  font-weight: 600;
+}
+.answer-debug {
+  font-size: 0.8rem;
 }
 #ask-evidence pre {
   margin: 0.2rem 0 0;
