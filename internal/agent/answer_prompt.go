@@ -7,7 +7,10 @@ import (
 )
 
 const answerProductExample = "shop.example:123"
+const answerSelectionTrigger = "When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products"
+
 const answerMarkerRule = "Use [[product_id]] for a product that answers the request. " +
+	answerSelectionTrigger + ", answer with a selection: unless the shopper asks for a number of products, mark every product you read that fits the request, not one example, and if only one fits, say so. " +
 	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
 	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
 	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
@@ -24,7 +27,8 @@ const answerRetrievalRules = "- When the shopper names or points to specific pro
 	"- For how-to-use or specification questions about a product, call get_product with with_texts true, " +
 	"read the documents its pages list with get_chunks, and when a page is partial or lists fewer chunks than it has, " +
 	"continue with chunk neighbours or a chunk search for the product; answer every point asked from what you read. " +
-	"If a point is not in what you read, say it is not documented. Do not estimate or round numbers you did not read.\n"
+	"If a point is not in what you read, say it is not documented. Do not estimate or round numbers you did not read.\n" +
+	"- " + answerSelectionTrigger + ", open up to 5 of the best-matching product hits with get_product in the same turn before answering, and mark only products you opened.\n"
 
 const answerQuestionHeading = "New question:"
 const answerSearchQuerySource = `the shopper's current question (everything after the first line that is exactly "` + answerQuestionHeading + `" when conversation context is present, otherwise the whole message)`

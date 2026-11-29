@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
 func TestAnswerPromptHasNoCatalogueExamples(t *testing.T) {
@@ -58,6 +60,43 @@ func TestAnswerPromptProductRoles(t *testing.T) {
 			for _, forbidden := range []string{"!alt", "alternativ", "by its role", "answer in the language of the question."} {
 				if strings.Contains(strings.ToLower(tc.prompt), forbidden) {
 					t.Errorf("prompt contains %q", forbidden)
+				}
+			}
+		})
+	}
+}
+
+func TestAnswerPromptAsksForSelectionOnDescribedNeeds(t *testing.T) {
+	const markerRule = "When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, answer with a selection: unless the shopper asks for a number of products, mark every product you read that fits the request, not one example, and if only one fits, say so."
+	const retrievalRule = "- When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, open up to 5 of the best-matching product hits with get_product in the same turn before answering, and mark only products you opened."
+
+	answerPrompt := answerSystemPrompt(t.Context())
+	for _, tc := range []struct{ name, prompt string }{
+		{"meaning-search-off", answerPrompt},
+		{"meaning-search-on", withProductSearchRule(answerPrompt, true, answerSearchQuerySource)},
+	} {
+		t.Run("answer/"+tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.prompt, "Use [[product_id]] for a product that answers the request. "+markerRule+" ") {
+				t.Error("answer prompt missing selection marker sentence after the first marker sentence")
+			}
+			if !slices.Contains(strings.Split(tc.prompt, "\n"), retrievalRule) {
+				t.Error("answer prompt missing selection retrieval bullet")
+			}
+		})
+	}
+	if !strings.Contains(answerFinalPrompt, markerRule) {
+		t.Error("final answer prompt missing selection marker sentence")
+	}
+
+	askPrompt := EffectiveSystemPrompt(config.Config{})
+	for _, tc := range []struct{ name, prompt string }{
+		{"meaning-search-off", askPrompt},
+		{"meaning-search-on", productSearchPrompt(askPrompt, true)},
+	} {
+		t.Run("ask/"+tc.name, func(t *testing.T) {
+			for _, rule := range []string{markerRule, strings.TrimPrefix(retrievalRule, "- ")} {
+				if strings.Contains(tc.prompt, rule) {
+					t.Errorf("ask prompt contains answer-only sentence %q", rule)
 				}
 			}
 		})

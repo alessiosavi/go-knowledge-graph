@@ -603,9 +603,12 @@ domain. Each request reads its own evidence.
 
 The response uses contract `gkg-answer/1`. Treat `summary` as unverified
 model text. `products` contains cards for products the answer cites, including
-matches and products the shopper asked about. Fit is unverified. A reply can
-include cards even when `summary` says nothing meets the request. Read `summary`
-for the verdict. `alternatives` contains cards for products the model marks with
+matches and products the shopper asked about. Fit is unverified. When the
+question describes a need rather than naming or pointing to a product, the
+agent is prompted to open up to 5 of the best matches and cite each one that
+fits. The tool budget can end retrieval earlier. A reply can include cards
+even when `summary` says nothing meets the request. Read `summary` for the
+verdict. `alternatives` contains cards for products the model marks with
 `[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
 normally empty. Both lists use the same card shape with released feature
 evidence. Each list keeps its first-citation order and the lists share a limit
