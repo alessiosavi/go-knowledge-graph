@@ -702,6 +702,168 @@ test("structured Markdown renders the safe subset without HTML writes", async ()
   assert.deepEqual(tags(model, "script"), []);
 });
 
+test("nested Markdown lists render the answer and link a product mention to its card", async () => {
+  const p = await structured();
+  const summary = [
+    "*   **Composizione e proprietà cliniche:**",
+    "    *   **Luma** Flex usa la stessa matrice.",
+    "    *   **Deformazione sotto compressione:** 3.0–5.5%",
+    "        continuando sulla *riga successiva*.",
+    "      seconda continuazione.",
+    "    *   Conservare a temperatura ambiente.",
+    "*   **Confezionamento:**",
+    "    1.  **A:** cartucce da 50 ml.",
+    "    2.  **B:** maxi cartuccia da 380 ml.",
+  ].join("\n");
+  p.replies.set(path, answer({ summary, products: [card(1, { title: "Luma Flex" })] }));
+  const htmlWrites = p.innerHTMLWrites.length;
+  await ask(p);
+  const view = reading(p);
+  const model = withClass(view, "answer-model");
+  assert.deepEqual(model.children.map((node) => node.tag), ["ul"]);
+  const [outer] = model.children;
+  assert.deepEqual(outer.children.map((node) => node.tag), ["li", "li"]);
+  const [composition, packaging] = outer.children;
+  const nestedBullets = composition.children.find((node) => node.tag === "ul");
+  const nestedNumbers = packaging.children.find((node) => node.tag === "ol");
+  assert.deepEqual(nestedBullets?.children.map((node) => node.tag), ["li", "li", "li"]);
+  assert.deepEqual(nestedNumbers?.children.map((node) => node.tag), ["li", "li"]);
+  const continuation = nestedBullets.children[1];
+  assert.equal(tags(continuation, "br").length, 2);
+  assert.deepEqual(tags(continuation, "em").map(deepText), ["riga successiva"]);
+  assert.match(deepText(continuation), /continuando sulla riga successiva\.seconda continuazione\./);
+  assert.ok(tags(model, "#text").every((node) => !/^(?:\* |1\. )/.test(node.textContent.trimStart())));
+  assert.equal(p.innerHTMLWrites.length, htmlWrites);
+  const links = tags(nestedBullets.children[0], "a");
+  assert.equal(links.map(deepText).join(""), "Luma Flex");
+  assert.ok(links.every((link) => link.classList.contains("mention")));
+  links[0].dispatch("click");
+  const [target] = tags(view, "article");
+  assert.equal(p.document.activeElement, target);
+  assert.equal(target.scrolls.length, 1);
+});
+
+test("Markdown list continuations stop at discarded table debris", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "* Conditions", "----|", "  Warranty applies", "",
+    "* Returns", "  Contact support", "|---", "  Keep your receipt",
+  ].join("\n") }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.tag), ["ul", "p", "ul", "p"]);
+  const [conditions, warranty, returns, receipt] = model.children;
+  assert.deepEqual(conditions.children.map(deepText), ["Conditions"]);
+  assert.equal(deepText(warranty), "  Warranty applies");
+  assert.deepEqual(returns.children.map(deepText), ["ReturnsContact support"]);
+  assert.equal(tags(returns, "br").length, 1);
+  assert.equal(deepText(receipt), "  Keep your receipt");
+});
+
+test("nested Markdown lists use four columns per tab and restart when the list type changes", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "- Root", "\t3.\tThree", "    4) Four", " \t5. Five", "\t+ Bullet", "    7. Seven", "- Sibling",
+  ].join("\n") }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(model.children.map((node) => node.tag), ["ul"]);
+  const [root, sibling] = model.children[0].children;
+  const lists = root.children.filter((node) => node.nodeType === 1);
+  assert.deepEqual(lists.map((node) => node.tag), ["ol", "ul", "ol"]);
+  assert.deepEqual(lists.map((node) => node.children.map(deepText)), [["Three", "Four", "Five"], ["Bullet"], ["Seven"]]);
+  assert.equal(lists[0].start, 3);
+  assert.equal(lists[2].start, 7);
+  assert.equal(deepText(sibling), "Sibling");
+});
+
+test("a tab nests a Markdown bullet two columns deeper than a two-space bullet", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "* Root\n  * Child\n\t* Grandchild" }));
+  await ask(p);
+  const lists = tags(withClass(reading(p), "answer-model"), "ul");
+  assert.deepEqual(lists.map((list) => list.children.length), [1, 1, 1]);
+  const [root, child, grandchild] = lists.map((list) => list.children[0]);
+  assert.equal(lists[1].parentNode, root);
+  assert.equal(lists[2].parentNode, child);
+  assert.equal(deepText(grandchild), "Grandchild");
+});
+
+test("a shallower continuation line joins the list item at its indentation", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: "* parent\n    * child\n  back to parent" }));
+  await ask(p);
+  const [outer] = tags(withClass(reading(p), "answer-model"), "ul");
+  const [parentItem] = outer.children;
+  const [childList] = tags(parentItem, "ul");
+  assert.ok(deepText(parentItem).includes("back to parent"), "continuation belongs to the parent item");
+  assert.ok(!deepText(childList).includes("back to parent"), "continuation must not join the child item");
+});
+
+test("nested Markdown ordered lists set only valid nondefault starts", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "* Parent\n  2147483648. Child", "* Parent\n  2147483647. Limit", "* Parent\n  3. x",
+    "* Parent\n  0. Zero", "* Parent\n  1. First",
+  ].join("\n\n") }));
+  await ask(p);
+  const lists = tags(withClass(reading(p), "answer-model"), "ol");
+  assert.deepEqual(lists.map((list) => list.start), [undefined, 2147483647, 3, 0, undefined]);
+  assert.deepEqual(lists.map((list) => list.children.map(deepText)), [["Child"], ["Limit"], ["x"], ["Zero"], ["First"]]);
+});
+
+test("nested Markdown lists clamp to four levels and use the nearest shallower level for an unmatched outdent", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ summary: [
+    "* Root", " * One-column shift", "   * Second level", "       * Third level", "         * Fourth level",
+    "           * Clamped", "             * Also clamped", "     * Nearest level", "* Root sibling",
+  ].join("\n") }));
+  await ask(p);
+  const lists = tags(withClass(reading(p), "answer-model"), "ul");
+  assert.equal(lists.length, 4);
+  assert.deepEqual(lists.map((list) => list.children.length), [3, 2, 1, 3]);
+  assert.equal(deepText(lists[0].children[0]), "Root");
+  assert.equal(deepText(lists[0].children[2]), "Root sibling");
+  assert.equal(deepText(lists[1].children[1]), "Nearest level");
+  assert.deepEqual(lists[3].children.map(deepText), ["Fourth level", "Clamped", "Also clamped"]);
+});
+
+test("indented Markdown lists and continuations respect block boundaries in source excerpts", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({ passages: [{ document_id: "doc-a", excerpts: [{ text: [
+    "    * Indented root", "  * Shallower root item", "    * Nested item", "    *literal marker", "    1.no space",
+    " \t", "    After the blank", "\t- New list", "Plain paragraph", "    Also a paragraph",
+    "## Heading", "---", "| A | B |",
+  ].join("\n") }] }] }));
+  await ask(p);
+  const excerpt = withClass(reading(p), "answer-excerpt");
+  assert.deepEqual(excerpt.children.map((node) => node.tag), ["ul", "p", "ul", "p", "p", "hr", "div"]);
+  const [first, indentedParagraph, second, paragraph] = excerpt.children;
+  const [root, shallower] = first.children;
+  assert.equal(deepText(root), "Indented root");
+  const [nested] = tags(shallower, "ul");
+  assert.equal(deepText(nested), "Nested item*literal marker1.no space");
+  assert.equal(tags(nested, "br").length, 2);
+  assert.equal(deepText(indentedParagraph), "    After the blank");
+  assert.equal(deepText(second), "New list");
+  assert.equal(deepText(paragraph), "Plain paragraph    Also a paragraph");
+});
+
+test("product mentions match within individual Markdown list items", async () => {
+  const p = await structured();
+  p.replies.set(path, answer({
+    summary: "* Luma\n    * Flex\n    * Beacon Mini",
+    products: [card(1, { title: "Luma" }), card(2, { title: "Flex" }), card(3, { title: "LumaFlex" }),
+      card(4, { title: "Beacon Mini" })],
+  }));
+  await ask(p);
+  const model = withClass(reading(p), "answer-model");
+  assert.deepEqual(tags(model, "a").map(deepText), ["Luma", "Flex", "Beacon Mini"]);
+  const [root] = model.children[0].children;
+  const [nested] = tags(root, "ul");
+  assert.deepEqual(nested?.children.map((item) => tags(item, "a").map(deepText)), [["Flex"], ["Beacon Mini"]]);
+});
+
 test("Markdown tables keep dash-valued data and recognize a separator only in the second row", async () => {
   const p = await structured();
   p.replies.set(path, answer({ summary: [

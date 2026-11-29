@@ -367,6 +367,10 @@ svg#graph .edge text {
 .answer-excerpt :is(ul, ol) {
   margin: 0 0 0.65em;
 }
+:is(.answer-model, .answer-excerpt) li > :is(ul, ol) {
+  margin: 0.15em 0 0.2em;
+  padding-inline-start: 1.5em;
+}
 .answer-model > :last-child,
 .answer-excerpt > :last-child {
   margin-bottom: 0;

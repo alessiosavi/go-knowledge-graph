@@ -1014,7 +1014,7 @@
     appendText(text.length);
   }
 
-  function markdownLine(line) {
+  function markdownLine(line, sourceIndex) {
     if (!line.trim()) return { tag: "" };
     if (/^(?:---|\*\*\*)\s*$/.test(line)) return { tag: "hr", text: line };
     const startsWithPipe = line.startsWith("|");
@@ -1024,9 +1024,11 @@
     }
     const heading = /^#{1,6}[ \t]+(.*)$/.exec(line);
     if (heading) return { tag: "heading", text: heading[1] };
-    const list = /^([*+-]|\d+[.)])[ \t]+(.*)$/.exec(line);
-    if (list) return { tag: list[1].length === 1 ? "ul" : "ol", text: list[2], marker: list[1] };
-    return { tag: startsWithPipe ? "table" : "p", text: line };
+    const leading = /^[ \t]*/.exec(line)[0];
+    const indent = leading.replace(/\t/g, "    ").length;
+    const list = /^([*+-]|\d+[.)])[ \t]+(.*)$/.exec(line.slice(leading.length));
+    if (list) return { tag: list[1].length === 1 ? "ul" : "ol", text: list[2], marker: list[1], indent, sourceIndex };
+    return { tag: startsWithPipe ? "table" : "p", text: line, indent, sourceIndex };
   }
 
   function markdownPipeCells(line) {
@@ -1080,6 +1082,48 @@
     return wrapper;
   }
 
+  function renderMarkdownList(container, lines, start) {
+    const stack = [];
+    let previousIndent = lines[start].indent;
+    let i = start;
+    for (; i < lines.length; i++) {
+      const { tag, marker, text, indent, sourceIndex } = lines[i];
+      if (!marker) {
+        // A discarded debris line still interrupts a continuation.
+        if (tag !== "p" || indent < 2 || sourceIndex !== lines[i - 1].sourceIndex + 1) break;
+        // Attach to the open item at this line's indentation, not always the deepest one.
+        const { item } = stack.findLast((entry) => entry.indent <= indent) ?? stack.at(-1);
+        item.append(el("br"));
+        renderMarkdownInline(item, text.replace(/^[ \t]+/, ""));
+        continue;
+      }
+
+      while (stack.length > 1 && indent < stack.at(-1).indent) stack.pop();
+      if (!stack.length || (stack.length < 4 && indent - previousIndent >= 2)) {
+        stack.push({ indent });
+      }
+      const level = stack.at(-1);
+      // An outdent beyond the first marker lowers the root list's indentation.
+      level.indent = Math.min(level.indent, indent);
+      if (level.tag !== tag) {
+        level.tag = tag;
+        level.list = el(tag);
+        if (tag === "ol") {
+          const number = Number(marker.slice(0, -1));
+          // The native start property is a signed 32-bit integer.
+          if (Number.isInteger(number) && number !== 1 && number >= 0 && number <= 2_147_483_647) level.list.start = number;
+        }
+        const parent = stack.at(-2)?.item ?? container;
+        parent.append(level.list);
+      }
+      level.item = el("li");
+      renderMarkdownInline(level.item, text);
+      level.list.append(level.item);
+      previousIndent = indent;
+    }
+    return i;
+  }
+
   function renderMarkdownInto(container, text, { decorate } = {}) {
     const lines = (text || "").split(/\r\n?|\n/).map(markdownLine).filter((line) => line.tag !== "debris");
     for (let i = 0; i < lines.length; i++) {
@@ -1095,6 +1139,10 @@
         container.append(heading);
         continue;
       }
+      if (marker) {
+        i = renderMarkdownList(container, lines, i) - 1;
+        continue;
+      }
       let end = i + 1;
       while (lines[end]?.tag === tag) end++;
       const group = lines.slice(i, end);
@@ -1103,20 +1151,10 @@
         container.append(renderMarkdownTable(group));
         continue;
       }
-      const block = el(tag);
-      if (tag === "ol") {
-        const start = Number(marker.slice(0, -1));
-        if (start !== 1) block.start = start;
-      }
+      const block = el("p");
       for (const [index, line] of group.entries()) {
-        if (tag === "p") {
-          if (index) block.append(el("br"));
-          renderMarkdownInline(block, line.text);
-        } else {
-          const item = el("li");
-          renderMarkdownInline(item, line.text);
-          block.append(item);
-        }
+        if (index) block.append(el("br"));
+        renderMarkdownInline(block, line.text);
       }
       container.append(block);
     }
@@ -1125,8 +1163,9 @@
 
   function answerMentionBlocks(container, decorate) {
     for (const node of container.childNodes) {
+      if (node.nodeType !== 1) continue;
       if (["P", "LI", "TD", "TH"].includes(node.tagName)) decorate(node);
-      else if (node.nodeType === 1) answerMentionBlocks(node, decorate);
+      answerMentionBlocks(node, decorate);
     }
   }
 
@@ -1139,7 +1178,7 @@
         const start = text.length;
         text += lineBreak ? "\n" : node.textContent;
         if (start < text.length) parts.push({ node, start, end: text.length, blocked: linked || lineBreak });
-      } else {
+      } else if (node.tagName !== "UL" && node.tagName !== "OL") {
         for (const child of node.childNodes) collect(child, linked || node.tagName === "A");
       }
     }

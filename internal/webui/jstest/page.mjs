@@ -9,6 +9,8 @@ export const keyStore = "gkg.api.key";
 export const savedKey = "synthetic-saved-key";
 
 class Element {
+  #start;
+
   constructor(tag, hidden = false, innerHTMLWrites = []) {
     this.tag = tag;
     this.hidden = hidden;
@@ -40,6 +42,8 @@ class Element {
   }
   get nodeType() { return this.tag === "#text" ? 3 : 1; }
   get tagName() { return this.tag.toUpperCase(); }
+  get start() { return this.#start; }
+  set start(value) { this.#start = value | 0; }
   set innerHTML(value) {
     this.innerHTMLWrites.push({ tag: this.tag, value });
   }
