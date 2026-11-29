@@ -41,18 +41,57 @@ func TestAnswerPromptProductRoles(t *testing.T) {
 				"Use [[product_id]] for a product that answers the request.",
 				"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker.",
 				"Do not say a product lacks a feature unless what you read says so.",
-				"Answer in the language of the question.",
 			} {
 				if !strings.Contains(tc.prompt, want) {
 					t.Errorf("prompt missing %q", want)
 				}
 			}
-			for _, forbidden := range []string{"!alt", "alternativ", "by its role"} {
+			lines := strings.Split(tc.prompt, "\n")
+			for _, want := range []string{
+				`- When the user message contains conversation context, everything after the first line that is exactly "New question:" is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".`,
+				"- Answer in the language of the shopper's current question.",
+			} {
+				if !slices.Contains(lines, want) {
+					t.Errorf("prompt missing standalone bullet %q", want)
+				}
+			}
+			for _, forbidden := range []string{"!alt", "alternativ", "by its role", "answer in the language of the question."} {
 				if strings.Contains(strings.ToLower(tc.prompt), forbidden) {
 					t.Errorf("prompt contains %q", forbidden)
 				}
 			}
 		})
+	}
+}
+
+func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
+	const question = "A dimmable desk lamp"
+	s, stub := newAnswerTestServer(t, nil, 2, contentReply("Here is a lamp."), contentReply("Here is a lamp."))
+	s.cfg.ProductText.Search = true
+	if _, err := s.runAnswer(t.Context(), AnswerRequest{
+		Question: question,
+		Domain:   answerTestDomain,
+		Context:  &AnswerContext{History: []HistoryTurn{{Role: "user", Text: "Find a garden hose."}}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ask(t.Context(), AskRequest{Question: question, Domain: answerTestDomain}); err != nil {
+		t.Fatal(err)
+	}
+	stub.srv.Close()
+	if len(stub.requests) != 2 {
+		t.Fatalf("provider received %d requests, want one for Answer and one for Ask", len(stub.requests))
+	}
+	const answerRule = `the shopper's current question (everything after the first line that is exactly "New question:" when conversation context is present, otherwise the whole message) copied word for word as the query`
+	const askRule = "the user's message copied word for word as the query"
+	for i, tc := range []struct{ mode, want, unexpected string }{
+		{"Answer", answerRule, askRule},
+		{"Ask", askRule, answerRule},
+	} {
+		prompt := requestMessages(t, stub.requests[i])[0]["content"].(string)
+		if !strings.Contains(prompt, tc.want) || strings.Contains(prompt, tc.unexpected) {
+			t.Errorf("%s meaning-search prompt must contain %q and omit %q", tc.mode, tc.want, tc.unexpected)
+		}
 	}
 }
 

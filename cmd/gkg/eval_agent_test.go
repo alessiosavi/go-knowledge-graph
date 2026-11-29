@@ -324,13 +324,22 @@ func TestEvalAgentAnswerContextForwarded(t *testing.T) {
 	seedEvalAnswerDomain(t)
 	f.dispatch(t, 0, "--route", "answer")
 	requests := script.sent()
-	if len(requests) != 1 || requests[0].Stream || len(requests[0].Messages) != 3 {
+	if len(requests) != 1 || requests[0].Stream || len(requests[0].Messages) != 2 || requests[0].Messages[0].Role != "system" {
 		t.Fatalf("expected a single non-streaming answer request with context, got %v", requests)
 	}
 	msg := requests[0].Messages[1]
-	const want = "Conversation context (same shop):\nProduct IDs:\nshop.example:lamp\nshop.example:shade\nHistory:\nuser: Find a lamp and shade.\nassistant: I found both."
+	const want = `Conversation context (same shop, for reference only).
+Products on screen:
+"shop.example:lamp"
+"shop.example:shade"
+Conversation so far:
+user: "Find a lamp and shade."
+assistant: "I found both."
+
+New question:
+Question context`
 	if msg.Role != "user" || msg.Content != want {
-		t.Fatalf("context message = %q %q, want user %q", msg.Role, msg.Content, want)
+		t.Fatalf("user message = %q %q, want user %q", msg.Role, msg.Content, want)
 	}
 }
 

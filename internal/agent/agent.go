@@ -47,7 +47,7 @@ const (
 
 const meaningCandidateRule = `- A product hit matched by meaning is a candidate: read the product (get_product with_texts and the matched key as text_keys) before saying it has a property, say whether the value is checked, and use find_products with min/max for numeric limits.`
 
-const describedProductRule = `- When the user describes a product by its use, feel, look or properties rather than by its name or code, make your first call search with kind=product, limit 10, and the user's message copied word for word as the query: do not shorten it to keywords or translate it, because meaning search matches whole descriptions. This search does not replace your usual steps: continue with keyword searches, and for each product you answer about, read its record and its product page passages before answering: call get_chunks on the page's chunk_ids with neighbours 2, and while fewer than the page's chunk_count passages have come back, call get_chunks again with neighbours 2 on the last passage you received.`
+const describedProductRule = `- When the user describes a product by its use, feel, look or properties rather than by its name or code, make your first call search with kind=product, limit 10, and %s copied word for word as the query: do not shorten it to keywords or translate it, because meaning search matches whole descriptions. This search does not replace your usual steps: continue with keyword searches, and for each product you answer about, read its record and its product page passages before answering: call get_chunks on the page's chunk_ids with neighbours 2, and while fewer than the page's chunk_count passages have come back, call get_chunks again with neighbours 2 on the last passage you received.`
 
 const promptOpening = `You are gkg's read-only knowledge-graph assistant. Answer the user's question using only the provided tools and the data they return.
 Rules:
@@ -92,10 +92,15 @@ func EffectiveSystemPrompt(cfg config.Config) string {
 }
 
 func productSearchPrompt(prompt string, enabled bool) string {
+	return withProductSearchRule(prompt, enabled, "the user's message")
+}
+
+func withProductSearchRule(prompt string, enabled bool, querySource string) string {
 	if !enabled {
 		return prompt
 	}
-	return strings.Replace(prompt, meaningCandidateRule+"\n", meaningCandidateRule+"\n"+describedProductRule+"\n", 1)
+	rule := fmt.Sprintf(describedProductRule, querySource)
+	return strings.Replace(prompt, meaningCandidateRule+"\n", meaningCandidateRule+"\n"+rule+"\n", 1)
 }
 
 const planSystemPrompt = systemPrompt + `
@@ -310,6 +315,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	answer := answerMode(ctx)
 	defs := toolDefs()
+	userMsg := chatMessage{Role: "user", Content: ask.Question}
 	var msgs []chatMessage
 	var ev []EvidenceItem
 	finalPrompt := planFinalPrompt
@@ -317,17 +323,15 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		msgs = []chatMessage{{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))}}
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
-		prompt := productSearchPrompt(answerSystemPrompt(ctx), s.cfg.ProductText.Search)
+		prompt := withProductSearchRule(answerSystemPrompt(ctx), s.cfg.ProductText.Search, answerSearchQuerySource)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
-		if answer.conversation != nil {
-			msgs = append(msgs, answerContextMessage(answer.conversation))
-		}
+		userMsg.Content = answerUserContent(ask.Question, answer.conversation)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
 			return !answerToolAllowed(def.Function.Name)
 		})
 		finalPrompt = answerFinalPrompt
 	}
-	msgs = append(msgs, chatMessage{Role: "user", Content: ask.Question})
+	msgs = append(msgs, userMsg)
 	steps := 0
 	transcriptBytes := 0
 	for steps < s.maxSteps && !s.contextBudgetReached(transcriptBytes) {

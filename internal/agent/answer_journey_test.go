@@ -158,13 +158,36 @@ func TestAnswerJourneyFollowUp(t *testing.T) {
 	if len(stub.requests) != 4 {
 		t.Fatalf("provider received %d requests, want 4", len(stub.requests))
 	}
-	msgs := requestMessages(t, stub.requests[2])
-	if len(msgs) != 3 || msgs[1]["role"] != "user" || msgs[2]["content"] != question.Question {
-		t.Fatalf("follow-up messages = %+v", msgs)
+	want := "Conversation context (same shop, for reference only).\nProducts on screen:\n" +
+		answerJSON(t, lampA) + "\n" + answerJSON(t, lampB) + "\nConversation so far:\nassistant: " +
+		answerJSON(t, first.Summary) + "\n\nNew question:\n" + question.Question
+	for i, request := range stub.requests[2:] {
+		msgs := requestMessages(t, request)
+		if len(msgs) != 2+2*i || msgs[0]["role"] != "system" || msgs[1]["role"] != "user" || msgs[1]["content"] != want {
+			t.Fatalf("follow-up turn %d messages = %+v", i+1, msgs)
+		}
 	}
-	ctx, _ := msgs[1]["content"].(string)
-	if !strings.Contains(ctx, lampA+"\n"+lampB) || !strings.Contains(ctx, first.Summary) {
-		t.Fatalf("conversation context = %q", ctx)
+}
+
+func TestAnswerJourneyQuestionWithoutContext(t *testing.T) {
+	const question = "Which is lighter?\nHow much lighter?"
+	for _, tc := range []struct {
+		name string
+		ctx  *AnswerContext
+	}{
+		{"omitted", nil},
+		{"empty object", &AnswerContext{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 3, contentReply("I need the product names."))
+			body := answerJSON(t, AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.ctx})
+			performAnswerJourney(t, s, body)
+			stub.srv.Close()
+			msgs := requestMessages(t, stub.requests[0])
+			if len(msgs) != 2 || msgs[0]["role"] != "system" || msgs[1]["role"] != "user" || msgs[1]["content"] != question {
+				t.Fatalf("expected system and one user message with the question alone, got %v", msgs)
+			}
+		})
 	}
 }
 
@@ -174,13 +197,26 @@ func TestAnswerJourneyPromptsHaveNoCatalogueExamples(t *testing.T) {
 		toolCallReply("find", "search", lampSearch),
 		contentReply("Pick A [["+lampA+"]]."),
 	)
-	result := performAnswerJourney(t, s, validAnswerQuestion)
+	const question = "Which lamp should I pick?"
+	result := performAnswerJourney(t, s, answerJSON(t, AnswerRequest{
+		Question: question, Domain: answerTestDomain, Context: &AnswerContext{ProductIDs: []string{lampA, lampB}},
+	}))
 	stub.srv.Close()
 	if len(stub.requests) != 2 || !slices.Equal(result.Warnings, []string{"budget_final"}) {
 		t.Fatalf("want initial and budget-final turns, got %d requests and warnings %v", len(stub.requests), result.Warnings)
 	}
 	initial := requestMessages(t, stub.requests[0])
 	final := requestMessages(t, stub.requests[1])
+	want := "Conversation context (same shop, for reference only).\nProducts on screen:\n" +
+		answerJSON(t, lampA) + "\n" + answerJSON(t, lampB) + "\n\nNew question:\n" + question
+	if len(initial) != 2 || len(final) != 5 {
+		t.Fatalf("expected 2 initial messages and 5 budget-final messages, got %d and %d", len(initial), len(final))
+	}
+	for _, msg := range []map[string]any{initial[1], final[1]} {
+		if msg["role"] != "user" || msg["content"] != want {
+			t.Errorf("expected the same user message in both turns, got %v", msg)
+		}
+	}
 	for _, prompt := range []any{initial[0]["content"], final[len(final)-1]["content"]} {
 		prompt, ok := prompt.(string)
 		if !ok || strings.Contains(prompt, askProductExample) || !strings.Contains(prompt, "[[product_id]]") {

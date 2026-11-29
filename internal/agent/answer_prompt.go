@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 )
 
@@ -25,8 +26,12 @@ const answerRetrievalRules = "- When the shopper names or points to specific pro
 	"continue with chunk neighbours or a chunk search for the product; answer every point asked from what you read. " +
 	"If a point is not in what you read, say it is not documented. Do not estimate or round numbers you did not read.\n"
 
+const answerQuestionHeading = "New question:"
+const answerSearchQuerySource = `the shopper's current question (everything after the first line that is exactly "` + answerQuestionHeading + `" when conversation context is present, otherwise the whole message)`
+
 const answerEvidenceRules = `- Do not say a product lacks a feature unless what you read says so.
-- Answer in the language of the question.
+- When the user message contains conversation context, everything after the first line that is exactly "` + answerQuestionHeading + `" is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".
+- Answer in the language of the shopper's current question.
 `
 
 const answerFinalPrompt = finalPromptOpening + answerMarkerRule + "\n" + "- " + answerMarkerExample + "\n" +
@@ -40,24 +45,38 @@ func answerSystemPrompt(ctx context.Context) string {
 		domainPromptSuffix(ctx)
 }
 
-func answerContextMessage(conversation *AnswerContext) chatMessage {
+func answerUserContent(question string, conversation *AnswerContext) string {
+	if conversation == nil || len(conversation.ProductIDs) == 0 && len(conversation.History) == 0 {
+		return question
+	}
 	var content strings.Builder
-	content.WriteString("Conversation context (same shop):")
+	content.WriteString("Conversation context (same shop, for reference only).")
 	if len(conversation.ProductIDs) > 0 {
-		content.WriteString("\nProduct IDs:")
+		content.WriteString("\nProducts on screen:")
 		for _, id := range conversation.ProductIDs {
-			content.WriteString("\n")
-			content.WriteString(id)
+			content.WriteByte('\n')
+			content.WriteString(quoteAnswerContext(id))
 		}
 	}
 	if len(conversation.History) > 0 {
-		content.WriteString("\nHistory:")
+		content.WriteString("\nConversation so far:")
 		for _, turn := range conversation.History {
-			content.WriteString("\n")
+			content.WriteByte('\n')
 			content.WriteString(turn.Role)
 			content.WriteString(": ")
-			content.WriteString(turn.Text)
+			content.WriteString(quoteAnswerContext(turn.Text))
 		}
 	}
-	return chatMessage{Role: "user", Content: content.String()}
+	content.WriteString("\n\n" + answerQuestionHeading + "\n")
+	content.WriteString(question)
+	return content.String()
+}
+
+func quoteAnswerContext(text string) string {
+	var quoted strings.Builder
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(text) // Encoding a string to a strings.Builder cannot fail.
+	// JSON escapes U+2028 and U+2029, but leaves U+0085 (next line) literal.
+	return strings.ReplaceAll(strings.TrimSuffix(quoted.String(), "\n"), "\u0085", `\u0085`)
 }

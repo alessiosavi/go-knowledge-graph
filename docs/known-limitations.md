@@ -48,7 +48,12 @@ When conversion is off (including light mode), PDF text extraction uses
   best-effort path.
 - **Image limits:** conversion is enabled by default, with Tesseract OCR.
   The docling image ships English OCR data only; Italian accents can be
-  misread. Images above `GKG_CONVERTER_MAX_IMAGE_MP` (12.5 MP by default) are
+  misread. OCR can drop decimal separators and dashes in small type (a scanned
+  brochure's “1.59 – 1.60 mm” was stored as “159-160 mm”), so treat figures
+  from scanned PDFs as unverified and correct them by rerunning OCR with
+  different settings and resubmitting under the same source, since an admin
+  rebuild re-extracts from stored chunks.
+  Images above `GKG_CONVERTER_MAX_IMAGE_MP` (12.5 MP by default) are
   refused before conversion; downscale them or raise the cap only on a bigger
   machine after measuring concurrent conversion memory. PNG/JPEG/GIF/BMP/WEBP
   and the first TIFF image directory are checked; unknown or corrupt image
