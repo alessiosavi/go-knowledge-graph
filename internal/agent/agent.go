@@ -134,7 +134,7 @@ type graphStore interface {
 	Document(context.Context, string) (*graph.Document, error)
 	DocumentsIn(context.Context, graph.Status, graph.Scope, int) ([]graph.Document, error)
 	DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error)
-	EntityCandidatesByName(context.Context, string, string) ([]graph.EntityCandidate, error)
+	EntityCandidatesByName(context.Context, string, graph.Scope) ([]graph.EntityCandidate, error)
 	EntityViewOpts(context.Context, string, graph.ViewOptions) (graph.EntityView, error)
 	RunReadQuery(context.Context, string, map[string]any, int) (graph.QueryResult, error)
 	TraverseOpts(context.Context, string, string, string, int, int, graph.ViewOptions) (graph.Subgraph, error)
@@ -145,7 +145,7 @@ type graphStore interface {
 	ListProductFeatures(context.Context) (graph.ProductFeatures, error)
 	ListProductStores(context.Context) (graph.ProductStores, error)
 	ProductCards(context.Context, string, []string, int) (graph.ProductCards, error)
-	ChunkDocuments(context.Context, string, []string) (map[string]graph.ChunkDocument, error)
+	ChunkDocuments(context.Context, graph.Scope, []string) (map[string]graph.ChunkDocument, error)
 	DomainStores(context.Context, string) (bool, []string, error)
 }
 

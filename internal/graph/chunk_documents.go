@@ -12,19 +12,28 @@ type ChunkDocument struct {
 	DocumentDateSource        *string
 }
 
-// ChunkDocuments reads the owning document metadata for chunks in the given domain.
-func (s *Store) ChunkDocuments(ctx context.Context, domain string, chunkIDs []string) (map[string]ChunkDocument, error) {
+// ChunkDocuments reads the owning document metadata for chunks whose document is in scope.
+func (s *Store) ChunkDocuments(ctx context.Context, scope Scope, chunkIDs []string) (map[string]ChunkDocument, error) {
 	out := make(map[string]ChunkDocument)
 	if len(chunkIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.runRead(ctx, `
+	query := `
 UNWIND $ids AS id
 MATCH (c:Chunk {id:id})
-MATCH (d:Document {id:c.doc_id})
-WHERE d.domain = $domain
-RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source, `+documentDateColumns("d"),
-		map[string]any{"domain": domain, "ids": chunkIDs})
+MATCH (d:Document {id:c.doc_id})`
+	params := map[string]any{"ids": chunkIDs}
+	// An empty root keeps the legacy predicate: documents without a domain.
+	if len(scope.Domains) <= 1 {
+		query += "\nWHERE d.domain = $domain"
+		params["domain"] = scope.Root
+	} else {
+		query += "\nWHERE d.domain IN $domains"
+		params["domains"] = scope.Domains
+	}
+	query += `
+RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source, ` + documentDateColumns("d")
+	rows, err := s.runRead(ctx, query, params)
 	if err != nil {
 		return nil, fmt.Errorf("graph: chunk documents: %w", err)
 	}

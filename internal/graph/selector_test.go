@@ -57,7 +57,7 @@ func TestEntitySelectorPrecedenceAndFailClosed(t *testing.T) {
 		{"unknown", tag + "-missing", scope, "", false},
 	} {
 		t.Run(tc.test, func(t *testing.T) {
-			opt := graph.ViewOptions{Domain: tc.domain}
+			opt := graph.ViewOptions{Scope: graph.Exact(tc.domain)}
 			view, viewErr := st.EntityViewOpts(ctx, tc.selector, opt)
 			sub, traverseErr := st.TraverseOpts(ctx, tc.selector, "", "out", 1, 10, opt)
 			if tc.want == "" {

@@ -69,14 +69,14 @@ func (s *Store) TraverseOpts(ctx context.Context, startID, rel, direction string
 		limit = 50
 	}
 
-	if opt.Domain != "" && !ValidDomain(opt.Domain) {
-		return Subgraph{}, argerr.Errorf("graph: invalid domain slug %q", opt.Domain)
+	if !opt.Scope.All() && !ValidDomain(opt.Scope.Root) {
+		return Subgraph{}, argerr.Errorf("graph: invalid domain slug %q", opt.Scope.Root)
 	}
 	var start EntityRef
 	var provenance Provenance
 	err := s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		var err error
-		start, provenance, err = resolveEntitySelectorTx(ctx, tx, startID, opt.Domain)
+		start, provenance, err = resolveEntitySelectorTx(ctx, tx, startID, opt.Scope)
 		return err
 	})
 	if err != nil {

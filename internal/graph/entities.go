@@ -865,12 +865,12 @@ func (s *Store) EntityView(ctx context.Context, idOrKey string, includeLowConfid
 
 // EntityViewOpts applies the requested fact visibility options.
 func (s *Store) EntityViewOpts(ctx context.Context, idOrKey string, opt ViewOptions) (EntityView, error) {
-	if opt.Domain != "" && !ValidDomain(opt.Domain) {
-		return EntityView{}, argerr.Errorf("graph: invalid domain slug %q", opt.Domain)
+	if !opt.Scope.All() && !ValidDomain(opt.Scope.Root) {
+		return EntityView{}, argerr.Errorf("graph: invalid domain slug %q", opt.Scope.Root)
 	}
 	var view EntityView
 	err := s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		ref, provenance, err := resolveEntitySelectorTx(ctx, tx, idOrKey, opt.Domain)
+		ref, provenance, err := resolveEntitySelectorTx(ctx, tx, idOrKey, opt.Scope)
 		if err != nil {
 			return err
 		}

@@ -51,7 +51,7 @@ func TestFoldNameLookup(t *testing.T) {
 		{"stale index hit", "Xolbix", "velq", nil, ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			got, err := st.EntityCandidatesByName(ctx, tc.name, tc.slug)
+			got, err := st.EntityCandidatesByName(ctx, tc.name, Exact(tc.slug))
 			if err != nil || len(got) != len(tc.want) {
 				t.Fatalf("candidates = %+v, %v, want %v", got, err, tc.want)
 			}
@@ -63,10 +63,10 @@ func TestFoldNameLookup(t *testing.T) {
 		})
 	}
 	for _, selector := range []string{"Qua.vulon", "@velq:quavulon", EntityID("@velq:quavulon")} {
-		if _, err := st.EntityViewOpts(ctx, selector, ViewOptions{Domain: "velq"}); !errors.Is(err, ErrNotFound) {
+		if _, err := st.EntityViewOpts(ctx, selector, ViewOptions{Scope: Exact("velq")}); !errors.Is(err, ErrNotFound) {
 			t.Errorf("view selector %q: %v, want ErrNotFound", selector, err)
 		}
-		if _, err := st.TraverseOpts(ctx, selector, "", "out", 1, 10, ViewOptions{Domain: "velq"}); !errors.Is(err, ErrNotFound) {
+		if _, err := st.TraverseOpts(ctx, selector, "", "out", 1, 10, ViewOptions{Scope: Exact("velq")}); !errors.Is(err, ErrNotFound) {
 			t.Errorf("traverse selector %q: %v, want ErrNotFound", selector, err)
 		}
 	}
@@ -81,7 +81,7 @@ func TestFoldNameLookupBatchesAndSkips(t *testing.T) {
 	check := func(name, domain string, wantHits int, wantFolds ...string) {
 		t.Helper()
 		queries := CaptureReadQueries(st, func() {
-			hits, err := st.EntityCandidatesByName(ctx, name, domain)
+			hits, err := st.EntityCandidatesByName(ctx, name, Exact(domain))
 			if err != nil || len(hits) != wantHits {
 				t.Fatalf("query %q/%q = %+v, %v, want %d hits", name, domain, hits, err, wantHits)
 			}

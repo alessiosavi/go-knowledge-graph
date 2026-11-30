@@ -53,7 +53,7 @@ type agentNameLookupStore struct {
 	candidate graph.EntityCandidate
 }
 
-func (s agentNameLookupStore) EntityCandidatesByName(context.Context, string, string) ([]graph.EntityCandidate, error) {
+func (s agentNameLookupStore) EntityCandidatesByName(context.Context, string, graph.Scope) ([]graph.EntityCandidate, error) {
 	return []graph.EntityCandidate{s.candidate}, nil
 }
 

@@ -34,9 +34,11 @@ func DomainScope(t *testing.T) DomainScopeFixture {
 	t.Cleanup(func() { run(`MATCH (d:Domain) WHERE d.id IN $ids DETACH DELETE d`, slugs) })
 	f.Link = func() {
 		t.Helper()
+		// Link through the supported admin writer, not raw Cypher.
 		for _, child := range []string{f.Second, f.First} {
-			run(`MATCH (c:Domain {id:$c}),(p:Domain {id:$p}) CREATE (c)-[:PART_OF]->(p)`,
-				map[string]any{"c": child, "p": f.Parent})
+			if _, err := st.SetDomainParent(t.Context(), child, f.Parent); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	ctx := t.Context()

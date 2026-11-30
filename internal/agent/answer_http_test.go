@@ -63,9 +63,9 @@ func (s *answerHTTPStore) ProductCards(ctx context.Context, domain string, ids [
 	return out, nil
 }
 
-func (s *answerHTTPStore) ChunkDocuments(ctx context.Context, domain string, ids []string) (map[string]graph.ChunkDocument, error) {
-	if domain != answerTestDomain {
-		return nil, fmt.Errorf("unexpected document scope %q", domain)
+func (s *answerHTTPStore) ChunkDocuments(ctx context.Context, scope graph.Scope, ids []string) (map[string]graph.ChunkDocument, error) {
+	if scope.Root != answerTestDomain || !slices.Equal(scope.Domains, []string{answerTestDomain}) {
+		return nil, fmt.Errorf("unexpected document scope %v", scope)
 	}
 	s.hydratedChunks = slices.Clone(ids)
 	s.documentReads++

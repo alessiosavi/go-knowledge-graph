@@ -26,11 +26,11 @@ const ToolDescription = "Read chunk text, up to 4 KiB per chunk; `truncated` mar
 type Request struct {
 	IDs           []string
 	Neighbours    int
-	Domain        string
+	Scope         graph.Scope
 	WithProducts  bool
 	ProductsLimit *int
-	// ProductStores limits links to these stores and products in Domain.
-	// Nil leaves links unscoped. An empty list or Domain yields no scoped links.
+	// ProductStores limits links to these stores and products in Scope.Root.
+	// Nil leaves links unscoped. An empty list or root yields no scoped links.
 	ProductStores []string
 }
 
@@ -73,27 +73,35 @@ type DocumentProductLinker interface {
 	DocumentProductLinks(context.Context, []string) (map[string]graph.DocumentProductLinks, error)
 }
 
-func Read(ctx context.Context, st Store, req Request) (Result, error) {
-	if req.Domain != "" && !graph.ValidDomain(req.Domain) {
-		return Result{}, argerr.New("invalid domain slug")
+// Validate checks request bounds before resolving the domain scope or reading chunks.
+func (req Request) Validate() error {
+	if !req.Scope.All() && !graph.ValidDomain(req.Scope.Root) {
+		return argerr.New("invalid domain slug")
 	}
 	if len(req.IDs) < 1 || len(req.IDs) > MaxIDs {
-		return Result{}, argerr.New("ids must hold 1–20 chunk ids")
+		return argerr.New("ids must hold 1–20 chunk ids")
 	}
 	if req.Neighbours < 0 || req.Neighbours > MaxNeighbours {
-		return Result{}, argerr.New("neighbours must be between 0 and 2")
+		return argerr.New("neighbours must be between 0 and 2")
 	}
 	for _, id := range req.IDs {
 		if len(id) > 128 {
-			return Result{}, argerr.New("chunk ids must be at most 128 bytes")
+			return argerr.New("chunk ids must be at most 128 bytes")
 		}
+	}
+	if req.ProductsLimit != nil && (*req.ProductsLimit < 1 || *req.ProductsLimit > MaxProductsLimit) {
+		return argerr.New(ProductsLimitError)
+	}
+	return nil
+}
+
+func Read(ctx context.Context, st Store, req Request) (Result, error) {
+	if err := req.Validate(); err != nil {
+		return Result{}, err
 	}
 	productsLimit := DefaultProductsLimit
 	if req.ProductsLimit != nil {
 		productsLimit = *req.ProductsLimit
-		if productsLimit < 1 || productsLimit > MaxProductsLimit {
-			return Result{}, argerr.New(ProductsLimitError)
-		}
 	}
 	result := Result{
 		Chunks: []Item{},
@@ -102,7 +110,7 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 	seen, requested := map[string]bool{}, map[string]bool{}
 	var fullTexts []string
 	add := func(c graph.Chunk, neighbourOf string) {
-		if (req.Domain != "" && c.Domain != req.Domain) || seen[c.ID] {
+		if !req.Scope.Contains(c.Domain) || seen[c.ID] {
 			return
 		}
 		seen[c.ID] = true
@@ -136,7 +144,7 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("read chunk %s: %w", id, err)
 		}
-		if req.Domain != "" && center.Domain != req.Domain {
+		if !req.Scope.Contains(center.Domain) {
 			result.Meta.Missing = append(result.Meta.Missing, id)
 			continue
 		}
@@ -147,7 +155,7 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 	}
 	result.Meta.Returned = len(result.Chunks)
 	if len(fullTexts) > 0 {
-		if err := enrichProducts(ctx, st, &result, fullTexts, productsLimit, req.Domain, req.ProductStores); err != nil {
+		if err := enrichProducts(ctx, st, &result, fullTexts, productsLimit, req.Scope.Root, req.ProductStores); err != nil {
 			return Result{}, err
 		}
 	}

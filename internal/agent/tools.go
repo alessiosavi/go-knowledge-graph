@@ -374,7 +374,7 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	req := chunkread.Request{IDs: args.IDs, Neighbours: args.Neighbours, Domain: requestDomain(ctx), WithProducts: true}
+	req := chunkread.Request{IDs: args.IDs, Neighbours: args.Neighbours, Scope: graph.Exact(requestDomain(ctx)), WithProducts: true}
 	if answer := answerMode(ctx); answer != nil {
 		req.ProductStores = answer.stores
 	}
@@ -555,7 +555,7 @@ func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, e
 	case id == "" && args.Name == "":
 		return nil, argerr.New("id or name is required")
 	case id == "":
-		refs, err := s.store.EntityCandidatesByName(ctx, args.Name, requestDomain(ctx))
+		refs, err := s.store.EntityCandidatesByName(ctx, args.Name, graph.Exact(requestDomain(ctx)))
 		if err != nil {
 			return nil, fmt.Errorf("entity lookup: %w", err)
 		}
@@ -577,7 +577,7 @@ func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, e
 		}
 	}
 	view, err := s.store.EntityViewOpts(ctx, id, graph.ViewOptions{
-		Domain: requestDomain(ctx), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
+		Scope: graph.Exact(requestDomain(ctx)), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("entity %s: %w", id, err)
@@ -685,7 +685,7 @@ func (s *Server) toolTraverse(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	sub, err := s.store.TraverseOpts(ctx, args.Entity, args.Relation, direction, depth, limit, graph.ViewOptions{
-		Domain: requestDomain(ctx), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
+		Scope: graph.Exact(requestDomain(ctx)), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
 	})
 	if err != nil {
 		return nil, err

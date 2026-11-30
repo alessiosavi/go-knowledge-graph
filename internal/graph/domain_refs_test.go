@@ -43,7 +43,7 @@ func TestEntityViewRelatedDomains(t *testing.T) {
 			st, head, tail := domainRefsFixture(t, candidates)
 			domains := map[string]string{head: "zorbo", tail: "quillon"}
 			for _, start := range []string{head, tail} {
-				view, err := st.EntityViewOpts(context.Background(), start, graph.ViewOptions{Domain: domains[start], IncludeUnverified: candidates})
+				view, err := st.EntityViewOpts(context.Background(), start, graph.ViewOptions{Scope: graph.Exact(domains[start]), IncludeUnverified: candidates})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +77,7 @@ func TestTraverseRelatedDomains(t *testing.T) {
 					if direction == "in" {
 						start = tail
 					}
-					sub, err := st.TraverseOpts(context.Background(), start, "", direction, 2, 10, graph.ViewOptions{Domain: domains[start], IncludeUnverified: candidates})
+					sub, err := st.TraverseOpts(context.Background(), start, "", direction, 2, 10, graph.ViewOptions{Scope: graph.Exact(domains[start]), IncludeUnverified: candidates})
 					if err != nil {
 						t.Fatal(err)
 					}

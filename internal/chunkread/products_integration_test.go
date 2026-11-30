@@ -46,7 +46,7 @@ func TestReadProductsMemgraph(t *testing.T) {
 		(d)-[:HAS_CHUNK]->(:Chunk {id:'chunk-mentions-c0', doc_id:d.id, domain:'catalogue', seq:0,
 			text:'AB-12345, ZX 98765, AM12345, UN12345, OLD12345'}),
 		(:Chunk {id:'chunk-mentions-other', domain:'other-domain', seq:0, text:'AB12345'})`, nil)
-	req := chunkread.Request{IDs: []string{"chunk-mentions-c0", "chunk-mentions-other"}, Domain: "catalogue", WithProducts: true}
+	req := chunkread.Request{IDs: []string{"chunk-mentions-c0", "chunk-mentions-other"}, Scope: graph.Exact("catalogue"), WithProducts: true}
 	read := func(want ...string) chunkread.Item {
 		t.Helper()
 		got, err := chunkread.Read(t.Context(), st, req)

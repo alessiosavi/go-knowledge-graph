@@ -69,7 +69,7 @@ func productStoresFixture(domain string) documentTestStore {
 func TestReadProductStoresEmptyDropsAll(t *testing.T) {
 	const domain = "catalogue"
 	out, err := Read(t.Context(), productStoresFixture(domain), Request{
-		IDs: []string{"chunk"}, Domain: domain, WithProducts: true, ProductStores: []string{},
+		IDs: []string{"chunk"}, Scope: graph.Exact(domain), WithProducts: true, ProductStores: []string{},
 	})
 	if err != nil || len(out.Chunks) != 1 {
 		t.Fatalf("Read = %+v, %v", out, err)
@@ -96,7 +96,7 @@ func TestReadProductStoresEmptyDomainDropsAll(t *testing.T) {
 func TestReadProductStoresFilterBeforeCap(t *testing.T) {
 	const domain = "catalogue"
 	out, err := Read(t.Context(), productStoresFixture(domain), Request{
-		IDs: []string{"chunk"}, Domain: domain, WithProducts: true, ProductsLimit: new(1), ProductStores: []string{"shop.example"},
+		IDs: []string{"chunk"}, Scope: graph.Exact(domain), WithProducts: true, ProductsLimit: new(1), ProductStores: []string{"shop.example"},
 	})
 	if err != nil || len(out.Chunks) != 1 {
 		t.Fatalf("Read = %+v, %v", out, err)
@@ -111,7 +111,7 @@ func TestReadProductStoresFilterBeforeCap(t *testing.T) {
 func TestReadProductStoresNilKeepsBehaviour(t *testing.T) {
 	const domain = "catalogue"
 	out, err := Read(t.Context(), productStoresFixture(domain), Request{
-		IDs: []string{"chunk"}, Domain: domain, WithProducts: true, ProductsLimit: new(1),
+		IDs: []string{"chunk"}, Scope: graph.Exact(domain), WithProducts: true, ProductsLimit: new(1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +119,32 @@ func TestReadProductStoresNilKeepsBehaviour(t *testing.T) {
 	const want = `{"chunks":[{"id":"chunk","doc_id":"doc","seq":0,"text":"AB12345 CD12345","products":[{"id":"foreign-ref","store":"other.example","product_id":"other.example:1","title":"Foreign ref","brand":"","via":["ref"],"matched":[]}],"products_total":3}],"meta":{"returned":1,"missing":[],"truncated":[],"omitted_for_budget":[]}}`
 	if got := string(resultJSON(t, out)); got != want {
 		t.Fatalf("Read = %s, want %s", got, want)
+	}
+}
+
+func TestReadScopedProductsUseRoot(t *testing.T) {
+	st := productStoresFixture("child")
+	for _, tc := range []struct {
+		name   string
+		stores []string
+		want   int
+	}{
+		{"explicit stores", []string{"shop.example", "other.example"}, 0},
+		{"nil stores", nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Read(t.Context(), st, Request{
+				IDs: []string{"chunk"}, Scope: graph.Scope{Root: "parent", Domains: []string{"child", "parent"}},
+				WithProducts: true, ProductStores: tc.stores,
+			})
+			if err != nil || len(out.Chunks) != 1 {
+				t.Fatalf("Read = %+v, %v", out, err)
+			}
+			item := out.Chunks[0]
+			if item.ProductsTotal == nil || *item.ProductsTotal != tc.want {
+				t.Fatalf("products = %s, want total %d", resultJSON(t, out), tc.want)
+			}
+		})
 	}
 }
 

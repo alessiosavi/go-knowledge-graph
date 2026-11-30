@@ -62,7 +62,7 @@ CREATE (:GkgMeta {id:'product_release', value:'chunk-scope-release'}),
 		{"fallback displays", cappedProductDisplayStore{Store: st}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := chunkread.Request{IDs: []string{"chunk-scope-c0"}, Domain: "catalogue", WithProducts: true}
+			req := chunkread.Request{IDs: []string{"chunk-scope-c0"}, Scope: graph.Exact("catalogue"), WithProducts: true}
 			read := func(want ...string) {
 				t.Helper()
 				out, err := chunkread.Read(t.Context(), tc.store, req)
@@ -128,7 +128,7 @@ CREATE (:GkgMeta {id:'product_release', value:'chunk-brand-release'}),
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := chunkread.Read(t.Context(), store, chunkread.Request{
-				IDs: []string{"chunk-brand-c0"}, Domain: "chunk-brand-original", WithProducts: true, ProductStores: tc.stores,
+				IDs: []string{"chunk-brand-c0"}, Scope: graph.Exact("chunk-brand-original"), WithProducts: true, ProductStores: tc.stores,
 			})
 			if err != nil || len(out.Chunks) != 1 || out.ProductsError != "" || out.LinksPartial != "" {
 				t.Fatalf("Read = %+v, %v", out, err)
@@ -183,7 +183,7 @@ CREATE (:GkgMeta {id:'product_release', value:'chunk-links-release'}),
 	read := func(doc, domain string, limit *int, total int, wantIDs ...string) []chunkread.ChunkProduct {
 		t.Helper()
 		out, err := chunkread.Read(t.Context(), st, chunkread.Request{
-			IDs: []string{prefix + doc + "-c0"}, Domain: prefix + domain, WithProducts: true, ProductsLimit: limit,
+			IDs: []string{prefix + doc + "-c0"}, Scope: graph.Exact(prefix + domain), WithProducts: true, ProductsLimit: limit,
 		})
 		if err != nil || out.ProductsError != "" || out.LinksPartial != "" || len(out.Chunks) != 1 {
 			t.Fatalf("read %s: %+v, %v", doc, out, err)

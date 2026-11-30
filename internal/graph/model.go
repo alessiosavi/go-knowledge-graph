@@ -196,10 +196,10 @@ type CoMention struct {
 // if they meet the assert floor or the judge confirmed them. IncludeLowConfidence
 // adds all other typed edges. IncludeUnverified adds candidates at any confidence.
 // ConfirmedOnly takes precedence and returns only judge-confirmed typed edges.
-// An empty Domain selects all domains for the start entity.
+// Scope selects the domains allowed for the start entity. The zero scope selects all.
 // DateWindow restricts fact evidence by effective document date.
 type ViewOptions struct {
-	Domain               string
+	Scope                Scope
 	IncludeLowConfidence bool
 	IncludeUnverified    bool
 	ConfirmedOnly        bool

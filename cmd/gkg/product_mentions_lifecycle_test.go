@@ -93,7 +93,7 @@ func TestChunkProductsLifecycle(t *testing.T) {
 		return out.ID
 	}
 	oldDoc := doc("mention-life-old", "AA12345, BB12345")
-	req := chunkread.Request{IDs: []string{oldDoc + "-c0"}, Domain: "mention-life-catalogue", WithProducts: true}
+	req := chunkread.Request{IDs: []string{oldDoc + "-c0"}, Scope: graph.Exact("mention-life-catalogue"), WithProducts: true}
 	read := func(store chunkread.Store) chunkread.Result {
 		t.Helper()
 		got, err := chunkread.Read(ctx, store, req)
@@ -179,7 +179,7 @@ func TestChunkProductsLifecycle(t *testing.T) {
 		require(err)
 		defer session.Close()
 		res, err := session.CallTool(ctx, &mcpgo.CallToolParams{Name: "get_chunks", Arguments: map[string]any{
-			"ids": req.IDs, "domain": req.Domain, "with_products": true, "products_limit": 1,
+			"ids": req.IDs, "domain": req.Scope.Root, "with_products": true, "products_limit": 1,
 		}})
 		require(err)
 		if res.IsError {

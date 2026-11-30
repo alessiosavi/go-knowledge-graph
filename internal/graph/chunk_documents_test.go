@@ -23,7 +23,7 @@ CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, t
        (:Chunk:ScopedReadFixture {id:'scoped-c4', doc_id:'scoped-deleted', domain:$domain})`,
 		map[string]any{"domain": cardTestDomain, "caller": caller, "ingest": ingest})
 
-	got, err := st.ChunkDocuments(t.Context(), cardTestDomain, []string{
+	got, err := st.ChunkDocuments(t.Context(), Exact(cardTestDomain), []string{
 		"scoped-c1", "scoped-c2", "scoped-c3", "scoped-c4", "scoped-c1", "scoped-missing",
 	})
 	want := map[string]ChunkDocument{
@@ -34,5 +34,12 @@ CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, t
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ChunkDocuments = %+v, %v, want %+v", got, err, want)
+	}
+
+	// An empty root keeps the legacy predicate (documents without a domain),
+	// so it never hydrates documents from named domains.
+	got, err = st.ChunkDocuments(t.Context(), Scope{}, []string{"scoped-c1", "scoped-c2", "scoped-c3"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ChunkDocuments(empty scope) = %+v, %v, want none", got, err)
 	}
 }

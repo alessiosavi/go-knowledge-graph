@@ -111,7 +111,7 @@ func (s *Server) AnswerHandler() http.Handler {
 		if writeAnswerReadError(w, ctx, err) {
 			return
 		}
-		docs, err := s.store.ChunkDocuments(ctx, req.Domain, marks.Chunks)
+		docs, err := s.store.ChunkDocuments(ctx, graph.Exact(req.Domain), marks.Chunks)
 		if writeAnswerReadError(w, ctx, err) {
 			return
 		}

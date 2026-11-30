@@ -39,6 +39,16 @@ SET m.fold_version = $version, m.scopes = $scopes, m.exceptions_keys = []`,
 	})
 }
 
+// SetMentionCounts pins entity mention counts by key; extraction writes do
+// not maintain them, so ranking tests must set the counts they rely on.
+func SetMentionCounts(t testing.TB, counts map[string]int) {
+	t.Helper()
+	run := lookupFixtureQuery(t)
+	for key, n := range counts {
+		run(`MATCH (e:Entity {key:$key}) SET e.mention_count = $n`, map[string]any{"key": key, "n": n})
+	}
+}
+
 func lookupFixtureQuery(t testing.TB) func(string, map[string]any) []*neo4j.Record {
 	t.Helper()
 	uri := os.Getenv(URIEnv)

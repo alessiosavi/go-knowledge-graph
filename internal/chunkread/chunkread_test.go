@@ -300,11 +300,11 @@ func TestReadBudgetIncludesAllMetadata(t *testing.T) {
 
 func TestReadDomain(t *testing.T) {
 	st := &fakeStore{chunks: []graph.Chunk{{ID: "a", DocID: "zorbo", Domain: "a", Seq: 0, Text: "Quillon"}, {ID: "b", DocID: "zorbo", Domain: "b", Seq: 1, Text: "Acme"}}}
-	got, err := Read(context.Background(), st, Request{IDs: []string{"a", "b"}, Neighbours: 1, Domain: "a"})
+	got, err := Read(context.Background(), st, Request{IDs: []string{"a", "b"}, Neighbours: 1, Scope: graph.Exact("a")})
 	if err != nil || len(got.Chunks) != 1 || got.Chunks[0].ID != "a" || !reflect.DeepEqual(got.Meta.Missing, []string{"b"}) {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
-	if _, err := Read(context.Background(), st, Request{IDs: []string{"a"}, Domain: "BAD"}); err == nil {
+	if _, err := Read(context.Background(), st, Request{IDs: []string{"a"}, Scope: graph.Exact("BAD")}); err == nil {
 		t.Fatal("invalid domain accepted")
 	}
 }
@@ -323,7 +323,7 @@ func TestReadDomainNeighbours(t *testing.T) {
 		{"", []string{"center", "before", "outside"}},
 	} {
 		t.Run("domain="+tc.domain, func(t *testing.T) {
-			got, err := Read(context.Background(), st, Request{IDs: []string{"center"}, Neighbours: 1, Domain: tc.domain})
+			got, err := Read(context.Background(), st, Request{IDs: []string{"center"}, Neighbours: 1, Scope: graph.Exact(tc.domain)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -336,6 +336,40 @@ func TestReadDomainNeighbours(t *testing.T) {
 			}
 			if !slices.Equal(ids, tc.want) || got.Meta.Returned != len(tc.want) || len(got.Meta.Missing) != 0 {
 				t.Fatalf("ids=%v meta=%+v, want %v without missing requested chunks", ids, got.Meta, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadChunksUnderDomainHierarchy(t *testing.T) {
+	st := &fakeStore{chunks: []graph.Chunk{
+		{ID: "a", DocID: "doc", Domain: "child-a", Seq: 0},
+		{ID: "b", DocID: "doc", Domain: "child-b", Seq: 1},
+		{ID: "other", DocID: "doc", Domain: "other", Seq: 2},
+	}}
+	for _, tc := range []struct {
+		scope        graph.Scope
+		ids, missing []string
+	}{
+		{graph.Scope{Root: "parent", Domains: []string{"child-a", "child-b", "parent"}}, []string{"a", "b"}, []string{"other"}},
+		{graph.Exact("child-a"), []string{"a"}, []string{"b", "other"}},
+	} {
+		t.Run(tc.scope.Root, func(t *testing.T) {
+			got, err := Read(t.Context(), st, Request{
+				IDs: []string{"a", "b", "other"}, Neighbours: 2, Scope: tc.scope,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, item := range got.Chunks {
+				ids = append(ids, item.ID)
+			}
+			if !slices.Equal(ids, tc.ids) || !slices.Equal(got.Meta.Missing, tc.missing) || got.Meta.Returned != len(tc.ids) {
+				t.Fatalf("ids = %v, meta = %+v, want ids %v and missing %v", ids, got.Meta, tc.ids, tc.missing)
+			}
+			if len(got.Chunks) == 2 && got.Chunks[1].NeighbourOf != "a" {
+				t.Errorf("sibling chunk = %+v, want a neighbour of a", got.Chunks[1])
 			}
 		})
 	}

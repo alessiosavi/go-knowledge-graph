@@ -22,7 +22,7 @@ RETURN m.survivor_id AS survivor_id`
 
 // resolveEntitySelectorTx resolves live IDs before live keys, then accepts a
 // single ledger row pointing directly to a live ID in the caller's scope.
-func resolveEntitySelectorTx(ctx context.Context, tx neo4j.ManagedTransaction, selector, domain string) (EntityRef, Provenance, error) {
+func resolveEntitySelectorTx(ctx context.Context, tx neo4j.ManagedTransaction, selector string, scope Scope) (EntityRef, Provenance, error) {
 	notFound := func() (EntityRef, Provenance, error) {
 		return EntityRef{}, Provenance{}, fmt.Errorf("graph: entity %s: %w", selector, ErrNotFound)
 	}
@@ -36,7 +36,7 @@ func resolveEntitySelectorTx(ctx context.Context, tx neo4j.ManagedTransaction, s
 	}
 	if len(rows) != 0 {
 		ref := entityRefFromRecord(rows[0])
-		if domain != "" && ref.Domain != domain {
+		if !scope.Contains(ref.Domain) {
 			return notFound()
 		}
 		return ref, Provenance{}, nil
@@ -61,7 +61,7 @@ func resolveEntitySelectorTx(ctx context.Context, tx neo4j.ManagedTransaction, s
 		return notFound()
 	}
 	ref := entityRefFromRecord(rows[0])
-	if domain != "" && ref.Domain != domain {
+	if !scope.Contains(ref.Domain) {
 		return notFound()
 	}
 	return ref, Provenance{Requested: selector, ResolvedVia: "merged"}, nil

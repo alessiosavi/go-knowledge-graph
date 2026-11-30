@@ -2119,6 +2119,20 @@ codes are 0 for PASS, 1 for FAIL or refusal, and 2 for invalid CLI usage.
 The report goes to stdout and `-out` additionally writes a private file.
 The default timeout is 30 minutes.
 
+## Subdomains
+
+Pass a parent slug to REST search or document listing, or to the MCP
+`search`, `list_documents` or `status` tool, to include the parent and its
+immediate subdomains. A child slug selects just that child. Results keep the
+domain of the entity, chunk or document, and an omitted slug selects all
+domains.
+
+MCP `get_entity`, `traverse` and `get_chunks` also accept parent and child
+slugs. Entity names are looked up separately in each member domain. For
+entity views and traversal, the slug filters the starting entity, while
+related entities and evidence follow their existing links. Chunk reads
+include requested chunks and eligible neighbours within the selected domains.
+
 ## Domain administration
 
 Schema v4 domain mutations run inside `gkg serve` through loopback-only admin

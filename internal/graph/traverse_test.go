@@ -371,7 +371,7 @@ func TestTraverseBatchesSecondHop(t *testing.T) {
 			{15, []int{5, 5, 2}}, // ceil(12 / 3) raised to the minimum of five.
 			{22, []int{7, 7, 5}}, // ceil(19 / 3) rounded up to seven.
 		} {
-			sub, err := st.TraverseOpts(ctx, start, "links", "both", 2, tc.limit, graph.ViewOptions{Domain: scope})
+			sub, err := st.TraverseOpts(ctx, start, "links", "both", 2, tc.limit, graph.ViewOptions{Scope: graph.Exact(scope)})
 			if err != nil || len(sub.Edges) != tc.limit {
 				t.Fatalf("limit %d: got %d edges, err = %v", tc.limit, len(sub.Edges), err)
 			}
@@ -441,7 +441,7 @@ func TestTraverseBatchesSecondHop(t *testing.T) {
 	t.Run("candidate slots and domain", func(t *testing.T) {
 		// Four first-hop rows leave 30 slots. The typed passes use 29 of
 		// them, so the first eligible branch gets the remaining candidate slot.
-		opt := graph.ViewOptions{Domain: scope, IncludeUnverified: true}
+		opt := graph.ViewOptions{Scope: graph.Exact(scope), IncludeUnverified: true}
 		sub, err := st.TraverseOpts(ctx, start, "", "both", 2, 34, opt)
 		if err != nil {
 			t.Fatal(err)
@@ -471,7 +471,7 @@ func TestTraverseBatchesSecondHop(t *testing.T) {
 		if _, ok := nodes[candidateLeaf]; ok {
 			t.Error("traversal expanded through a candidate-only endpoint")
 		}
-		opt.Domain = otherDomain
+		opt.Scope = graph.Exact(otherDomain)
 		if _, err := st.TraverseOpts(ctx, start, "", "both", 2, 34, opt); !errors.Is(err, graph.ErrNotFound) {
 			t.Errorf("mismatched start domain: got %v, want ErrNotFound", err)
 		}

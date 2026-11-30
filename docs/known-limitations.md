@@ -347,6 +347,7 @@ Name lookup uses indexed `Entity.name_key` and `EntityKey` folding at v4
 case-folded name scan. Ambiguous unscoped names return one candidate per domain.
 Name lookup also matches folded variants on an exact miss, and entity selectors
 follow merge redirects one hop.
+Domains created after the last advisory fold rebuild need another rebuild before fold name lookup can match them.
 
 ### Subdomains
 

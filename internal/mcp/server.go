@@ -130,7 +130,7 @@ type searchArgs struct {
 
 type getEntityArgs struct {
 	dateWindowArgs
-	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all"`
+	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all; a parent domain includes its subdomains"`
 	ID                   string `json:"id,omitempty" jsonschema:"live or retired entity id or key"`
 	Name                 string `json:"name,omitempty" jsonschema:"entity name, used when id is omitted"`
 	IncludeLowConfidence bool   `json:"include_low_confidence,omitempty" jsonschema:"include all typed facts below the assert floor. Judge-confirmed facts are always shown regardless of this flag"`
@@ -147,7 +147,7 @@ type getChunksArgs struct {
 
 type traverseArgs struct {
 	dateWindowArgs
-	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all"`
+	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all; a parent domain includes its subdomains"`
 	Entity               string `json:"entity" jsonschema:"start entity id or key"`
 	Relation             string `json:"relation,omitempty" jsonschema:"relation filter (sanitized, e.g. works_at)"`
 	Direction            string `json:"direction,omitempty" jsonschema:"out | in | both (default out)"`
@@ -354,7 +354,7 @@ func registerTools(s *Server) {
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"ids"}, "additionalProperties": false,
 			"properties": map[string]any{
-				"domain":         map[string]any{"type": "string", "description": "optional domain slug; empty selects all"},
+				"domain":         map[string]any{"type": "string", "description": "optional domain slug; empty selects all; a parent domain includes its subdomains"},
 				"ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "1–20 chunk ids from search hits"},
 				"neighbours":     map[string]any{"type": "integer", "description": "chunks before and after each requested chunk (default 0, maximum 2)"},
 				"with_products":  map[string]any{"type": "boolean", "default": false, "description": chunkread.WithProductsDescription},
@@ -404,10 +404,18 @@ func (s *Server) handleGetChunks(ctx context.Context, req *mcpgo.CallToolRequest
 	if s.store == nil {
 		return nil, chunkread.Result{}, errNoStore
 	}
-	result, err := chunkread.Read(ctx, s.store, chunkread.Request{
-		IDs: args.IDs, Neighbours: args.Neighbours, Domain: args.Domain,
+	read := chunkread.Request{
+		IDs: args.IDs, Neighbours: args.Neighbours, Scope: graph.Exact(args.Domain),
 		WithProducts: args.WithProducts, ProductsLimit: limit,
-	})
+	}
+	if err := read.Validate(); err != nil {
+		return nil, chunkread.Result{}, err
+	}
+	read.Scope, err = s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, chunkread.Result{}, err
+	}
+	result, err := chunkread.Read(ctx, s.store, read)
 	return nil, result, err
 }
 
@@ -542,12 +550,24 @@ func (s *Server) handleGetEntity(ctx context.Context, _ *mcpgo.CallToolRequest, 
 		return nil, entityOut{}, err
 	}
 	id := strings.TrimSpace(args.ID)
-	var match string
-	switch {
-	case id == "" && strings.TrimSpace(args.Name) == "":
+	name := strings.TrimSpace(args.Name)
+	if id == "" && name == "" {
 		return nil, entityOut{}, argerr.New("id or name is required")
-	case id == "":
-		refs, err := s.store.EntityCandidatesByName(ctx, strings.TrimSpace(args.Name), args.Domain)
+	}
+	if args.Domain != "" && !graph.ValidDomain(args.Domain) {
+		err := argerr.Errorf("graph: invalid domain slug %q", args.Domain)
+		if id != "" {
+			return nil, entityOut{}, fmt.Errorf("entity %s: %w", id, err)
+		}
+		return nil, entityOut{}, err
+	}
+	scope, err := s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, entityOut{}, err
+	}
+	var match string
+	if id == "" {
+		refs, err := s.store.EntityCandidatesByName(ctx, name, scope)
 		if err != nil {
 			return nil, entityOut{}, err
 		}
@@ -567,7 +587,7 @@ func (s *Server) handleGetEntity(ctx context.Context, _ *mcpgo.CallToolRequest, 
 		}
 	}
 	view, err := s.store.EntityViewOpts(ctx, id, graph.ViewOptions{
-		Domain: args.Domain, IncludeLowConfidence: args.IncludeLowConfidence,
+		Scope: scope, IncludeLowConfidence: args.IncludeLowConfidence,
 		IncludeUnverified: args.IncludeUnverified && s.cfg.Facts.AllowUnverifiedReads,
 		ConfirmedOnly:     args.ConfirmedOnly,
 		DateWindow:        window,
@@ -616,8 +636,15 @@ func (s *Server) handleTraverse(ctx context.Context, _ *mcpgo.CallToolRequest, a
 	if err != nil {
 		return nil, traverseOut{}, err
 	}
+	if args.Domain != "" && !graph.ValidDomain(args.Domain) {
+		return nil, traverseOut{}, argerr.Errorf("graph: invalid domain slug %q", args.Domain)
+	}
+	scope, err := s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, traverseOut{}, err
+	}
 	sub, err := s.store.TraverseOpts(ctx, entity, args.Relation, direction, depth, limit, graph.ViewOptions{
-		Domain: args.Domain, IncludeLowConfidence: args.IncludeLowConfidence,
+		Scope: scope, IncludeLowConfidence: args.IncludeLowConfidence,
 		IncludeUnverified: args.IncludeUnverified && s.cfg.Facts.AllowUnverifiedReads,
 		ConfirmedOnly:     args.ConfirmedOnly,
 		DateWindow:        window,

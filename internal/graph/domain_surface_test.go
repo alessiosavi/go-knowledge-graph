@@ -102,7 +102,7 @@ func TestEntityCandidatesByName(t *testing.T) {
 		d string
 		n int
 	}{{"", 2}, {"a", 1}} {
-		refs, err := st.EntityCandidatesByName(ctx, name+"'s", tc.d)
+		refs, err := st.EntityCandidatesByName(ctx, name+"'s", graph.Exact(tc.d))
 		if err != nil || len(refs) != tc.n {
 			t.Fatalf("scope=%q refs=%+v err=%v", tc.d, refs, err)
 		}
@@ -140,21 +140,21 @@ func TestEntityCandidatesByName(t *testing.T) {
 		t.Fatalf("negative control lacks ScanAll: %+v", old)
 	}
 	rawRun(t, uri, fmt.Sprintf(`MATCH (e:Entity {name:'%s',domain:'a'}) WITH e ORDER BY e.id LIMIT 1 SET e.key='#zorbo:acme', e.mention_count=99`, name))
-	refs, err := st.EntityCandidatesByName(ctx, name, "a")
+	refs, err := st.EntityCandidatesByName(ctx, name, graph.Exact("a"))
 	if err != nil || len(refs) != 1 || !strings.HasPrefix(refs[0].Key, "#") {
 		t.Fatalf("document-scoped name=%+v %v", refs, err)
 	}
 	rawRun(t, uri, `MATCH (m:GkgMeta {id:'extraction_schema'}) SET m.value=3`)
 	rawRun(t, uri, fmt.Sprintf(`MATCH (e:Entity {name:'%s'}) REMOVE e.name_key`, name))
-	refs, err = st.EntityCandidatesByName(ctx, strings.ToUpper(name), "a")
+	refs, err = st.EntityCandidatesByName(ctx, strings.ToUpper(name), graph.Exact("a"))
 	if err != nil || len(refs) != 1 || refs[0].Match != graph.EntityMatchExact {
 		t.Fatalf("legacy=%+v %v", refs, err)
 	}
-	_, err = st.EntityViewOpts(ctx, refs[0].ID, graph.ViewOptions{Domain: "b"})
+	_, err = st.EntityViewOpts(ctx, refs[0].ID, graph.ViewOptions{Scope: graph.Exact("b")})
 	if !errors.Is(err, graph.ErrNotFound) {
 		t.Fatalf("out-of-scope view: %v", err)
 	}
-	_, err = st.TraverseOpts(ctx, refs[0].Key, "", "out", 1, 10, graph.ViewOptions{Domain: "b"})
+	_, err = st.TraverseOpts(ctx, refs[0].Key, "", "out", 1, 10, graph.ViewOptions{Scope: graph.Exact("b")})
 	if !errors.Is(err, graph.ErrNotFound) {
 		t.Fatalf("out-of-scope traverse: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestScopedViewsPreserveVisibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opt.Domain = "a"
+			opt.Scope = graph.Exact("a")
 			scoped, err := f.Store.EntityViewOpts(ctx, f.ID, opt)
 			if err != nil {
 				t.Fatal(err)
