@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	mcpgo "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -20,6 +22,11 @@ func callHTTPAsk(t *testing.T, cfg config.Config, opts *mcpgo.ClientOptions, tok
 	t.Helper()
 	server := httptest.NewServer(newAPIServer(cfg, nil, nil, nil, nil).Handler())
 	t.Cleanup(server.Close)
+	return callHTTPAskOn(t, server, map[string]any{"question": "Who is Ada?", "domain": "history"}, opts, token)
+}
+
+func callHTTPAskOn(t *testing.T, server *httptest.Server, args map[string]any, opts *mcpgo.ClientOptions, token string) *mcpgo.CallToolResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	client := mcpgo.NewClient(&mcpgo.Implementation{Name: "gkg-test"}, opts)
@@ -30,9 +37,7 @@ func callHTTPAsk(t *testing.T, cfg config.Config, opts *mcpgo.ClientOptions, tok
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	params := &mcpgo.CallToolParams{
-		Name: "ask", Arguments: map[string]any{"question": "Who is Ada?", "domain": "history"},
-	}
+	params := &mcpgo.CallToolParams{Name: "ask", Arguments: args}
 	if token != "" {
 		params.SetProgressToken(token)
 	}
@@ -41,6 +46,58 @@ func callHTTPAsk(t *testing.T, cfg config.Config, opts *mcpgo.ClientOptions, tok
 		t.Fatal(err)
 	}
 	return res
+}
+
+func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
+	f := graphtest.DomainScope(t)
+	f.Link()
+	first, second := f.Documents[f.First]+"-c0", f.Documents[f.Second]+"-c0"
+	answer := fmt.Sprintf("See %s and %s.", first, second)
+	args := fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, first, second)
+	line := fmt.Sprintf("Domain scope: %s (includes subdomains: %s, %s).", f.Parent, f.First, f.Second)
+	var turns atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(raw), line) {
+			t.Errorf("provider request did not contain %q: %v", line, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch turns.Add(1) {
+		case 1:
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":"read","type":"function","function":{"name":"get_chunks","arguments":%q}}]}}]}`, args)
+		case 2:
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	cfg := config.Config{}
+	cfg.Agent.Enabled = true
+	cfg.Agent.BaseURL = provider.URL
+	server := httptest.NewServer(newAPIServer(cfg, f.Store, nil, nil, nil).Handler())
+	t.Cleanup(server.Close)
+	res := callHTTPAskOn(t, server, map[string]any{
+		"question": "What do the sources say?", "domain": f.Parent, "include_evidence": true,
+	}, nil, "")
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil || res.IsError {
+		t.Fatalf("MCP ask failed: %v, %+v", err, res)
+	}
+	var out struct {
+		Answer   string
+		Evidence []struct{ Result chunkread.Result }
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Answer != answer || len(out.Evidence) != 1 || turns.Load() != 2 {
+		t.Fatalf("MCP ask result = %s, provider turns = %d", raw, turns.Load())
+	}
+	chunks := out.Evidence[0].Result.Chunks
+	if len(chunks) != 2 || chunks[0].ID != first || chunks[1].ID != second {
+		t.Fatalf("MCP ask evidence = %s", raw)
+	}
 }
 
 func TestHTTPMCPAskRunsAgent(t *testing.T) {

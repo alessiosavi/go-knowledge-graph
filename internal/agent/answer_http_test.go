@@ -36,6 +36,12 @@ type answerHTTPStore struct {
 	hydratedChunks   []string
 	cardReads        int
 	documentReads    int
+	scopeReads       int
+}
+
+func (s *answerHTTPStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
+	s.scopeReads++
+	return graph.Exact(slug), nil
 }
 
 func (s *answerHTTPStore) DomainStores(ctx context.Context, domain string) (bool, []string, error) {
@@ -474,8 +480,8 @@ func TestAnswerDomainValidation(t *testing.T) {
 	}
 	expectAnswerHTTP(t, postAnswer(t, s, `{"question":"  ","domain":"catalog"}`), 400, "invalid_request", "question is required")
 	stub.srv.Close()
-	if len(stub.requests) != 0 {
-		t.Fatal("invalid requests reached the provider")
+	if store.scopeReads != 0 || len(stub.requests) != 0 {
+		t.Fatalf("invalid requests made %d scope lookups and %d provider calls", store.scopeReads, len(stub.requests))
 	}
 }
 

@@ -86,21 +86,30 @@ func (s *Server) AskHandler() http.Handler {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(withDomain(r.Context(), req.Domain), s.timeout)
+		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		resp, err := s.runWithEvents(ctx, req, askEvents{})
+		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		if err != nil {
+			writeAskError(w, err)
+			return
+		}
+		resp, err := s.runWithEvents(withScope(ctx, scope), req, askEvents{})
 		if err != nil {
 			slog.Warn("agent: ask failed", "err", err)
-			kind, detail := classifyStreamError(err)
-			status := http.StatusBadGateway
-			if kind == "agent_timeout" {
-				status = http.StatusGatewayTimeout
-			}
-			writeError(w, status, kind, detail)
+			writeAskError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
 	})
+}
+
+func writeAskError(w http.ResponseWriter, err error) {
+	kind, detail := classifyStreamError(err)
+	status := http.StatusBadGateway
+	if kind == "agent_timeout" {
+		status = http.StatusGatewayTimeout
+	}
+	writeError(w, status, kind, detail)
 }
 
 // StatusHandler serves GET /v1/agent/status: the UI's capability probe

@@ -92,6 +92,11 @@ func (s *Server) AnswerHandler() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
 			return
 		}
+		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		if writeAnswerReadError(w, ctx, err) {
+			return
+		}
+		ctx = withScope(ctx, scope)
 
 		run, err := s.runAnswer(ctx, AnswerRequest{
 			Question: req.Question, Domain: req.Domain, Context: conversation, Generation: req.Generation,
@@ -111,7 +116,7 @@ func (s *Server) AnswerHandler() http.Handler {
 		if writeAnswerReadError(w, ctx, err) {
 			return
 		}
-		docs, err := s.store.ChunkDocuments(ctx, graph.Exact(req.Domain), marks.Chunks)
+		docs, err := s.store.ChunkDocuments(ctx, scope, marks.Chunks)
 		if writeAnswerReadError(w, ctx, err) {
 			return
 		}

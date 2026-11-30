@@ -67,14 +67,16 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 			return nil, argerr.New(fmt.Sprintf("mentions_limit must be an integer between 1 and %d", graph.MaxMentionsLimit))
 		}
 	}
-	if scope := requestDomain(ctx); scope != "" {
-		if args.Domain != "" && args.Domain != scope {
-			return nil, argerr.New("domain outside the request scope")
-		}
-		args.Domain, args.SeedDomain = scope, scope
+	scope := requestScope(ctx)
+	domain, err := productToolDomain(scope, args.Domain)
+	if err != nil {
+		return nil, err
+	}
+	args.Domain = domain
+	if !scope.All() {
+		args.SeedDomain = domain
 	}
 	var detail graph.ProductDetailWithMentions
-	var err error
 	if withMentions == nil || *withMentions {
 		detail, _, err = s.store.GetProductWithMentions(ctx, args.ProductLookup)
 	} else {
@@ -136,12 +138,11 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	if scope := requestDomain(ctx); scope != "" {
-		if args.Domain != "" && args.Domain != scope {
-			return nil, argerr.New("domain outside the request scope")
-		}
-		args.Domain = scope
+	domain, err := productToolDomain(requestScope(ctx), args.Domain)
+	if err != nil {
+		return nil, err
 	}
+	args.Domain = domain
 	if args.MeaningQuery() != "" {
 		out, err := search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
 		if errors.Is(err, graph.ErrProductReadInput) {
@@ -162,6 +163,16 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 		return nil, argerr.Wrap(err)
 	}
 	return out, err
+}
+
+func productToolDomain(scope graph.Scope, domain string) (string, error) {
+	if domain == "" {
+		return scope.Root, nil
+	}
+	if !scope.Contains(domain) {
+		return "", argerr.New("domain outside the request scope")
+	}
+	return domain, nil
 }
 
 func fitProductQueryResult(out search.ProductQueryResult) (search.ProductQueryResult, error) {
@@ -206,7 +217,7 @@ func (s *Server) toolListFeatures(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	var scopeStores map[string]bool
-	if scope := requestDomain(ctx); scope != "" {
+	if root := requestScope(ctx).Root; root != "" {
 		// Store bindings and the registry come from separate read snapshots.
 		stores, err := s.store.ListProductStores(ctx)
 		if err != nil {
@@ -214,7 +225,7 @@ func (s *Server) toolListFeatures(ctx context.Context, raw json.RawMessage) (any
 		}
 		scopeStores = make(map[string]bool)
 		for _, store := range stores.Stores {
-			if store.Domain == scope {
+			if store.Domain == root {
 				scopeStores[store.Store] = true
 			}
 		}

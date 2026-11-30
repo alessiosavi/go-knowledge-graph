@@ -60,6 +60,7 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
+// runAnswer uses the scope resolved by the request handler.
 func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) {
 		return answerRun{}, errors.New("a valid domain is required")
@@ -77,7 +78,7 @@ func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []stri
 		conversation: req.Context,
 		stores:       stores,
 	}
-	ctx, cancel := context.WithTimeout(withDomain(ctx, req.Domain), s.timeout)
+	ctx, cancel := context.WithTimeout(ensureAnswerScope(ctx, req.Domain), s.timeout)
 	defer cancel()
 	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, askEvents{})
 	if ctx.Err() != nil {

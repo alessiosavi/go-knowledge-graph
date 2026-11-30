@@ -30,6 +30,10 @@ type productSearchToolStore struct {
 	chunkRead        int
 }
 
+func (*productSearchToolStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
+	return graph.Exact(slug), nil
+}
+
 func (s *productSearchToolStore) EntityTextSearchIn(_ context.Context, _ string, _ graph.Scope, limit int) ([]graph.EntitySearchRow, error) {
 	time.Sleep(s.entityLag)
 	return s.entities[:min(limit, len(s.entities))], nil

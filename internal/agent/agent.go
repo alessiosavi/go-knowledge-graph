@@ -131,6 +131,7 @@ type graphStore interface {
 	search.Store
 	chunkread.Store
 	chunkread.ProductMentionIndexLoader
+	ResolveScope(context.Context, string) (graph.Scope, error)
 	Document(context.Context, string) (*graph.Document, error)
 	DocumentsIn(context.Context, graph.Status, graph.Scope, int) ([]graph.Document, error)
 	DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error)
@@ -258,12 +259,16 @@ func (s *Server) askRequest(ctx context.Context, req AskRequest, progress func(c
 	if err := req.Generation.validate(s.generationCapabilities()); err != nil {
 		return AskResponse{}, err
 	}
-	ctx = withDomain(ctx, req.Domain)
 	if strings.TrimSpace(req.Question) == "" {
 		return AskResponse{}, errors.New("question is required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
+	scope, err := s.resolveRequestScope(ctx, req.Domain)
+	if err != nil {
+		return AskResponse{}, err
+	}
+	ctx = withScope(ctx, scope)
 	var events askEvents
 	if progress != nil {
 		step := 0
@@ -652,13 +657,49 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 
 type domainScopeKey struct{}
 
-func withDomain(ctx context.Context, d string) context.Context {
-	return context.WithValue(ctx, domainScopeKey{}, d)
+func (s *Server) resolveRequestScope(ctx context.Context, slug string) (graph.Scope, error) {
+	if s.store == nil || ctx.Value(evalExactScopeKey{}) != nil {
+		return graph.Exact(slug), nil
+	}
+	scope, err := s.store.ResolveScope(ctx, slug)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return graph.Scope{}, ctxErr
+	}
+	// The deadline can pass before the context timer runs.
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+		return graph.Scope{}, context.DeadlineExceeded
+	}
+	if err == nil {
+		return scope, nil
+	}
+	if graph.IsQueryTimeout(ctx, err) {
+		return graph.Scope{}, context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		return graph.Scope{}, context.Canceled
+	}
+	slog.WarnContext(ctx, "agent: scope lookup failed", "err", err)
+	return graph.Scope{}, errors.New("could not read graph data for the agent")
 }
-func requestDomain(ctx context.Context) string {
-	d, _ := ctx.Value(domainScopeKey{}).(string)
-	return d
+
+func withScope(ctx context.Context, scope graph.Scope) context.Context {
+	return context.WithValue(ctx, domainScopeKey{}, scope)
 }
+
+// ensureAnswerScope keeps a caller-installed scope. Without one it falls back
+// to the exact domain, never to the all-domains zero scope.
+func ensureAnswerScope(ctx context.Context, domain string) context.Context {
+	if _, ok := ctx.Value(domainScopeKey{}).(graph.Scope); ok {
+		return ctx
+	}
+	return withScope(ctx, graph.Exact(domain))
+}
+
+func requestScope(ctx context.Context) graph.Scope {
+	scope, _ := ctx.Value(domainScopeKey{}).(graph.Scope)
+	return scope
+}
+
 func scopedPrompt(ctx context.Context, prompt string) string {
 	suffix := domainPromptSuffix(ctx)
 	if suffix == "" {
@@ -668,9 +709,19 @@ func scopedPrompt(ctx context.Context, prompt string) string {
 }
 
 func domainPromptSuffix(ctx context.Context) string {
-	d := requestDomain(ctx)
-	if d == "" {
+	scope := requestScope(ctx)
+	if scope.All() {
 		return ""
 	}
-	return "\nDomain scope: " + d + ". Answer tools enforce request scope; model arguments cannot widen it."
+	domain := scope.Root
+	if len(scope.Domains) > 1 {
+		children := make([]string, 0, len(scope.Domains)-1)
+		for _, member := range scope.Domains {
+			if member != scope.Root {
+				children = append(children, member)
+			}
+		}
+		domain += " (includes subdomains: " + strings.Join(children, ", ") + ")"
+	}
+	return "\nDomain scope: " + domain + ". Answer tools enforce request scope; model arguments cannot widen it."
 }

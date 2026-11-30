@@ -274,6 +274,11 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	return complete()
 }
 
+func withEvalAgentRequest(ctx context.Context, id string, observation *agent.EvalObservation) context.Context {
+	ctx = agent.WithEvalExactScope(ctx)
+	return agent.WithEvalObservation(llmusage.WithID(ctx, id), observation)
+}
+
 func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentAnswer, bool) {
 	row := evalAgentAnswer{evalAgentMetadata: metadata}
 	started := time.Now()
@@ -288,7 +293,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 			row.SSE.Error, row.SSE.Last = 1, "error"
 		}
 	} else {
-		askCtx := agent.WithEvalObservation(llmusage.WithID(ctx, q.id), &observation)
+		askCtx := withEvalAgentRequest(ctx, q.id, &observation)
 		response, askErr = server.Ask(askCtx, q.ask)
 	}
 	row.LatencyMS = time.Since(started).Milliseconds()
@@ -312,7 +317,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 func evalAgentAnswerRow(ctx context.Context, server *agent.Server, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
 	started := time.Now()
 	var observation agent.EvalObservation
-	ctx = agent.WithEvalObservation(llmusage.WithID(ctx, q.id), &observation)
+	ctx = withEvalAgentRequest(ctx, q.id, &observation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/answer", bytes.NewReader(q.answer))
 	if err != nil {
 		return evalAgentStructuredAnswer{}, err
@@ -499,7 +504,7 @@ func askEvalAgentStream(ctx context.Context, server *agent.Server, q evalAgentQu
 	mux := http.NewServeMux()
 	mux.Handle("POST "+path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var observation agent.EvalObservation
-		askCtx := agent.WithEvalObservation(llmusage.WithID(r.Context(), q.id), &observation)
+		askCtx := withEvalAgentRequest(r.Context(), q.id, &observation)
 		handler.ServeHTTP(w, r.WithContext(askCtx))
 		observed <- observation
 	}))

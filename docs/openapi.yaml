@@ -1128,14 +1128,14 @@ paths:
         evidence. A step/context budget reached without a final answer still
         returns 200 with the evidence gathered. A disabled agent returns 501
         before reading the body. Questions are trimmed and must not be empty.
-        Domain scopes search, get_entity, get_chunks, traverse, list_documents,
-        status, get_product, find_products and list_features. Out-of-scope
+        A parent domain includes its subdomains for search, get_entity,
+        get_chunks, traverse, list_documents and status. Out-of-scope
         entities and products are reported as not found. Out-of-scope chunks
-        are reported missing. find_products and get_product inherit the ask
-        domain and reject a different domain argument. get_product also filters
-        its associated pages and catalogue passages to the ask domain.
-        list_features uses keys from stores bound to the ask domain and omits
-        features with no key in those stores.
+        are reported missing. find_products and get_product use the exact
+        requested root by default and accept an explicit domain within the
+        request scope. get_product filters associated pages and catalogue
+        passages to that exact domain. list_features uses keys from stores
+        bound to the request root and omits features with no key in those stores.
         Cypher receives the scope in the system prompt without domain enforcement.
         Product search pages default to 10 hits, cap at 20 and may be shorter
         under the byte budget. Continuation uses the same filters and effective
@@ -1206,7 +1206,8 @@ paths:
       operationId: answerAgent
       summary: Get a structured answer for a domain
       description: |
-        Runs the read-only agent for one existing domain. The summary is
+        Runs the read-only agent for an existing domain. A parent domain
+        includes its subdomains for typed graph reads. The summary is
         unverified model text. Cards and passages contain graph facts and
         tool excerpts selected by the model's citations. The deadline
         covers the domain lookup, model turns and graph reads.
@@ -1255,8 +1256,8 @@ paths:
       summary: Ask the agent with Server-Sent Events
       description: |
         Same question and limits as /v1/agent/ask. Disabled-agent and request
-        validation errors are JSON. A GCP credential failure while obtaining the
-        first token returns JSON 502 before SSE headers are sent. Once the response
+        validation errors are JSON. Domain scope lookup and GCP credential
+        acquisition can return JSON errors before SSE headers are sent. Once the response
         starts, HTTP status stays 200, including agent/provider errors.
         Each named event has a JSON data payload: `tool` has name and arguments,
         `delta` has text, `done` has the authoritative full AgentAnswer (including
@@ -1329,7 +1330,7 @@ paths:
         "501":
           $ref: "#/components/responses/AgentDisabled"
         "502":
-          description: GCP credential failure before SSE headers are sent (auth_permanent or auth_transient).
+          description: Domain scope lookup failure (agent_error) or GCP credential failure (auth_permanent or auth_transient) before SSE headers are sent.
           content:
             application/json:
               schema:
@@ -1339,6 +1340,12 @@ paths:
                   value: { error: auth_permanent, detail: "auth_permanent: default GCE service account is missing" }
                 auth_transient:
                   value: { error: auth_transient, detail: "auth_transient: GCE metadata token request timed out" }
+        "504":
+          description: Agent deadline exceeded during domain scope lookup, before SSE starts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/agent/status:
     get:
       tags: [agent]
@@ -2459,7 +2466,7 @@ components:
         domain:
           type: string
           pattern: "^([a-z0-9-]{1,40})?$"
-          description: Optional domain slug; empty selects all.
+          description: Optional domain slug. Empty selects all, and a parent domain includes its subdomains.
         question:
           type: string
           minLength: 1
@@ -2516,7 +2523,7 @@ components:
         domain:
           type: string
           pattern: "^[a-z0-9-]{1,40}$"
-          description: Slug of an existing domain.
+          description: Slug of an existing domain. A parent domain includes its subdomains.
           example: catalog
         context:
           type: object

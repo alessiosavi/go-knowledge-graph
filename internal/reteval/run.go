@@ -152,7 +152,7 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 			a = &AgentResult{Answer: stored.Answer, Evidence: stored.Evidence, Steps: stored.Steps, LatencyMS: stored.LatencyMS}
 		} else if opt.Agent {
 			start := time.Now()
-			resp, err := d.Agent.Ask(ctx, agent.AskRequest{Question: q.Question, Domain: q.Domain})
+			resp, err := d.Agent.Ask(agent.WithEvalExactScope(ctx), agent.AskRequest{Question: q.Question, Domain: q.Domain})
 			if err != nil {
 				r.Failed = append(r.Failed, FailedQuestion{ID: q.ID, Error: err.Error()})
 				continue

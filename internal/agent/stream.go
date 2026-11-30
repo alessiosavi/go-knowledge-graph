@@ -40,9 +40,17 @@ func (s *Server) StreamHandler() http.Handler {
 		if !ok {
 			return
 		}
-		ctx, cancel := context.WithTimeout(withDomain(r.Context(), req.Domain), s.timeout)
+		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		ctx, err := s.llm.prepareStream(ctx)
+		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		if err != nil {
+			if o := evalObservation(ctx); o != nil {
+				o.Err = err
+			}
+			writeAskError(w, err)
+			return
+		}
+		ctx, err = s.llm.prepareStream(withScope(ctx, scope))
 		if err != nil {
 			if o := evalObservation(r.Context()); o != nil {
 				o.Err = err

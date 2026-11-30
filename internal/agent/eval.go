@@ -16,6 +16,14 @@ import (
 // EvalOption configures an agent used by the offline evaluation runner.
 type EvalOption func(*Server)
 
+type evalExactScopeKey struct{}
+
+// WithEvalExactScope keeps an evaluation in the requested domain, even if it
+// has linked subdomains. The scope policy is local to the eval runner.
+func WithEvalExactScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, evalExactScopeKey{}, struct{}{})
+}
+
 // NewEvalServer builds the same ask agent with evaluation-only options.
 func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, options ...EvalOption) *Server {
 	s := NewServer(cfg, store, emb)

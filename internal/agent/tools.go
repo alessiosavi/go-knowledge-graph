@@ -374,7 +374,7 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	req := chunkread.Request{IDs: args.IDs, Neighbours: args.Neighbours, Scope: graph.Exact(requestDomain(ctx)), WithProducts: true}
+	req := chunkread.Request{IDs: args.IDs, Neighbours: args.Neighbours, Scope: requestScope(ctx), WithProducts: true}
 	if answer := answerMode(ctx); answer != nil {
 		req.ProductStores = answer.stores
 	}
@@ -436,7 +436,8 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	domain := requestDomain(ctx)
+	scope := requestScope(ctx)
+	domain := scope.Root
 	productLimit := 0
 	if kind == "product" {
 		if strings.TrimSpace(args.Query) == "" {
@@ -476,7 +477,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		regularStore = &withPassages
 	}
 	if kind != "product" {
-		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, search.InScope(graph.Exact(domain)), search.InDateWindow(window))
+		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, search.InScope(scope), search.InDateWindow(window))
 		if err != nil {
 			return nil, err
 		}
@@ -511,7 +512,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		if passage == -1 && len(withPassages.passages) != 0 {
 			// Entity rank fusion can put every passage below auto's cutoff.
 			// Reuse its chunk rows to recover the best passage.
-			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, search.InScope(graph.Exact(domain)), search.InDateWindow(window))
+			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, search.InScope(scope), search.InDateWindow(window))
 			if err != nil {
 				return nil, err
 			}
@@ -555,7 +556,7 @@ func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, e
 	case id == "" && args.Name == "":
 		return nil, argerr.New("id or name is required")
 	case id == "":
-		refs, err := s.store.EntityCandidatesByName(ctx, args.Name, graph.Exact(requestDomain(ctx)))
+		refs, err := s.store.EntityCandidatesByName(ctx, args.Name, requestScope(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("entity lookup: %w", err)
 		}
@@ -577,7 +578,7 @@ func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, e
 		}
 	}
 	view, err := s.store.EntityViewOpts(ctx, id, graph.ViewOptions{
-		Scope: graph.Exact(requestDomain(ctx)), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
+		Scope: requestScope(ctx), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("entity %s: %w", id, err)
@@ -685,7 +686,7 @@ func (s *Server) toolTraverse(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	sub, err := s.store.TraverseOpts(ctx, args.Entity, args.Relation, direction, depth, limit, graph.ViewOptions{
-		Scope: graph.Exact(requestDomain(ctx)), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
+		Scope: requestScope(ctx), IncludeLowConfidence: args.IncludeLowConfidence, DateWindow: window,
 	})
 	if err != nil {
 		return nil, err
@@ -741,7 +742,7 @@ func (s *Server) toolListDocuments(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), graph.Exact(requestDomain(ctx)), limit, window)
+	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), requestScope(ctx), limit, window)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -761,17 +762,18 @@ func (s *Server) toolStatus(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	scope := requestScope(ctx)
 	if args.DocumentID != "" {
 		doc, err := s.store.Document(ctx, args.DocumentID)
 		if err != nil {
 			return nil, fmt.Errorf("document %s: %w", args.DocumentID, err)
 		}
-		if d := requestDomain(ctx); d != "" && doc.Domain != d {
+		if !scope.Contains(doc.Domain) {
 			return nil, graph.ErrNotFound
 		}
 		return documentsOut{Documents: []documentOut{toDocumentOut(*doc)}}, nil
 	}
-	docs, err := s.store.DocumentsIn(ctx, "", graph.Exact(requestDomain(ctx)), statusListLimit)
+	docs, err := s.store.DocumentsIn(ctx, "", scope, statusListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}

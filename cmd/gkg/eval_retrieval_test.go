@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
@@ -144,6 +145,72 @@ func TestEvalRetrievalCLI(t *testing.T) {
 	}
 	if len(report.Questions) != 1 || report.Strata["single"]["chunk/question/recall@5"].Mean != 1 || !strings.Contains(stdout.String(), "95% CI") {
 		t.Fatalf("report=%+v summary=%s", report, stdout.String())
+	}
+}
+
+func TestEvalRetrievalAgentKeepsLinkedParentExact(t *testing.T) {
+	f := graphtest.DomainScope(t)
+	f.Link()
+	parentChunk, childChunk := f.Documents[f.Parent]+"-c0", f.Documents[f.First]+"-c0"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		for _, msg := range req.Messages {
+			if msg.Role == "tool" {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"See the parent passage."}}]}`)
+				return
+			}
+		}
+		args := fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, parentChunk, childChunk)
+		fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":"read","type":"function","function":{"name":"get_chunks","arguments":%q}}]}}]}`, args)
+	}))
+	t.Cleanup(provider.Close)
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GKG_CONFIG", configPath)
+	t.Setenv("GKG_MEMGRAPH_URI", os.Getenv(graphtest.URIEnv))
+	t.Setenv("GKG_EMBEDDER_ENABLED", "false")
+	t.Setenv("GKG_AGENT_ENABLED", "true")
+	t.Setenv("GKG_AGENT_AUTH", "static")
+	t.Setenv("GKG_AGENT_BASE_URL", provider.URL)
+	t.Setenv("GKG_AGENT_API_KEY", "synthetic-test-key")
+	questions := filepath.Join(dir, "questions.json")
+	if err := os.WriteFile(questions, []byte(`{"schema":1,"questions":[{"id":"n","stratum":"null","question":"Read these passages?","absent":["alwaysabsentfixture"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "report.json")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"eval-retrieval", "--agent", "--questions", questions, "--domain", f.Parent, "--out", path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report reteval.Report
+	if err := json.Unmarshal(b, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Questions) != 1 || report.Questions[0].Agent == nil || len(report.Questions[0].Agent.Evidence) != 1 {
+		t.Fatalf("want one agent tool result: %s", b)
+	}
+	var result chunkread.Result
+	if err := json.Unmarshal(report.Questions[0].Agent.Evidence[0].Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0].ID != parentChunk || len(result.Meta.Missing) != 1 || result.Meta.Missing[0] != childChunk {
+		t.Fatalf("parent scope %s retrieved the wrong passages: %+v", f.Parent, result)
 	}
 }
 

@@ -67,7 +67,7 @@ func newAnswerTestServer(t *testing.T, store graphStore, steps int, replies ...s
 
 func runTestAnswer(t *testing.T, s *Server, stub *llmStub, stores []string) answerRun {
 	t.Helper()
-	run, err := s.runAnswer(t.Context(), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, stores)
+	run, err := s.runAnswer(withDomain(t.Context(), answerTestDomain), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, stores)
 	stub.srv.Close() // Wait for all requests to be recorded.
 	if err != nil {
 		t.Fatal(err)
