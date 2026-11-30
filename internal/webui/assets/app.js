@@ -131,18 +131,32 @@
   let ingestDomainNeedsSelection = false;
   let ingestDomainsUnavailable = false;
 
-  function fillDomainPicker(id, defaultLabel, names) {
+  function domainPickerLabels(domainsByID, parentSuffix) {
+    const labels = new Map();
+    // Native option labels collapse ordinary leading spaces.
+    const childIndent = "\u00a0\u00a0\u00a0\u00a0";
+    for (const { id, parent, children = [] } of domainsByID.values()) {
+      if (domainsByID.has(parent)) continue;
+      labels.set(id, domainName(id) + (children.length ? parentSuffix : ""));
+      for (const child of children) {
+        if (domainsByID.has(child)) labels.set(child, childIndent + domainName(child));
+      }
+    }
+    return labels;
+  }
+
+  function fillDomainPicker(id, defaultLabel, labels) {
     const picker = $(id);
     const selected = picker.value;
     const first = el("option", "", defaultLabel);
     first.value = "";
     picker.replaceChildren(first);
-    for (const [key, name] of names) {
-      const option = el("option", "", name);
-      option.value = key;
+    for (const [slug, label] of labels) {
+      const option = el("option", "", label);
+      option.value = slug;
       picker.append(option);
     }
-    picker.value = names.has(selected) ? selected : "";
+    picker.value = labels.has(selected) ? selected : "";
     return selected !== "" && picker.value === "";
   }
 
@@ -197,14 +211,17 @@
 
     domainNames.clear();
     productBoundDomains.clear();
+    const domainsByID = new Map();
     for (const d of (Array.isArray(domains) ? domains : [])) {
+      domainsByID.set(d.id, d);
       domainNames.set(d.id, d.name || d.id);
       if (d.products_bound === true) productBoundDomains.add(d.id);
     }
-    fillDomainPicker("search-domain", "All domains", domainNames);
-    const askSelectionLost = fillDomainPicker("ask-domain", "All domains", domainNames);
+    const readLabels = domainPickerLabels(domainsByID, " — all subdomains");
+    fillDomainPicker("search-domain", "All domains", readLabels);
+    const askSelectionLost = fillDomainPicker("ask-domain", "All domains", readLabels);
 
-    const ingestLabels = new Map(domainNames);
+    const ingestLabels = domainPickerLabels(domainsByID, " (this domain only)");
     appendCollidingDomainIds(ingestLabels);
     while (appendCollidingDomainIds(ingestLabels, AUTO_DOMAIN_LABEL)) {
       // A suffixed label can collide with another label on the next pass.

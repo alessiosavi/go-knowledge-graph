@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { html, page } from "./page.mjs";
+import { deepText, html, page } from "./page.mjs";
 
 const domains = [
   { id: "d-catalogue", name: "Catalogue", documents: 2, products: 1, products_bound: true },
   { id: "d-manuals-a", name: "Manuals", documents: 1, products: 0, products_bound: false },
   { id: "d-manuals-b", name: "Manuals", documents: 0, products: 0, products_bound: false },
 ];
+
+const italianLaws = { id: "norme-italiane", name: "Norme italiane", children: ["codice-civile", "codice-penale"] };
+const civilCode = { id: "codice-civile", name: "Codice civile", parent: italianLaws.id };
+const penalCode = { id: "codice-penale", name: "Codice penale", parent: italianLaws.id };
+const linkedDomains = [penalCode, domains[0], civilCode, italianLaws];
 
 async function refreshDomains(p, reply) {
   p.replies.set("/v1/domains", reply);
@@ -24,6 +29,93 @@ function domainOptions(p, id = "ingest-domain") {
 function ingestRequests(p) {
   return p.requests.filter(({ path, method }) => path === "/v1/ingest" && method === "POST");
 }
+
+test("search, ask, and structured answer show the domain tree and submit plain slugs", async () => {
+  const p = await page(undefined, { enabled: true, answer: true }, linkedDomains);
+  const expected = [
+    ["", "All domains"],
+    ["d-catalogue", "Catalogue"],
+    [italianLaws.id, "Norme italiane — all subdomains"],
+    [civilCode.id, "\u00a0\u00a0\u00a0\u00a0Codice civile"],
+    [penalCode.id, "\u00a0\u00a0\u00a0\u00a0Codice penale"],
+  ];
+  assert.deepEqual(domainOptions(p, "search-domain"), expected);
+  assert.deepEqual(domainOptions(p, "ask-domain"), expected);
+
+  p.replies.set("/v1/search", { hits: [] });
+  p.replies.set("/v1/agent/ask", { answer: "Text reply" });
+  p.replies.set("/v1/agent/answer", { summary: "Structured reply" });
+  p.elements.get("search-input").value = "contract";
+  p.elements.get("ask-input").value = "What is a contract?";
+
+  for (const [picker, form, path, output, reply] of [
+    ["search-domain", "search-form", "/v1/search", "results", "No hits."],
+    ["ask-domain", "ask-form", "/v1/agent/ask", "ask-answer", "Text reply"],
+    ["ask-domain", "ask-form", "/v1/agent/answer", "ask-answer", "Structured reply"],
+  ]) {
+    if (path === "/v1/agent/answer") {
+      p.elements.get("ask-mode").value = "structured";
+      await p.fire("ask-mode", "change");
+      assert.deepEqual(domainOptions(p, picker), expected);
+    }
+    for (const id of [italianLaws.id, civilCode.id]) {
+      p.elements.get(picker).value = id;
+      if (form === "ask-form") await p.fire(picker, "change");
+      await p.fire(form, "submit");
+      assert.ok(deepText(p.elements.get(output)).includes(reply));
+    }
+    assert.deepEqual(p.requests.filter((r) => r.path === path && r.method === "POST")
+      .map(({ body }) => JSON.parse(body).domain), [italianLaws.id, civilCode.id]);
+  }
+});
+
+test("the ingest tree labels the parent as this domain only and submits its plain slug", async () => {
+  const p = await page(undefined, undefined, linkedDomains);
+  assert.deepEqual(domainOptions(p), [
+    ["", "Auto (detect)"],
+    ["d-catalogue", "Catalogue"],
+    [italianLaws.id, "Norme italiane (this domain only)"],
+    [civilCode.id, "\u00a0\u00a0\u00a0\u00a0Codice civile"],
+    [penalCode.id, "\u00a0\u00a0\u00a0\u00a0Codice penale"],
+  ]);
+
+  p.elements.get("ingest-domain").value = italianLaws.id;
+  await p.fire("ingest-domain", "change");
+  p.elements.get("ingest-kind").value = "text";
+  p.elements.get("ingest-body").value = "Overview of the codes";
+  p.replies.set("/v1/ingest", { document_id: "overview" });
+  p.replies.set("/v1/documents/overview/status", { status: "done", domain: italianLaws.id });
+  await p.fire("ingest-form", "submit");
+
+  assert.deepEqual(ingestRequests(p).map(({ body }) => JSON.parse(body)), [
+    { text: "Overview of the codes", domain: italianLaws.id },
+  ]);
+  assert.equal(p.elements.get("ingest-status").textContent, "document overview · done · Norme italiane");
+});
+
+test("a flat domain response preserves picker order and labels", async () => {
+  const p = await page(undefined, undefined, [domains[2], { id: "nameless" }, domains[1]]);
+  for (const picker of ["search-domain", "ask-domain"]) {
+    assert.deepEqual(domainOptions(p, picker), [
+      ["", "All domains"], ["d-manuals-b", "Manuals"], ["nameless", "nameless"], ["d-manuals-a", "Manuals"],
+    ]);
+  }
+  assert.deepEqual(domainOptions(p), [
+    ["", "Auto (detect)"], ["d-manuals-b", "Manuals (d-manuals-b)"], ["nameless", "nameless"],
+    ["d-manuals-a", "Manuals (d-manuals-a)"],
+  ]);
+});
+
+test("a child with a missing parent remains in top-level order in every picker", async () => {
+  const orphan = { ...penalCode, parent: "missing" };
+  const parent = { ...italianLaws, children: [civilCode.id] };
+  const p = await page(undefined, undefined, [orphan, domains[0], civilCode, parent]);
+  for (const picker of ["search-domain", "ask-domain", "ingest-domain"]) {
+    const options = domainOptions(p, picker);
+    assert.deepEqual(options[1], [penalCode.id, "Codice penale"]);
+    assert.deepEqual(options.map(([id]) => id), ["", penalCode.id, "d-catalogue", italianLaws.id, civilCode.id]);
+  }
+});
 
 test("ingest lists domains by name and disambiguates duplicate names by ID", async () => {
   const p = await page();
