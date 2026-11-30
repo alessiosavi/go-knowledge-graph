@@ -91,7 +91,7 @@ paths:
         '401': {description: Missing or invalid bearer}
         '403': {description: Non-loopback peer}
         '404': {description: Unknown document, domain or operation}
-        '409': {description: 'domain_has_products if any source or destination has a product store binding, not_done for blocking documents, or schema_not_v4'}
+        '409': {$ref: '#/components/responses/DomainOpConflict'}
         '413': {description: JSON body exceeds 1 MiB}
         '500': {description: Store failure; committed documents stay queued}
   /v1/admin/domains/merge:
@@ -138,7 +138,7 @@ paths:
         '401': {description: Missing or invalid bearer}
         '403': {description: Non-loopback peer}
         '404': {description: Unknown document, domain or operation}
-        '409': {description: 'domain_has_products if either domain has a product store binding, not_done for blocking documents, or schema_not_v4'}
+        '409': {$ref: '#/components/responses/DomainOpConflict'}
         '413': {description: JSON body exceeds 1 MiB}
         '500': {description: Store failure; committed documents stay queued}
   /v1/admin/domains/rename:
@@ -176,6 +176,87 @@ paths:
         '403': {description: Non-loopback peer}
         '404': {description: Unknown document, domain or operation}
         '409': {description: schema_not_v4}
+        '413': {description: JSON body exceeds 1 MiB}
+        '500': {description: Store failure}
+  /v1/admin/domains/create:
+    post:
+      tags: [admin]
+      operationId: domainCreate
+      summary: Create an empty domain
+      description: |
+        Requires a loopback socket peer, the internal bearer when configured,
+        and schema v4. The display name defaults to the slug. Slugs of the form
+        d- followed by eight lowercase hexadecimal digits are reserved for detection.
+        Supplying a parent creates the domain and its link in one transaction.
+        A parent can have up to 100 children. Both domains must be free of product
+        store bindings and pending domain operations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain]
+              properties:
+                domain: {type: string, pattern: '^[a-z0-9-]{1,40}$'}
+                name: {type: string}
+                parent: {type: string, pattern: '^([a-z0-9-]{1,40})?$'}
+      responses:
+        '201':
+          description: Domain created and audit records written
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [op_id, state, domain]
+                properties:
+                  op_id: {type: string}
+                  state: {type: string, enum: [completed]}
+                  domain: {type: string}
+        '400': {description: invalid_domain_op for an invalid or reserved slug, token collision, or invalid hierarchy}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Non-loopback peer}
+        '404': {description: Unknown parent domain}
+        '409': {description: 'domain_exists, domain_busy, domain_has_products, or schema_not_v4'}
+        '413': {description: JSON body exceeds 1 MiB}
+        '500': {description: Store failure}
+  /v1/admin/domains/parent:
+    post:
+      tags: [admin]
+      operationId: domainParent
+      summary: Set or clear a domain's parent
+      description: |
+        Requires a loopback socket peer, the internal bearer when configured,
+        and schema v4. An empty parent clears the link, including on a domain
+        involved in a failed operation or bound to a product store by an older build.
+        A nonempty parent creates or replaces the link. The hierarchy supports
+        one level and up to 100 children per parent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain, parent]
+              properties:
+                domain: {type: string, pattern: '^[a-z0-9-]{1,40}$'}
+                parent: {type: string, pattern: '^([a-z0-9-]{1,40})?$', description: Parent slug or empty string to clear}
+      responses:
+        '200':
+          description: Parent operation completed and audit records written
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [op_id, state]
+                properties:
+                  op_id: {type: string}
+                  state: {type: string, enum: [completed]}
+        '400': {description: invalid_domain_op for an invalid slug or hierarchy}
+        '401': {description: Missing or invalid bearer}
+        '403': {description: Non-loopback peer}
+        '404': {description: Unknown domain or parent}
+        '409': {description: 'domain_busy, domain_has_products, or schema_not_v4'}
         '413': {description: JSON body exceeds 1 MiB}
         '500': {description: Store failure}
   /v1/admin/domains/undo:
@@ -216,7 +297,7 @@ paths:
         '401': {description: Missing or invalid bearer}
         '403': {description: Non-loopback peer}
         '404': {description: Unknown document, domain or operation}
-        '409': {description: 'domain_has_products if any source or destination has a product store binding, not_done for blocking documents, or schema_not_v4'}
+        '409': {$ref: '#/components/responses/DomainOpConflict'}
         '413': {description: JSON body exceeds 1 MiB}
         '500': {description: Store failure; committed documents stay queued}
   /v1/admin/rebuild:
@@ -1403,6 +1484,22 @@ components:
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{32}$" }
   responses:
+    DomainOpConflict:
+      description: >-
+        domain_linked if an affected domain has a subdomain link, domain_has_products if
+        an affected domain has a product store binding, not_done for blocking documents
+        or an unfinished operation, or schema_not_v4. If a failed operation has recorded
+        partial progress and documents remain, the body also includes op_id, state, and remaining.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                properties:
+                  op_id: {type: string, description: ID of the failed operation}
+                  state: {type: string, enum: [failed]}
+                  remaining: {type: array, minItems: 1, items: {type: string}, description: Documents still pending for the failed operation}
     AgentDisabled:
       description: Agent is disabled; returned before reading the request body.
       content:
@@ -1984,6 +2081,11 @@ components:
         documents: { type: integer, description: Number of done documents }
         products: { type: integer, description: Number of products in the domain }
         products_bound: { type: boolean, description: Whether any product store is bound to the domain }
+        parent: { type: string, description: Parent slug (omitted for top-level domains) }
+        children:
+          type: array
+          items: { type: string }
+          description: Child slugs in ascending order (omitted for domains without children)
     Document:
       type: object
       required: [id, source_kind, source, status, created_at, updated_at]

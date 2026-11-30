@@ -31,21 +31,38 @@ func (s *Server) handleDomainAdmin(w http.ResponseWriter, r *http.Request) {
 		From        string   `json:"from"`
 		Into        string   `json:"into"`
 		Name        string   `json:"name"`
+		Parent      *string  `json:"parent"`
 	}
 	if !readJSON(w, r, jsonBodyCap, &req) {
 		return
 	}
 	action := r.PathValue("action")
 	var op graph.DomainOp
-	if action == "rename" {
-		if !graph.ValidDomain(req.Domain) || req.Name == "" {
+	status := http.StatusAccepted
+	createdDomain := ""
+	switch action {
+	case "rename", "create", "parent":
+		if !graph.ValidDomain(req.Domain) || (action == "rename" && req.Name == "") || (action == "parent" && req.Parent == nil) {
 			err = graph.ErrInvalidDomainOp
 		} else if s.store == nil {
 			err = ingest.ErrStore
 		} else {
-			op, err = s.store.RenameDomain(r.Context(), req.Domain, req.Name)
+			switch action {
+			case "rename":
+				op, err = s.store.RenameDomain(r.Context(), req.Domain, req.Name)
+			case "create":
+				status, createdDomain = http.StatusCreated, req.Domain
+				parent := ""
+				if req.Parent != nil {
+					parent = *req.Parent
+				}
+				op, err = s.store.CreateDomain(r.Context(), req.Domain, req.Name, parent)
+			case "parent":
+				status = http.StatusOK
+				op, err = s.store.SetDomainParent(r.Context(), req.Domain, *req.Parent)
+			}
 		}
-	} else {
+	default:
 		p, ok := s.in.(domainOperator)
 		if !ok {
 			writeError(w, 501, "domain_ops_disabled", "no domain admin pipeline wired")
@@ -67,11 +84,17 @@ func (s *Server) handleDomainAdmin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, graph.ErrSchemaNotV4):
-			writeError(w, 409, "schema_not_v4", err.Error())
+			writeDomainOpConflict(w, "schema_not_v4", err, op)
 		case errors.Is(err, graph.ErrNotDone):
-			writeError(w, 409, "not_done", err.Error())
+			writeDomainOpConflict(w, "not_done", err, op)
 		case errors.Is(err, graph.ErrDomainHasProducts):
-			writeError(w, http.StatusConflict, "domain_has_products", err.Error())
+			writeDomainOpConflict(w, "domain_has_products", err, op)
+		case errors.Is(err, graph.ErrDomainExists):
+			writeError(w, http.StatusConflict, "domain_exists", err.Error())
+		case errors.Is(err, graph.ErrDomainBusy):
+			writeError(w, http.StatusConflict, "domain_busy", err.Error())
+		case errors.Is(err, graph.ErrDomainLinked):
+			writeDomainOpConflict(w, "domain_linked", err, op)
 		case errors.Is(err, graph.ErrNotFound):
 			writeError(w, 404, "not_found", err.Error())
 		case errors.Is(err, graph.ErrInvalidDomainOp):
@@ -81,10 +104,24 @@ func (s *Server) handleDomainAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, 202, struct {
+	writeJSON(w, status, struct {
 		OpID      string   `json:"op_id"`
 		State     string   `json:"state"`
 		Remaining []string `json:"remaining,omitempty"`
 		Skipped   []string `json:"skipped,omitempty"`
-	}{op.OpID, op.State, op.Remaining, op.Skipped})
+		Domain    string   `json:"domain,omitempty"`
+	}{op.OpID, op.State, op.Remaining, op.Skipped, createdDomain})
+}
+
+func writeDomainOpConflict(w http.ResponseWriter, kind string, err error, op graph.DomainOp) {
+	if op.State == "failed" && len(op.Remaining) > 0 && len(op.Remaining) < len(op.Docs) {
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			OpID      string   `json:"op_id"`
+			State     string   `json:"state"`
+			Remaining []string `json:"remaining"`
+		}{errorBody{Error: kind, Detail: err.Error()}, op.OpID, op.State, op.Remaining})
+		return
+	}
+	writeError(w, http.StatusConflict, kind, err.Error())
 }

@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -197,16 +199,12 @@ func (s *Store) assignDomainUnlocked(ctx context.Context, a Assignment, beforeCo
 			return ErrSuperseded
 		}
 		tok := domain.DomainToken(a.Domain)
-		result, err := tx.Run(ctx, `MATCH (n:Domain {tok:$tok}) WHERE n.id <> $id RETURN n.id AS id`, map[string]any{"tok": tok, "id": a.Domain})
+		collision, err := txDomainTokenCollision(ctx, tx, a.Domain, tok)
 		if err != nil {
 			return err
 		}
-		collisions, err := result.Collect(ctx)
-		if err != nil {
-			return err
-		}
-		if len(collisions) > 0 {
-			return fmt.Errorf("graph: domain token collision: %s and %s", a.Domain, getString(collisions[0], "id"))
+		if collision != "" {
+			return fmt.Errorf("graph: domain token collision: %s and %s", a.Domain, collision)
 		}
 		if err := txRun(ctx, tx, `
 MERGE (n:Domain {id:$domain})
@@ -287,6 +285,9 @@ var (
 	ErrSchemaNotV4       = errors.New("graph: schema_not_v4")
 	ErrInvalidDomainOp   = errors.New("graph: invalid domain operation")
 	ErrDomainHasProducts = errors.New("graph: domain_has_products")
+	ErrDomainExists      = errors.New("graph: domain_exists")
+	ErrDomainBusy        = errors.New("graph: domain_busy")
+	ErrDomainLinked      = errors.New("graph: domain_linked")
 )
 
 // DomainOp records scheduling progress; completed means every live reset was
@@ -306,6 +307,17 @@ type DomainOpPlan struct {
 	Op                   DomainOp
 	Targets              map[string]string
 	Target, From, UndoOf string
+}
+
+// PlannedDomains collects the distinct slugs named by the plan. Current
+// document domains and prior ledger entries are resolved separately.
+func (p DomainOpPlan) PlannedDomains() map[string]struct{} {
+	domains := map[string]struct{}{p.From: {}, p.Target: {}}
+	for _, target := range p.Targets {
+		domains[target] = struct{}{}
+	}
+	delete(domains, "")
+	return domains
 }
 
 func txRequireDomains(ctx context.Context, tx neo4j.ManagedTransaction) error {
@@ -346,15 +358,52 @@ func (s *Store) RequireUnboundDomains(ctx context.Context, domains, docIDs []str
 	return domainBindingError(s.runRead(ctx, domainBindingQuery, map[string]any{"domains": domains, "docs": docIDs}))
 }
 
-// txGuardDomainMutation rechecks the binding at write time. Writes to the
-// shared Domain nodes serialize with release binding under snapshot isolation.
-func txGuardDomainMutation(ctx context.Context, tx neo4j.ManagedTransaction, domains ...string) error {
-	params := map[string]any{"domains": domains, "docs": []string{}}
-	if err := domainBindingError(txRows(ctx, tx, domainBindingQuery, params)); err != nil {
+const affectedDomainQuery = `
+MATCH (d:Domain)
+WHERE (d.id IN $domains OR EXISTS { MATCH (doc:Document {domain:d.id}) WHERE doc.id IN $docs })`
+
+const domainLinkQuery = affectedDomainQuery + `
+  AND EXISTS { MATCH (d)-[:PART_OF]-(:Domain) }
+RETURN d.id AS domain ORDER BY domain LIMIT 1`
+
+func domainLinkError(rows []*neo4j.Record, err error, reason error) error {
+	if err != nil {
 		return err
 	}
-	return txRun(ctx, tx, `MATCH (d:Domain) WHERE d.id IN $domains
-SET d.product_guard=coalesce(d.product_guard,0)+1`, params)
+	if len(rows) != 0 {
+		return fmt.Errorf("%w: domain %q is linked in a domain hierarchy; clear the subdomain link first", reason, getString(rows[0], "domain"))
+	}
+	return nil
+}
+
+func txCheckDomainLinks(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, reason error) error {
+	rows, err := txRows(ctx, tx, domainLinkQuery, params)
+	return domainLinkError(rows, err, reason)
+}
+
+// RequireUnlinkedDomains checks explicit slugs and current document domains
+// before an admin move, merge or undo is admitted.
+func (s *Store) RequireUnlinkedDomains(ctx context.Context, domains, docIDs []string) error {
+	rows, err := s.runRead(ctx, domainLinkQuery, map[string]any{"domains": domains, "docs": docIDs})
+	return domainLinkError(rows, err, ErrDomainLinked)
+}
+
+func txFenceDomainsForMutation(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any) error {
+	if err := txRun(ctx, tx, affectedDomainQuery+`
+SET d.product_guard=coalesce(d.product_guard,0)+1`, params); err != nil {
+		return err
+	}
+	return txCheckDomainLinks(ctx, tx, params, ErrDomainLinked)
+}
+
+// txGuardDomainMutation serializes document moves and empty-domain deletion
+// with hierarchy changes and product binding on the affected Domain nodes.
+func txGuardDomainMutation(ctx context.Context, tx neo4j.ManagedTransaction, domains ...string) error {
+	params := map[string]any{"domains": domains, "docs": []string{}}
+	if err := txFenceDomainsForMutation(ctx, tx, params); err != nil {
+		return err
+	}
+	return domainBindingError(txRows(ctx, tx, domainBindingQuery, params))
 }
 
 // txFenceDomain takes the same write fence as binding changes and empty-domain
@@ -367,6 +416,39 @@ RETURN d.id`, map[string]any{"domain": id})
 	return len(rows) > 0, err
 }
 
+// txDomainTokenCollision returns the ID of any other domain using the token.
+func txDomainTokenCollision(ctx context.Context, tx neo4j.ManagedTransaction, slug, tok string) (string, error) {
+	rows, err := txRows(ctx, tx, `MATCH (n:Domain {tok:$tok}) WHERE n.id <> $id RETURN n.id AS id LIMIT 1`,
+		map[string]any{"tok": tok, "id": slug})
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return getString(rows[0], "id"), nil
+}
+
+func txCheckPendingDomainOps(ctx context.Context, tx neo4j.ManagedTransaction, domain string, reason error) error {
+	// Move and undo record source domains on their documents or move
+	// ledger. Undo can also have per-document destinations in targets.
+	rows, err := txRows(ctx, tx, `
+MATCH (o:DomainOp)
+WHERE coalesce(o.state, '') <> 'completed' AND (
+    o.from = $domain OR o.target = $domain
+    OR any(k IN keys(coalesce(o.targets, {})) WHERE o.targets[k] = $domain)
+    OR EXISTS { MATCH (d:Document {domain:$domain}) WHERE d.id IN o.docs }
+    OR EXISTS { MATCH (r:DomainDecision {op_id:o.op_id})
+                WHERE r.domain = $domain OR r.previous_domain = $domain }
+)
+RETURN o.op_id AS id, o.state AS state ORDER BY id LIMIT 1`, map[string]any{"domain": domain})
+	if err != nil {
+		return err
+	}
+	if len(rows) != 0 {
+		return fmt.Errorf("%w: domain %q has %s operation %q", reason, domain,
+			getString(rows[0], "state"), getString(rows[0], "id"))
+	}
+	return nil
+}
+
 // MoveDocument publishes a new partition and ledger in one transaction. Live
 // documents reset extraction; superseded versions only update domain properties.
 // The pipeline holds the document lock until this commits.
@@ -374,7 +456,7 @@ func (s *Store) MoveDocument(ctx context.Context, docID, slug, opID, action, by 
 	if !ValidDomain(slug) {
 		return fmt.Errorf("%w: invalid domain slug %q", ErrInvalidDomainOp, slug)
 	}
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
 		if err := txRequireDomains(ctx, tx); err != nil {
 			return err
 		}
@@ -419,15 +501,11 @@ func (s *Store) MoveDocument(ctx context.Context, docID, slug, opID, action, by 
 			return fmt.Errorf("%w: document has no valid previous domain", ErrInvalidDomainOp)
 		}
 		tok := domain.DomainToken(slug)
-		res, err = tx.Run(ctx, `MATCH (n:Domain {tok:$tok}) WHERE n.id<>$domain RETURN n.id`, map[string]any{"tok": tok, "domain": slug})
+		collision, err := txDomainTokenCollision(ctx, tx, slug, tok)
 		if err != nil {
 			return err
 		}
-		rows, err = res.Collect(ctx)
-		if err != nil {
-			return err
-		}
-		if len(rows) > 0 {
+		if collision != "" {
 			return fmt.Errorf("graph: domain token collision for %s", slug)
 		}
 		params := map[string]any{"doc": docID, "domain": slug, "tok": tok, "op": opID, "action": action, "by": by, "previous": previous, "at": time.Now().UTC().Format(timeLayout)}
@@ -443,6 +521,13 @@ func (s *Store) MoveDocument(ctx context.Context, docID, slug, opID, action, by 
 		}
 		return nil
 	})
+	if err != nil && isConstraintViolation(err) {
+		// A previously absent target can be created after the move snapshot.
+		if linked := s.RequireUnlinkedDomains(ctx, []string{slug}, nil); errors.Is(linked, ErrDomainLinked) {
+			return linked
+		}
+	}
+	return err
 }
 
 // DomainDecisions reads an operation's ledger, or the full ledger for show.
@@ -478,7 +563,11 @@ func (s *Store) DomainDecisions(ctx context.Context, opID string) ([]DecisionRec
 }
 
 func (s *Store) DomainOperation(ctx context.Context, id string) (DomainOpPlan, error) {
-	rows, err := s.runRead(ctx, `MATCH (o:DomainOp {op_id:$id}) RETURN o.action AS action,o.state AS state,o.docs AS docs,o.at AS at,o.targets AS targets,o.target AS target,o.from AS from,o.undo_of AS undo_of,o.skipped AS skipped,o.remaining AS remaining`, map[string]any{"id": id})
+	return readDomainOperation(ctx, id, s.runRead)
+}
+
+func readDomainOperation(ctx context.Context, id string, read domainRead) (DomainOpPlan, error) {
+	rows, err := read(ctx, `MATCH (o:DomainOp {op_id:$id}) RETURN o.action AS action,o.state AS state,o.docs AS docs,o.at AS at,o.targets AS targets,o.target AS target,o.from AS from,o.undo_of AS undo_of,o.skipped AS skipped,o.remaining AS remaining`, map[string]any{"id": id})
 	if err != nil {
 		return DomainOpPlan{}, err
 	}
@@ -503,45 +592,56 @@ func (s *Store) CreateDomainOp(ctx context.Context, plan DomainOpPlan) (DomainOp
 	for id, slug := range plan.Targets {
 		targets[id] = slug
 	}
+	affected := map[string]any{"domains": slices.Collect(maps.Keys(plan.PlannedDomains())), "docs": plan.Op.Docs}
+	var stored DomainOpPlan
 	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
 		if err := txRequireDomains(ctx, tx); err != nil {
 			return err
 		}
-		return txRun(ctx, tx, `MERGE (o:DomainOp {op_id:$id}) ON CREATE SET o.action=$action,o.state='running',o.docs=$docs,o.at=$at,o.targets=$targets,o.target=$target,o.from=$from,o.undo_of=$undo`, map[string]any{"id": plan.Op.OpID, "action": plan.Op.Action, "docs": plan.Op.Docs, "at": plan.Op.At.UTC().Format(timeLayout), "targets": targets, "target": plan.Target, "from": plan.From, "undo": plan.UndoOf})
-	})
-	if err != nil {
-		return DomainOpPlan{}, err
-	}
-	stored, err := s.DomainOperation(ctx, plan.Op.OpID)
-	if err != nil {
-		return stored, err
-	}
-	if stored.Op.Action != plan.Op.Action || stored.Target != plan.Target || stored.From != plan.From || stored.UndoOf != plan.UndoOf {
-		return stored, fmt.Errorf("%w: op_id reused for different targets", ErrInvalidDomainOp)
-	}
-	if !reflect.DeepEqual(stored.Targets, plan.Targets) {
+		if err := txFenceDomainsForMutation(ctx, tx, affected); err != nil {
+			return err
+		}
+		params := map[string]any{"id": plan.Op.OpID, "action": plan.Op.Action, "docs": plan.Op.Docs, "at": plan.Op.At.UTC().Format(timeLayout), "targets": targets, "target": plan.Target, "from": plan.From, "undo": plan.UndoOf}
+		if err := txRun(ctx, tx, `MERGE (o:DomainOp {op_id:$id}) ON CREATE SET o.action=$action,o.state='running',o.docs=$docs,o.at=$at,o.targets=$targets,o.target=$target,o.from=$from,o.undo_of=$undo`, params); err != nil {
+			return err
+		}
+		var err error
+		stored, err = readDomainOperation(ctx, plan.Op.OpID, func(ctx context.Context, query string, params map[string]any) ([]*neo4j.Record, error) {
+			return txRows(ctx, tx, query, params)
+		})
+		if err != nil {
+			return err
+		}
+		if stored.Op.Action != plan.Op.Action || stored.Target != plan.Target || stored.From != plan.From || stored.UndoOf != plan.UndoOf {
+			return fmt.Errorf("%w: op_id reused for different targets", ErrInvalidDomainOp)
+		}
+		if reflect.DeepEqual(stored.Targets, plan.Targets) {
+			return nil
+		}
 		// An incomplete merge may admit new source members on retry. Existing
 		// targets remain immutable, including those already in its ledger.
 		if stored.Op.Action != "merge" || stored.Op.State != "incomplete" {
-			return stored, fmt.Errorf("%w: op_id reused for different targets", ErrInvalidDomainOp)
+			return fmt.Errorf("%w: op_id reused for different targets", ErrInvalidDomainOp)
 		}
 		for id, target := range stored.Targets {
 			if plan.Targets[id] != target {
-				return stored, ErrInvalidDomainOp
+				return ErrInvalidDomainOp
 			}
 		}
 		for _, target := range plan.Targets {
 			if target != stored.Target {
-				return stored, ErrInvalidDomainOp
+				return ErrInvalidDomainOp
 			}
 		}
-		if err := s.runWrite(ctx, `MATCH (o:DomainOp {op_id:$id}) SET o.docs=$docs,o.targets=$targets`, map[string]any{"id": stored.Op.OpID, "docs": plan.Op.Docs, "targets": targets}); err != nil {
-			return stored, err
+		if err := txRun(ctx, tx, `MATCH (o:DomainOp {op_id:$id}) SET o.docs=$docs,o.targets=$targets`, params); err != nil {
+			return err
 		}
 		stored.Op.Docs, stored.Targets = plan.Op.Docs, plan.Targets
-	}
-	return stored, nil
+		return nil
+	})
+	return stored, err
 }
+
 func (s *Store) SetDomainOpState(ctx context.Context, id, state string) error {
 	return s.runWrite(ctx, `MATCH (o:DomainOp {op_id:$id}) SET o.state=$state`, map[string]any{"id": id, "state": state})
 }
@@ -592,9 +692,189 @@ DELETE n RETURN count(*) AS deleted`, map[string]any{"domain": slug})
 	return err == nil && deleted, err
 }
 
+const maxDomainChildren = 100
+
+var detectedDomainSlug = regexp.MustCompile(`^d-[0-9a-f]{8}$`)
+
+// CreateDomain creates an empty domain and optionally links it in the same
+// transaction as the audit records.
+func (s *Store) CreateDomain(ctx context.Context, slug, name, parent string) (DomainOp, error) {
+	op := newDomainAdminOp("create")
+	if !ValidDomain(slug) || (parent != "" && !ValidDomain(parent)) {
+		return op, fmt.Errorf("%w: invalid domain or parent slug", ErrInvalidDomainOp)
+	}
+	if detectedDomainSlug.MatchString(slug) {
+		return op, fmt.Errorf("%w: domain slug %q is reserved for detection", ErrInvalidDomainOp, slug)
+	}
+	if name == "" {
+		name = slug
+	}
+	write := func(tx neo4j.ManagedTransaction) error {
+		if err := txRequireDomains(ctx, tx); err != nil {
+			return err
+		}
+		rows, err := txRows(ctx, tx, ingestDomainByIDQuery, map[string]any{"id": slug})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 0 {
+			return fmt.Errorf("%w: domain %q already exists", ErrDomainExists, slug)
+		}
+		if parent == "" {
+			if err := txCheckPendingDomainOps(ctx, tx, slug, ErrDomainBusy); err != nil {
+				return err
+			}
+		}
+		tok := domain.DomainToken(slug)
+		collision, err := txDomainTokenCollision(ctx, tx, slug, tok)
+		if err != nil {
+			return err
+		}
+		if collision != "" {
+			return fmt.Errorf("%w: domain token collision: %s and %s", ErrInvalidDomainOp, slug, collision)
+		}
+		// A linked create advances the child guard in txPublishDomainParent.
+		guard := 1
+		if parent != "" {
+			guard = 0
+		}
+		if err := txRun(ctx, tx, `
+CREATE (:Domain {id:$domain,name:$name,tok:$tok,created_by:'admin',created_at:$at,product_guard:$guard})`,
+			map[string]any{"domain": slug, "name": name, "tok": tok, "at": op.At.Format(timeLayout), "guard": guard}); err != nil {
+			return err
+		}
+		if parent != "" {
+			if _, err := txPublishDomainParent(ctx, tx, slug, parent); err != nil {
+				return err
+			}
+		}
+		return txRecordDomainAdminOp(ctx, tx, op, slug, "", name)
+	}
+	err := s.runWriteTxLocked(ctx, write)
+	if err != nil && isConstraintViolation(err) {
+		// Another writer may have created the slug after the initial lookup.
+		err = s.runWriteTxLocked(ctx, write)
+	}
+	return op, err
+}
+
+// SetDomainParent links or re-parents a domain. An empty parent clears the link.
+func (s *Store) SetDomainParent(ctx context.Context, slug, parent string) (DomainOp, error) {
+	op := newDomainAdminOp("parent")
+	if !ValidDomain(slug) || (parent != "" && !ValidDomain(parent)) {
+		return op, fmt.Errorf("%w: invalid domain or parent slug", ErrInvalidDomainOp)
+	}
+	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+		if err := txRequireDomains(ctx, tx); err != nil {
+			return err
+		}
+		previous, err := txPublishDomainParent(ctx, tx, slug, parent)
+		if err != nil {
+			return err
+		}
+		return txRecordDomainAdminOp(ctx, tx, op, slug, previous, parent)
+	})
+	return op, err
+}
+
+func txPublishDomainParent(ctx context.Context, tx neo4j.ManagedTransaction, slug, parent string) (string, error) {
+	exists, err := txFenceDomain(ctx, tx, slug)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", fmt.Errorf("%w: domain %q", ErrNotFound, slug)
+	}
+	params := map[string]any{"domain": slug, "parent": parent}
+	if parent != "" {
+		if err := txValidateDomainParent(ctx, tx, slug, parent, params); err != nil {
+			return "", err
+		}
+	}
+	rows, err := txRows(ctx, tx, `
+MATCH (:Domain {id:$domain})-[:PART_OF]->(p:Domain) RETURN p.id AS previous`, params)
+	if err != nil {
+		return "", err
+	}
+	previous := ""
+	if len(rows) > 0 {
+		previous = getString(rows[0], "previous")
+	}
+	if previous == parent {
+		return previous, nil
+	}
+	if previous != "" {
+		if err := txRun(ctx, tx, `MATCH (:Domain {id:$domain})-[r:PART_OF]->(:Domain) DELETE r`, params); err != nil {
+			return "", err
+		}
+	}
+	if parent != "" {
+		if err := txRun(ctx, tx, `
+MATCH (d:Domain {id:$domain}), (p:Domain {id:$parent})
+CREATE (d)-[:PART_OF]->(p)`, params); err != nil {
+			return "", err
+		}
+	}
+	return previous, nil
+}
+
+func txValidateDomainParent(ctx context.Context, tx neo4j.ManagedTransaction, slug, parent string, params map[string]any) error {
+	if parent == slug {
+		return fmt.Errorf("%w: a domain cannot be its own parent", ErrInvalidDomainOp)
+	}
+	exists, err := txFenceDomain(ctx, tx, parent)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%w: parent domain %q", ErrNotFound, parent)
+	}
+	rows, err := txRows(ctx, tx, `
+MATCH (d:Domain {id:$domain}), (p:Domain {id:$parent})
+RETURN EXISTS { MATCH (:Domain)-[:PART_OF]->(d) } AS child_has_children,
+       EXISTS { MATCH (p)-[:PART_OF]->(:Domain) } AS parent_has_parent`, params)
+	if err != nil {
+		return err
+	}
+	if getBool(rows[0], "child_has_children") || getBool(rows[0], "parent_has_parent") {
+		return fmt.Errorf("%w: subdomains support one level", ErrInvalidDomainOp)
+	}
+	domains := []string{slug, parent}
+	if err := domainBindingError(txRows(ctx, tx, domainBindingQuery, map[string]any{"domains": domains, "docs": []string{}})); err != nil {
+		return err
+	}
+	rows, err = txRows(ctx, tx, `
+MATCH (d:Domain)-[:PART_OF]->(:Domain {id:$parent})
+WHERE d.id <> $domain
+RETURN count(d) AS children`, params)
+	if err != nil {
+		return err
+	}
+	if getInt(rows[0], "children") >= maxDomainChildren {
+		return fmt.Errorf("%w: parent %q already has %d children", ErrInvalidDomainOp, parent, maxDomainChildren)
+	}
+	for _, id := range domains {
+		if err := txCheckPendingDomainOps(ctx, tx, id, ErrDomainBusy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newDomainAdminOp(action string) DomainOp {
+	return DomainOp{OpID: rand.Text(), Action: action, State: "completed", Docs: []string{}, At: time.Now().UTC()}
+}
+
+func txRecordDomainAdminOp(ctx context.Context, tx neo4j.ManagedTransaction, op DomainOp, slug, previous, note string) error {
+	return txRun(ctx, tx, `
+CREATE (:DomainDecision {op_id:$op,doc_id:'',domain:$domain,previous_domain:$previous,action:$action,by:'admin',at:$at,note:$note,top:[],params:{}})
+CREATE (:DomainOp {op_id:$op,action:$action,state:'completed',docs:[],targets:{},at:$at})`,
+		map[string]any{"op": op.OpID, "action": op.Action, "domain": slug, "previous": previous, "note": note, "at": op.At.Format(timeLayout)})
+}
+
 // RenameDomain records the display-name change as a completed admin operation.
 func (s *Store) RenameDomain(ctx context.Context, slug, name string) (DomainOp, error) {
-	op := DomainOp{OpID: rand.Text(), Action: "rename", State: "completed", Docs: []string{}, At: time.Now().UTC()}
+	op := newDomainAdminOp("rename")
 	if !ValidDomain(slug) || name == "" {
 		return op, fmt.Errorf("%w: invalid domain or empty name", ErrInvalidDomainOp)
 	}
@@ -602,18 +882,15 @@ func (s *Store) RenameDomain(ctx context.Context, slug, name string) (DomainOp, 
 		if err := txRequireDomains(ctx, tx); err != nil {
 			return err
 		}
-		res, err := tx.Run(ctx, `MATCH (n:Domain {id:$domain}) RETURN n.id`, map[string]any{"domain": slug})
-		if err != nil {
-			return err
-		}
-		rows, err := res.Collect(ctx)
+		params := map[string]any{"domain": slug, "name": name}
+		rows, err := txRows(ctx, tx, `MATCH (n:Domain {id:$domain}) SET n.name=$name RETURN n.id`, params)
 		if err != nil {
 			return err
 		}
 		if len(rows) == 0 {
 			return ErrNotFound
 		}
-		return txRun(ctx, tx, `MATCH (n:Domain {id:$domain}) SET n.name=$name CREATE (:DomainDecision {op_id:$op,doc_id:'',domain:$domain,previous_domain:$domain,action:'rename',by:'admin',at:$at,note:$name,top:[],params:{}}) CREATE (:DomainOp {op_id:$op,action:'rename',state:'completed',docs:[],targets:{},at:$at})`, map[string]any{"domain": slug, "name": name, "op": op.OpID, "at": op.At.Format(timeLayout)})
+		return txRecordDomainAdminOp(ctx, tx, op, slug, slug, name)
 	})
 	return op, err
 }

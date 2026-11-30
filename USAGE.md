@@ -2177,6 +2177,34 @@ the existing top-three similarity score over the source domain's profiles.
 leave-one-out top-choice accuracy, auto-attach share and unseen-domain false-attach
 share using stored profiles and configured domain thresholds; it calls no provider.
 
+### Subdomains
+
+Create a top-level domain, then create a child under it or link an existing
+domain. Run these admin commands through the same loopback connection as
+`domain rename`.
+
+```sh
+gkg domain create -domain norme-italiane -name "Norme italiane"
+gkg domain create -domain codice-civile -name "Codice civile" -parent norme-italiane
+gkg domain create -domain codice-penale -name "Codice penale"
+gkg domain parent -domain codice-penale -parent norme-italiane
+gkg domain parent -domain codice-penale -clear
+```
+
+`create` defaults the display name to the slug. A parent can have up to 100
+children. A domain has at most one parent, and children cannot have children.
+Create, link and clear write an operation ID and a decision ledger entry.
+`GET /v1/domains` and `gkg domain show <slug>` expose `parent` and sorted
+`children` where applicable. Document and product counts belong to each
+listed domain.
+
+New links require both domains to be free of product store bindings and
+unfinished domain operations. A linked domain blocks move, merge and undo
+with HTTP 409 `domain_linked`. Clear the links involving the affected domains,
+run the operation, then relink domains that still exist. Rename, ingest,
+refresh and document deletion work with links in place. Ingest still selects
+one domain per document, so pass the child slug when targeting a child.
+
 ### Schema migration
 
 Use `gkg preflight` to check a deployment without writing to the graph or spool:

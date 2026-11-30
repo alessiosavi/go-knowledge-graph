@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -140,5 +141,44 @@ func TestDomainCLIInvalidOpIDFlag(t *testing.T) {
 	code := run([]string{"domain", "rename", "acme", "Zorbo", "--op-id", "quillon"}, &out, &stderr)
 	if code != 2 || !strings.Contains(stderr.String(), "--op-id") {
 		t.Fatalf("exit=%d stderr=%s", code, &stderr)
+	}
+}
+
+func TestDomainCLIHierarchy(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		args   []string
+		body   map[string]any
+		status int
+	}{
+		{"create", []string{"-domain", "child", "-name", "Child Name", "-parent=parent"}, map[string]any{"domain": "child", "name": "Child Name", "parent": "parent"}, 201},
+		{"parent", []string{"-domain=child", "-parent", "parent"}, map[string]any{"domain": "child", "parent": "parent"}, 200},
+		{"parent", []string{"-domain", "child", "-clear"}, map[string]any{"domain": "child", "parent": ""}, 200},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if r.Method != "POST" || r.URL.Path != "/v1/admin/domains/"+tc.action ||
+				json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body, tc.body) {
+				t.Errorf("request %s %s body=%v, want %v", r.Method, r.URL, body, tc.body)
+			}
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, `{"op_id":"op","state":"completed"}`)
+		}))
+		var out, stderr bytes.Buffer
+		args := append([]string{"domain", tc.action, "--server", s.URL}, tc.args...)
+		code := run(args, &out, &stderr)
+		s.Close()
+		if code != 0 || !strings.Contains(out.String(), `"state":"completed"`) {
+			t.Fatalf("%v: exit=%d out=%s stderr=%s", tc.args, code, &out, &stderr)
+		}
+	}
+	for _, flags := range [][]string{
+		{"-domain", "child"}, {"-domain", "child", "-parent", "parent", "-clear"}, {"-domain", "child", "-parent="}, {"-clear"},
+	} {
+		var out, stderr bytes.Buffer
+		args := append([]string{"domain", "parent"}, flags...)
+		if code := run(args, &out, &stderr); code != 2 {
+			t.Errorf("%v: exit=%d out=%s stderr=%s", flags, code, &out, &stderr)
+		}
 	}
 }

@@ -98,8 +98,9 @@ func TestMergeThenUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	uri := os.Getenv(graphtest.URIEnv)
-	if got := rawCount(t, uri, `MATCH (d:Domain {id:'zorbo-admin'}) RETURN d.product_guard AS n`); got != 2 {
-		t.Errorf("merge move and deletion: target product_guard=%d, want 2", got)
+	// Merge fences its target at admission, the move, and source deletion.
+	if got := rawCount(t, uri, `MATCH (d:Domain {id:'zorbo-admin'}) RETURN d.product_guard AS n`); got != 3 {
+		t.Errorf("merge target product_guard=%d, want 3", got)
 	}
 	rows, err := env.st.ListDomains(t.Context())
 	if err != nil {
@@ -115,8 +116,9 @@ func TestMergeThenUndo(t *testing.T) {
 	if _, err := env.p.UndoDomainOp(t.Context(), op.OpID); err != nil {
 		t.Fatal(err)
 	}
-	if got := rawCount(t, uri, `MATCH (d:Domain {id:'zorbo-admin'}) RETURN d.product_guard AS n`); got != 3 {
-		t.Errorf("undo: source product_guard=%d, want 3", got)
+	// Undo fences its current document domain at admission and the move.
+	if got := rawCount(t, uri, `MATCH (d:Domain {id:'zorbo-admin'}) RETURN d.product_guard AS n`); got != 5 {
+		t.Errorf("undo source product_guard=%d, want 5", got)
 	}
 	if got := rawCount(t, uri, `MATCH (d:Domain {id:'acme-admin'}) RETURN d.product_guard AS n`); got != 1 {
 		t.Errorf("undo: recreated target product_guard=%d, want 1", got)
@@ -298,11 +300,19 @@ func adminEntityKeys(t *testing.T, id string) []string {
 // Intercept domain mutation boundaries around the real store.
 type adminInterceptStore struct {
 	*graph.Store
+	beforeAdmission  func()
 	beforeMove       func() error
 	beforeDelete     func() error
 	afterMove        func()
 	afterDeleteCheck func()
 	calls, failAt    int
+}
+
+func (s *adminInterceptStore) CreateDomainOp(ctx context.Context, plan graph.DomainOpPlan) (graph.DomainOpPlan, error) {
+	if s.beforeAdmission != nil {
+		s.beforeAdmission()
+	}
+	return s.Store.CreateDomainOp(ctx, plan)
 }
 
 func (s *adminInterceptStore) MoveDocument(ctx context.Context, id, slug, op, action, by string) error {

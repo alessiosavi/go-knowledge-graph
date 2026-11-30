@@ -55,6 +55,8 @@ type graphStore interface {
 	EntityViewOpts(context.Context, string, graph.ViewOptions) (graph.EntityView, error)
 	ListDomains(context.Context) ([]graph.DomainCount, error)
 	RenameDomain(context.Context, string, string) (graph.DomainOp, error)
+	CreateDomain(context.Context, string, string, string) (graph.DomainOp, error)
+	SetDomainParent(context.Context, string, string) (graph.DomainOp, error)
 	RunReadQuery(context.Context, string, map[string]any, int) (graph.QueryResult, error)
 	TraverseOpts(context.Context, string, string, string, int, int, graph.ViewOptions) (graph.Subgraph, error)
 }
@@ -163,6 +165,14 @@ func (s *Server) routes() []mount {
 		})},
 		{"POST /v1/admin/domains/rename", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.SetPathValue("action", "rename")
+			s.handleDomainAdmin(w, r)
+		})},
+		{"POST /v1/admin/domains/create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("action", "create")
+			s.handleDomainAdmin(w, r)
+		})},
+		{"POST /v1/admin/domains/parent", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("action", "parent")
 			s.handleDomainAdmin(w, r)
 		})},
 		{"POST /v1/admin/domains/undo", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

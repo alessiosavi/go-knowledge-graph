@@ -20,15 +20,15 @@ import (
 
 func runDomain(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: gkg domain <list|show|evaluate|rename|move|merge|undo> [args] [--server URL] [--op-id ID]")
+		fmt.Fprintln(stderr, "usage: gkg domain <list|show|evaluate|create|parent|rename|move|merge|undo> [args] [--server URL] [--op-id ID]")
 		return 2
 	}
 	action := args[0]
 	if action == "help" || action == "--help" || action == "-h" {
-		fmt.Fprintln(stdout, "usage: gkg domain <list|show|evaluate|rename|move|merge|undo> [args] [--server URL] [--op-id ID]")
+		fmt.Fprintln(stdout, "usage: gkg domain <list|show|evaluate|create|parent|rename|move|merge|undo> [args] [--server URL] [--op-id ID]")
 		return 0
 	}
-	nargs, ok := map[string]int{"list": 0, "show": 1, "evaluate": 0, "rename": 2, "move": 2, "merge": 2, "undo": 1}[action]
+	nargs, ok := map[string]int{"list": 0, "show": 1, "evaluate": 0, "create": 0, "parent": 0, "rename": 2, "move": 2, "merge": 2, "undo": 1}[action]
 	if !ok {
 		fmt.Fprintf(stderr, "gkg domain: unknown command %q\n", action)
 		return 2
@@ -37,6 +37,18 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	server := fs.String("server", "", "serve URL (default: loopback and configured server port)")
 	opID := fs.String("op-id", "", "resume a move/merge or identify an undo operation")
+	var slug, name, parent string
+	var clear bool
+	if action == "create" || action == "parent" {
+		fs.StringVar(&slug, "domain", "", "domain slug")
+		fs.StringVar(&parent, "parent", "", "parent domain slug")
+	}
+	if action == "create" {
+		fs.StringVar(&name, "name", "", "domain display name (default: slug)")
+	}
+	if action == "parent" {
+		fs.BoolVar(&clear, "clear", false, "clear the parent link")
+	}
 	// Go's flag parser stops at the first positional argument; accept the usual
 	// CLI spelling with flags either before or after the operation's arguments.
 	flags, pos := []string{}, []string{}
@@ -48,9 +60,12 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 		}
 		if strings.HasPrefix(a, "-") {
 			flags = append(flags, a)
-			if (a == "--server" || a == "-server" || a == "--op-id" || a == "-op-id") && i+1 < len(args) {
-				i++
-				flags = append(flags, args[i])
+			switch strings.TrimLeft(a, "-") {
+			case "server", "op-id", "domain", "name", "parent":
+				if i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
 			}
 		} else {
 			pos = append(pos, a)
@@ -77,6 +92,18 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg domain: %s needs %d arguments\n", action, nargs)
 		return 2
 	}
+	if (action == "create" || action == "parent") && slug == "" {
+		fmt.Fprintln(stderr, "gkg domain: -domain is required")
+		return 2
+	}
+	if action == "parent" {
+		parentSet := false
+		fs.Visit(func(f *flag.Flag) { parentSet = parentSet || f.Name == "parent" })
+		if clear == parentSet || (parentSet && parent == "") {
+			fmt.Fprintln(stderr, "gkg domain: specify either -parent <slug> or -clear")
+			return 2
+		}
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg domain: %v\n", err)
@@ -86,7 +113,7 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	fail := func(err error) int { fmt.Fprintf(stderr, "gkg domain: %v\n", err); return 1 }
 	switch action {
-	case "rename", "move", "merge", "undo":
+	case "rename", "move", "merge", "undo", "create", "parent":
 		if *server == "" {
 			_, port, err := net.SplitHostPort(cfg.Server.Addr)
 			if err != nil {
@@ -99,7 +126,20 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 			return fail(fmt.Errorf("invalid server URL %q", *server))
 		}
 		body := map[string]any{}
+		successStatus := http.StatusAccepted
 		switch action {
+		case "create":
+			successStatus = http.StatusCreated
+			body["domain"] = slug
+			if name != "" {
+				body["name"] = name
+			}
+			if parent != "" {
+				body["parent"] = parent
+			}
+		case "parent":
+			successStatus = http.StatusOK
+			body["domain"], body["parent"] = slug, parent
 		case "rename":
 			body["domain"], body["name"] = pos[0], pos[1]
 		case "move":
@@ -135,7 +175,7 @@ func runDomain(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		if resp.StatusCode != http.StatusAccepted {
+		if resp.StatusCode != successStatus {
 			if resp.StatusCode == http.StatusConflict {
 				var conflict struct {
 					Error  string `json:"error"`

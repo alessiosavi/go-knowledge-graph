@@ -159,7 +159,11 @@ func txBindProductStore(ctx context.Context, tx neo4j.ManagedTransaction, store,
 	if err := txBumpProductDomainGuard(ctx, tx, store, domain); err != nil {
 		return err
 	}
-	if err := txCheckDomainOpsForProductBinding(ctx, tx, domain); err != nil {
+	affected := map[string]any{"domains": []string{domain}, "docs": []string{}}
+	if err := txCheckDomainLinks(ctx, tx, affected, ErrProductData); err != nil {
+		return err
+	}
+	if err := txCheckPendingDomainOps(ctx, tx, domain, ErrProductData); err != nil {
 		return err
 	}
 	params := map[string]any{"store": store, "domain": domain}
@@ -179,37 +183,12 @@ func txBindProductStore(ctx context.Context, tx neo4j.ManagedTransaction, store,
 func txBumpProductDomainGuard(ctx context.Context, tx neo4j.ManagedTransaction, store, domain string) error {
 	// Domain mutations write the same counter, so domain operations and
 	// changes to store bindings serialize by write-write conflict.
-	rows, err := txRows(ctx, tx, `MATCH (d:Domain {id:$domain})
-		SET d.product_guard = coalesce(d.product_guard, 0) + 1
-		RETURN d.id`, map[string]any{"domain": domain})
+	exists, err := txFenceDomain(ctx, tx, domain)
 	if err != nil {
 		return err
 	}
-	if len(rows) == 0 {
+	if !exists {
 		return fmt.Errorf("%w: domain %q for store %q does not exist", ErrProductData, domain, store)
-	}
-	return nil
-}
-
-func txCheckDomainOpsForProductBinding(ctx context.Context, tx neo4j.ManagedTransaction, domain string) error {
-	// Move and undo record source domains on their documents or move
-	// ledger. Undo can also have per-document destinations in targets.
-	rows, err := txRows(ctx, tx, `
-MATCH (o:DomainOp)
-WHERE coalesce(o.state, '') <> 'completed' AND (
-    o.from = $domain OR o.target = $domain
-    OR any(k IN keys(coalesce(o.targets, {})) WHERE o.targets[k] = $domain)
-    OR EXISTS { MATCH (d:Document {domain:$domain}) WHERE d.id IN o.docs }
-    OR EXISTS { MATCH (r:DomainDecision {op_id:o.op_id})
-                WHERE r.domain = $domain OR r.previous_domain = $domain }
-)
-RETURN o.op_id AS id, o.state AS state ORDER BY id LIMIT 1`, map[string]any{"domain": domain})
-	if err != nil {
-		return err
-	}
-	if len(rows) != 0 {
-		return fmt.Errorf("%w: domain %q has %s operation %q", ErrProductData, domain,
-			getString(rows[0], "state"), getString(rows[0], "id"))
 	}
 	return nil
 }

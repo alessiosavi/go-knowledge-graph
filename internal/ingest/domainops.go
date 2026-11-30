@@ -31,6 +31,7 @@ type domainOpStore interface {
 	DomainDocumentIDs(context.Context, string) ([]string, error)
 	DomainDecisions(context.Context, string) ([]graph.DecisionRecord, error)
 	RequireUnboundDomains(context.Context, []string, []string) error
+	RequireUnlinkedDomains(context.Context, []string, []string) error
 	MoveDocument(context.Context, string, string, string, string, string) error
 	DeleteEmptyDomain(context.Context, string, ...string) (bool, error)
 }
@@ -132,10 +133,7 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 	if err != nil {
 		return op, err
 	}
-	domains := map[string]struct{}{plan.From: {}, plan.Target: {}}
-	for _, target := range plan.Targets {
-		domains[target] = struct{}{}
-	}
+	domains := plan.PlannedDomains()
 	moved := map[string]bool{}
 	for _, r := range records {
 		moved[r.DocID] = true
@@ -147,7 +145,11 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 	}
 	delete(domains, "")
 	ids := slices.DeleteFunc(slices.Clone(op.Docs), func(id string) bool { return moved[id] })
-	if err := st.RequireUnboundDomains(ctx, slices.Collect(maps.Keys(domains)), ids); err != nil {
+	affected := slices.Collect(maps.Keys(domains))
+	if err := st.RequireUnlinkedDomains(ctx, affected, ids); err != nil {
+		return op, err
+	}
+	if err := st.RequireUnboundDomains(ctx, affected, ids); err != nil {
 		return op, err
 	}
 
@@ -184,7 +186,7 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 	}
 	stored, err := st.CreateDomainOp(ctx, plan)
 	if err != nil {
-		return op, err
+		return op, domainOpWriteError(ctx, st, err, affected, ids)
 	}
 	op = stored.Op
 	op.State, op.Remaining = "running", nil
@@ -212,7 +214,7 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 			err = errors.Join(err, st.SetDomainOpResult(context.WithoutCancel(ctx), op))
 		}
 	}()
-	for _, id := range op.Docs {
+	for i, id := range op.Docs {
 		if moved[id] {
 			continue
 		}
@@ -229,7 +231,11 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 			continue
 		}
 		if moveErr != nil {
-			return op, domainOpWriteError(ctx, st, moveErr, []string{target}, []string{id})
+			moveErr = domainOpWriteError(ctx, st, moveErr, []string{target}, []string{id})
+			if errors.Is(moveErr, graph.ErrDomainLinked) {
+				op.Remaining = slices.DeleteFunc(slices.Clone(op.Docs[i:]), func(id string) bool { return moved[id] })
+			}
+			return op, moveErr
 		}
 		if statuses[id] == graph.StatusDone {
 			queued = append(queued, id)
@@ -265,10 +271,13 @@ func (p *Pipeline) executeDomainOp(ctx context.Context, st domainOpStore, plan g
 	return op, err
 }
 
-// A conflicting transaction may have published a binding after the failed
+// A competing transaction can publish a link or binding after the failed
 // write's snapshot. Check the affected domains in a fresh read.
 func domainOpWriteError(ctx context.Context, st domainOpStore, err error, domains, docs []string) error {
 	if graph.IsTransientWriteError(err) {
+		if linkErr := st.RequireUnlinkedDomains(ctx, domains, docs); errors.Is(linkErr, graph.ErrDomainLinked) {
+			return linkErr
+		}
 		if bindingErr := st.RequireUnboundDomains(ctx, domains, docs); errors.Is(bindingErr, graph.ErrDomainHasProducts) {
 			return bindingErr
 		}

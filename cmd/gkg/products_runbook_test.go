@@ -1174,7 +1174,7 @@ func (r *productsRunbook) maintenance(t *testing.T, st *graph.Store) runbookMain
 		head, ledger, found := bytes.Cut(cmd.stdout.Bytes(), []byte("\n"))
 		var shown graph.DomainCount
 		runbookDecode(t, head, &shown)
-		if !found || shown != d || runbookNonemptyLines(ledger) < 1 || cmd.stderr.Len() != 0 {
+		if !found || !reflect.DeepEqual(shown, d) || runbookNonemptyLines(ledger) < 1 || cmd.stderr.Len() != 0 {
 			t.Fatalf("domain show %s must match /v1/domains and include at least one ledger row", d.ID)
 		}
 		outputs["domain show ledger "+d.ID] = string(ledger)
@@ -1248,11 +1248,11 @@ func (r *productsRunbook) compareMaintenance(t *testing.T, before, after runbook
 		{ID: runbookDomain, Name: runbookDomain, Documents: 1},
 		{ID: runbookOtherDomain, Name: runbookOtherDomain, Documents: 1},
 	}
-	if !slices.Equal(before.domains, want) {
+	if !reflect.DeepEqual(before.domains, want) {
 		t.Fatalf("G0 domains = %+v; want %+v", before.domains, want)
 	}
 	want[0].Products, want[0].ProductsBound = runbookProductCount, true
-	if !slices.Equal(after.domains, want) {
+	if !reflect.DeepEqual(after.domains, want) {
 		t.Errorf("G1 domains = %+v; want %+v", after.domains, want)
 	}
 	if !slices.Equal(before.cypher, []int{0, 3, 0}) || !slices.Equal(after.cypher, []int{runbookProductCount, 3, runbookEdgeCount}) {

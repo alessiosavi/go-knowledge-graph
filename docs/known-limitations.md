@@ -329,11 +329,9 @@ reported total counts the available associations when either status is set.
 
 ### Domain filtering
 
-`GET /v1/domains` and the UI picker are empty until documents have assigned domains (task 37.14b / the v4 migration).
-
 `GET /v1/domains` lists domains with done-document counts, including empty
-domains. Text search scopes inside the v2 index using an opaque token and
-then checks the exact slug before ranking/limiting. Scoped entity vector
+domains created through the admin API. Text search scopes inside the v2 index
+using an opaque token and then checks the exact slug before ranking/limiting. Scoped entity vector
 search over-fetches 5× and post-filters; a small domain can return fewer
 results than the requested limit. Ask scope is enforced on answer tools;
 guarded Cypher is not domain-enforced and relies on the stated prompt scope.
@@ -343,6 +341,22 @@ case-folded name scan. Ambiguous unscoped names return one candidate per domain.
 Name lookup also matches folded variants on an exact miss, and entity selectors
 follow merge redirects one hop.
 
+### Subdomains
+
+- The hierarchy has one level and at most 100 children per parent. A product
+  store binding on either domain blocks linking, and a linked domain refuses
+  product store binding.
+- A linked parent or child refuses move, merge, undo and empty-domain
+  deletion. Clear the relevant links before the operation and relink any
+  surviving domains afterward. Undo restores document domains and does not
+  recreate cleared links.
+- Before manually rolling back to a pre-hierarchy build, clear each link
+  with `gkg domain parent -domain <child> -clear`. Clearing works even with
+  stranded operations or a legacy binding. Verify that
+  `MATCH ()-[r:PART_OF]->() RETURN count(r)` returns zero before starting the
+  older build. Older builds ignore links and can bind product stores to linked
+  domains. They cannot delete a domain with a remaining relationship.
+
 ## Admin reachability and historical audits
 
 `POST /v1/admin/rebuild` is protected by the configured internal bearer, the
@@ -350,7 +364,7 @@ follow merge redirects one hop.
 check, so the host curl in the quickstart works. Domain admin routes additionally
 require a loopback peer: host requests through the published port arrive from the
 Docker gateway and receive 403 `loopback_only`. Run `docker compose exec gkg gkg
-domain move|merge|rename|undo …` on the box from the deployment directory (or pass
+domain create|parent|move|merge|rename|undo …` on the box from the deployment directory (or pass
 its existing Compose project name) so the CLI calls serve on `127.0.0.1` inside
 the container.
 
