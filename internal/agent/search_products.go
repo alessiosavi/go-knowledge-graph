@@ -21,11 +21,11 @@ type passageSearchStore struct {
 	passages []graph.ChunkSearchRow
 }
 
-func (s *passageSearchStore) ChunkTextSearchInWindow(ctx context.Context, query, domain string, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error) {
+func (s *passageSearchStore) ChunkTextSearchInWindow(ctx context.Context, query string, scope graph.Scope, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error) {
 	if len(s.passages) != 0 {
 		return s.passages[:min(limit, len(s.passages))], nil
 	}
-	rows, err := s.Store.ChunkTextSearchInWindow(ctx, query, domain, limit, window)
+	rows, err := s.Store.ChunkTextSearchInWindow(ctx, query, scope, limit, window)
 	s.passages = rows
 	return rows, err
 }

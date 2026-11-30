@@ -2205,6 +2205,12 @@ run the operation, then relink domains that still exist. Rename, ingest,
 refresh and document deletion work with links in place. Ingest still selects
 one domain per document, so pass the child slug when targeting a child.
 
+Reads: pass a parent slug to REST search or document listing, or to the MCP
+`search`, `list_documents` or `status` tool, to include the parent and its
+immediate subdomains. A child slug selects just that child. Results keep the
+domain of the entity, chunk or document, and an omitted slug selects all
+domains.
+
 ### Schema migration
 
 Use `gkg preflight` to check a deployment without writing to the graph or spool:

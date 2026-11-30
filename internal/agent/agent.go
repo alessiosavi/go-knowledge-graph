@@ -132,8 +132,8 @@ type graphStore interface {
 	chunkread.Store
 	chunkread.ProductMentionIndexLoader
 	Document(context.Context, string) (*graph.Document, error)
-	DocumentsIn(context.Context, graph.Status, string, int) ([]graph.Document, error)
-	DocumentsInWindow(context.Context, graph.Status, string, int, graph.DateWindow) ([]graph.Document, error)
+	DocumentsIn(context.Context, graph.Status, graph.Scope, int) ([]graph.Document, error)
+	DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error)
 	EntityCandidatesByName(context.Context, string, string) ([]graph.EntityCandidate, error)
 	EntityViewOpts(context.Context, string, graph.ViewOptions) (graph.EntityView, error)
 	RunReadQuery(context.Context, string, map[string]any, int) (graph.QueryResult, error)

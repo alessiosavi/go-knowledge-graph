@@ -48,7 +48,7 @@ func TestScopedSearchVectorOverfetch(t *testing.T) {
 			want = graph.EntityID(key)
 		}
 	}
-	hits, err := search.Query(ctx, st, vecEmbedder{vec}, tag+"unseen", "entity", 1, search.InDomain("b"))
+	hits, err := search.Query(ctx, st, vecEmbedder{vec}, tag+"unseen", "entity", 1, search.InScope(graph.Exact("b")))
 	if err != nil || len(hits) != 1 || hits[0].ID != want || hits[0].Domain != "b" {
 		t.Fatalf("scoped vector=%+v %v", hits, err)
 	}

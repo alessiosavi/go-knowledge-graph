@@ -111,7 +111,7 @@ MATCH (d:Document {id:$id}) SET d.domain = $domain, d.domain_tok = $token`,
 			}
 			query := func(opts ...search.Option) []search.Hit {
 				t.Helper()
-				hits, err := search.Query(ctx, st, nil, token, "chunk", 10, append([]search.Option{search.InDomain(token)}, opts...)...)
+				hits, err := search.Query(ctx, st, nil, token, "chunk", 10, append([]search.Option{search.InScope(graph.Exact(token))}, opts...)...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -184,7 +184,7 @@ func TestSearchDateWindowFiltersBeforeLimit(t *testing.T) {
 	for _, slug := range []string{"", token} {
 		query := func(opts ...search.Option) []search.Hit {
 			t.Helper()
-			hits, err := search.Query(t.Context(), st, nil, textQuery, "chunk", 1, append([]search.Option{search.InDomain(slug)}, opts...)...)
+			hits, err := search.Query(t.Context(), st, nil, textQuery, "chunk", 1, append([]search.Option{search.InScope(graph.Exact(slug))}, opts...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,6 +218,69 @@ func TestSearchDateWindowLeavesEntityLegsUnfiltered(t *testing.T) {
 		hits, err := search.Query(t.Context(), fx.st, nil, fx.token, kind, 10, search.InDateWindow(empty))
 		if err != nil || len(hits) != 1 || hits[0].ID != fx.entityID || hits[0].Kind != "entity" {
 			t.Fatalf("%s search = %+v, %v, want only the entity hit", kind, hits, err)
+		}
+	}
+}
+
+func TestParentScopeDateWindowRetainsTantivyCap(t *testing.T) {
+	f := graphtest.DomainScope(t)
+	f.Link()
+	ctx := t.Context()
+	token := f.Word + "date"
+	// The old child's chunks match all query terms. The eligible child's
+	// chunk matches only the first and falls beyond the shared text cap.
+	query := token + " " + token + "one " + token + "two " + token + "three"
+	add := func(slug, date string, texts []string) string {
+		t.Helper()
+		doc, err := f.Store.UpsertDocument(ctx, graph.DocumentInput{
+			Kind: "text", Source: slug + "-dated", Hash: token, Domain: slug, DocumentDate: date,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := f.Store.DeleteDocument(context.Background(), doc.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		chunks := make([]graph.Chunk, len(texts))
+		for i, text := range texts {
+			chunks[i] = graph.Chunk{Seq: i, Text: text}
+		}
+		if err := f.Store.PutChunks(ctx, doc.ID, chunks); err != nil {
+			t.Fatal(err)
+		}
+		return doc.ID
+	}
+	old := add(f.First, "2024-01-01T00:00:00.000000000Z", slices.Repeat([]string{query}, 1001))
+	// Equal domain token frequencies leave the additional text terms to rank
+	// the old matches higher than the single eligible hit.
+	recent := add(f.Second, "2026-01-01T00:00:00.000000000Z",
+		append([]string{token}, slices.Repeat([]string{"padding"}, 1000)...))
+	window := searchWindow(t, "2025-01-01", "")
+	parent, err := f.Store.ResolveScope(ctx, f.Parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		scope  graph.Scope
+		window graph.DateWindow
+		doc    string
+	}{
+		{parent, graph.DateWindow{}, old},
+		{graph.Exact(f.Second), window, recent},
+		{parent, window, ""},
+	} {
+		hits, err := search.Query(ctx, f.Store, nil, query, "chunk", 1, search.InScope(tc.scope), search.InDateWindow(tc.window))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.doc == "" {
+			if len(hits) != 0 {
+				t.Fatalf("parent window returned %+v; the eligible chunk should fall beyond the text cap", hits)
+			}
+		} else if len(hits) != 1 || hits[0].DocID != tc.doc {
+			t.Fatalf("scope %s hits = %+v, want %s", tc.scope.Root, hits, tc.doc)
 		}
 	}
 }

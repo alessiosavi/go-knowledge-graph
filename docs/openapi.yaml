@@ -563,7 +563,7 @@ paths:
         - $ref: "#/components/parameters/DocumentDateUntil"
         - name: domain
           in: query
-          description: Optional domain slug; empty selects all. Applied before the limit.
+          description: Optional domain slug. Empty selects all, and a parent domain includes its subdomains. Applied before the limit.
           schema: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
         - name: limit
           in: query
@@ -2182,7 +2182,7 @@ components:
         domain:
           type: string
           pattern: "^([a-z0-9-]{1,40})?$"
-          description: Optional domain slug; empty selects all.
+          description: Optional domain slug. Empty selects all, and a parent domain includes its subdomains.
         query: { type: string }
         kind:
           type: string

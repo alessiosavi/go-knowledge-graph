@@ -233,7 +233,7 @@ type vectorErrorStore struct {
 	err error
 }
 
-func (vectorErrorStore) EntityTextSearchIn(context.Context, string, string, int) ([]graph.EntitySearchRow, error) {
+func (vectorErrorStore) EntityTextSearchIn(context.Context, string, graph.Scope, int) ([]graph.EntitySearchRow, error) {
 	return []graph.EntitySearchRow{{ID: "text-hit", Name: "test entity"}}, nil
 }
 

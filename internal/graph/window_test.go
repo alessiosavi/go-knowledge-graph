@@ -80,7 +80,7 @@ func TestDocumentWindowEffectiveDateAndInclusiveBounds(t *testing.T) {
 	w := parseWindow(t, "2024-03-01", "2024-03-01")
 	list := func(window graph.DateWindow, limit int, want ...string) {
 		t.Helper()
-		rows, err := st.DocumentsInWindow(t.Context(), graph.StatusDone, scope, limit, window)
+		rows, err := st.DocumentsInWindow(t.Context(), graph.StatusDone, graph.Exact(scope), limit, window)
 		var ids []string
 		for _, row := range rows {
 			ids = append(ids, row.ID)
@@ -112,7 +112,7 @@ CREATE (d:Document {id:%q,document_date:'2024-03-01T00:00:00.000000000Z'}),
 
 	check := func(window graph.DateWindow, want ...string) {
 		t.Helper()
-		rows, err := st.ChunkTextSearchInWindow(t.Context(), token, "", 10, window)
+		rows, err := st.ChunkTextSearchInWindow(t.Context(), token, graph.Scope{}, 10, window)
 		var ids []string
 		for _, row := range rows {
 			ids = append(ids, row.ID)

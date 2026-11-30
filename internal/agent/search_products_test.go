@@ -30,12 +30,12 @@ type productSearchToolStore struct {
 	chunkRead        int
 }
 
-func (s *productSearchToolStore) EntityTextSearchIn(_ context.Context, _, _ string, limit int) ([]graph.EntitySearchRow, error) {
+func (s *productSearchToolStore) EntityTextSearchIn(_ context.Context, _ string, _ graph.Scope, limit int) ([]graph.EntitySearchRow, error) {
 	time.Sleep(s.entityLag)
 	return s.entities[:min(limit, len(s.entities))], nil
 }
 
-func (s *productSearchToolStore) ChunkTextSearchInWindow(_ context.Context, _, _ string, limit int, _ graph.DateWindow) ([]graph.ChunkSearchRow, error) {
+func (s *productSearchToolStore) ChunkTextSearchInWindow(_ context.Context, _ string, _ graph.Scope, limit int, _ graph.DateWindow) ([]graph.ChunkSearchRow, error) {
 	s.chunkRead++
 	return s.chunks[:min(limit, len(s.chunks))], nil
 }

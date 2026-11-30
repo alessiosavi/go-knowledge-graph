@@ -41,7 +41,7 @@ func TestEntitySearchBreaksRRFTiesByMentions(t *testing.T) {
 			if err := st.SetEntityEmbedding(ctx, vectorID, vec); err != nil {
 				t.Fatal(err)
 			}
-			hits, err := search.Query(ctx, st, vecEmbedder{vec}, query, "entity", 2, search.InDomain(slug))
+			hits, err := search.Query(ctx, st, vecEmbedder{vec}, query, "entity", 2, search.InScope(graph.Exact(slug)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +92,7 @@ func BenchmarkScopedEntitySearchVector(b *testing.B) {
 	// query resolve all 100 vector ids before filling its 20-hit limit.
 	query += "unseen"
 	for b.Loop() {
-		if hits, err := search.Query(ctx, st, vecEmbedder{vec}, query, "entity", limit, search.InDomain(slug)); err != nil || len(hits) != limit {
+		if hits, err := search.Query(ctx, st, vecEmbedder{vec}, query, "entity", limit, search.InScope(graph.Exact(slug))); err != nil || len(hits) != limit {
 			b.Fatalf("Query: %d hits, want %d; %v", len(hits), limit, err)
 		}
 	}

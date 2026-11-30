@@ -755,32 +755,37 @@ RETURN d.id AS id, d.source_kind AS source_kind, d.source AS source, d.final_url
 // Documents returns documents, most recently updated first; limit <= 0
 // returns all.
 func (s *Store) Documents(ctx context.Context, limit int) ([]Document, error) {
-	return s.DocumentsIn(ctx, "", "", limit)
+	return s.DocumentsIn(ctx, "", Scope{}, limit)
 }
 
 func (s *Store) DocumentsWithStatus(ctx context.Context, status Status, limit int) ([]Document, error) {
-	return s.DocumentsIn(ctx, status, "", limit)
+	return s.DocumentsIn(ctx, status, Scope{}, limit)
 }
 
 // DocumentsIn applies both filters before the limit; empty values select all.
-func (s *Store) DocumentsIn(ctx context.Context, status Status, slug string, limit int) ([]Document, error) {
-	return s.DocumentsInWindow(ctx, status, slug, limit, DateWindow{})
+func (s *Store) DocumentsIn(ctx context.Context, status Status, scope Scope, limit int) ([]Document, error) {
+	return s.DocumentsInWindow(ctx, status, scope, limit, DateWindow{})
 }
 
 // DocumentsInWindow filters by effective document date before ordering and limiting the list.
-func (s *Store) DocumentsInWindow(ctx context.Context, status Status, slug string, limit int, window DateWindow) ([]Document, error) {
-	if slug != "" && !ValidDomain(slug) {
-		return nil, argerr.Errorf("graph: invalid domain slug %q", slug)
+func (s *Store) DocumentsInWindow(ctx context.Context, status Status, scope Scope, limit int, window DateWindow) ([]Document, error) {
+	if !scope.All() && !ValidDomain(scope.Root) {
+		return nil, argerr.Errorf("graph: invalid domain slug %q", scope.Root)
 	}
 	q := "MATCH (d:Document)"
 	var filters []string
 	if status != "" {
 		filters = append(filters, "d.status = $status")
 	}
-	if slug != "" {
-		filters = append(filters, "d.domain = $domain")
+	params := map[string]any{"status": string(status), "domain": scope.Root}
+	if !scope.All() {
+		if len(scope.Domains) == 1 {
+			filters = append(filters, "d.domain = $domain")
+		} else {
+			filters = append(filters, "d.domain IN $domains")
+			params["domains"] = scope.Domains
+		}
 	}
-	params := map[string]any{"status": string(status), "domain": slug}
 	filters = append(filters, window.dateFilters("d", params)...)
 	if len(filters) > 0 {
 		q += " WHERE " + strings.Join(filters, " AND ")

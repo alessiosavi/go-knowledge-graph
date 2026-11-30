@@ -66,7 +66,7 @@ func TestDocumentDateStoredAndListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkDocumentDate(t, *d, callerDate, "caller")
-	docs, err := st.DocumentsIn(t.Context(), graph.StatusReceived, "", 1)
+	docs, err := st.DocumentsIn(t.Context(), graph.StatusReceived, graph.Scope{}, 1)
 	if err != nil || len(docs) != 1 || docs[0].ID != res.ID {
 		t.Fatalf("DocumentsIn = %+v, %v, want %s", docs, err, res.ID)
 	}

@@ -29,11 +29,11 @@ func TestDomainFilterBeyondCap(t *testing.T) {
 	word := fmt.Sprintf("zorbo%d", time.Now().UnixNano())
 	domainSearchFixture(t, st, "a", strings.Repeat(word+" ", 3), 1200)
 	domainSearchFixture(t, st, "b", word, 2)
-	chunks, err := st.ChunkTextSearchIn(ctx, word, "b", 5)
+	chunks, err := st.ChunkTextSearchIn(ctx, word, graph.Exact("b"), 5)
 	if err != nil || len(chunks) != 2 {
 		t.Fatalf("chunks = %d, %v; want 2", len(chunks), err)
 	}
-	ents, err := st.EntityTextSearchIn(ctx, word, "b", 5)
+	ents, err := st.EntityTextSearchIn(ctx, word, graph.Exact("b"), 5)
 	if err != nil || len(ents) != 2 {
 		t.Fatalf("entities = %d, %v; want 2", len(ents), err)
 	}
@@ -48,11 +48,11 @@ func TestDomainTokenEdgeCases(t *testing.T) {
 		domainSearchFixture(t, st, slug, word, 1)
 	}
 	for _, slug := range []string{"b", "a-b", strings.Repeat("z", 40)} {
-		cs, err := st.ChunkTextSearchIn(ctx, word, slug, 5)
+		cs, err := st.ChunkTextSearchIn(ctx, word, graph.Exact(slug), 5)
 		if err != nil || len(cs) != 1 || cs[0].Domain != slug {
 			t.Fatalf("%s chunks=%+v err=%v", slug, cs, err)
 		}
-		es, err := st.EntityTextSearchIn(ctx, word, slug, 5)
+		es, err := st.EntityTextSearchIn(ctx, word, graph.Exact(slug), 5)
 		if err != nil || len(es) != 1 || es[0].Domain != slug {
 			t.Fatalf("%s entities=%+v err=%v", slug, es, err)
 		}
@@ -68,7 +68,7 @@ func TestDomainTokenEdgeCases(t *testing.T) {
 			}
 		}
 	}
-	if _, err := st.ChunkTextSearchIn(ctx, word, "Bad:slug", 5); err == nil {
+	if _, err := st.ChunkTextSearchIn(ctx, word, graph.Exact("Bad:slug"), 5); err == nil {
 		t.Fatal("invalid slug accepted")
 	}
 }
@@ -201,7 +201,7 @@ func TestScopedSearchReturnsMoreThanTen(t *testing.T) {
 	st := graphtest.Store(t)
 	word := fmt.Sprintf("quillonx%d", time.Now().UnixNano())
 	domainSearchFixture(t, st, "b", word, 15)
-	chunks, err := st.ChunkTextSearchIn(context.Background(), word, "b", 20)
+	chunks, err := st.ChunkTextSearchIn(context.Background(), word, graph.Exact("b"), 20)
 	if err != nil || len(chunks) != 15 {
 		t.Fatalf("chunks = %d, %v; want 15", len(chunks), err)
 	}

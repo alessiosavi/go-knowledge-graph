@@ -43,7 +43,7 @@ CREATE (d)-[:HAS_CHUNK]->(:Chunk {id:d.id + '-c0', doc_id:d.id, window_bench:$ta
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			query := func() ([]search.Hit, error) {
-				return search.Query(ctx, st, nil, tag, "chunk", 20, search.InDomain(tag), search.InDateWindow(tc.win))
+				return search.Query(ctx, st, nil, tag, "chunk", 20, search.InScope(graph.Exact(tag)), search.InDateWindow(tc.win))
 			}
 			if hits, err := query(); err != nil || len(hits) != 20 {
 				b.Fatalf("search returned %d hits, want 20, err = %v", len(hits), err)

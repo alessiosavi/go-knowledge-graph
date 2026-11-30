@@ -165,7 +165,7 @@ func emptyMetadata(value json.RawMessage) bool {
 // WriteSample exports a domain's completed documents and their stored chunks.
 // Sampling starts from the entire domain and is stable for the same ids and seed.
 func WriteSample(ctx context.Context, st *graph.Store, domain, path string, limit int, seed int64) (SampleCounts, error) {
-	docs, err := st.DocumentsIn(ctx, graph.StatusDone, domain, 0)
+	docs, err := st.DocumentsIn(ctx, graph.StatusDone, graph.Exact(domain), 0)
 	if err != nil {
 		return SampleCounts{}, err
 	}

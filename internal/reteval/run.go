@@ -96,7 +96,7 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 		}
 		if q.Stratum == "null" {
 			for _, term := range q.Absent {
-				hits, err := search.Query(ctx, d.Store, nil, term, "chunk", 1, search.InDomain(q.Domain))
+				hits, err := search.Query(ctx, d.Store, nil, term, "chunk", 1, search.InScope(graph.Exact(q.Domain)))
 				if err != nil {
 					return Report{}, err
 				}
@@ -118,7 +118,7 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 			}
 			for _, v := range variants {
 				for _, kind := range q.Kinds {
-					hits, err := search.Query(ctx, d.Store, d.Embedder, v.text, kind, ks[len(ks)-1], search.InDomain(q.Domain))
+					hits, err := search.Query(ctx, d.Store, d.Embedder, v.text, kind, ks[len(ks)-1], search.InScope(graph.Exact(q.Domain)))
 					if err != nil {
 						return Report{}, fmt.Errorf("reteval: %s/%s/%s: %w", q.ID, kind, v.name, err)
 					}

@@ -406,11 +406,11 @@ type EntitySearchRow struct {
 // EntityTextSearch runs the Tantivy entity_text_v2 index. Entity search is
 // name-only by design; aliases are excluded (docs/known-limitations.md).
 func (s *Store) EntityTextSearch(ctx context.Context, q string, limit int) ([]EntitySearchRow, error) {
-	return s.EntityTextSearchIn(ctx, q, "", limit)
+	return s.EntityTextSearchIn(ctx, q, Scope{}, limit)
 }
 
-func (s *Store) EntityTextSearchIn(ctx context.Context, q, slug string, limit int) ([]EntitySearchRow, error) {
-	call, q, err := scopedTextQuery("entity_text_v2", "name", q, slug)
+func (s *Store) EntityTextSearchIn(ctx context.Context, q string, scope Scope, limit int) ([]EntitySearchRow, error) {
+	call, q, err := scopedTextQuery("entity_text_v2", "name", q, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ RETURN node.id AS id, node.name AS name, node.type AS type, node.domain AS domai
        coalesce(node.mention_count, 0) AS mention_count
 ORDER BY score DESC
 LIMIT $limit`,
-		map[string]any{"q": q, "limit": limit, "domain": slug})
+		map[string]any{"q": q, "limit": limit, "domain": scope.Root, "domains": scope.Domains})
 	if err != nil {
 		return nil, fmt.Errorf("graph: entity text search: %w", err)
 	}
@@ -478,17 +478,17 @@ type ChunkSearchRow struct {
 // before the Document join: the index can return up to 1,000 hits, and
 // joining all of them first made a chunk search take seconds.
 func (s *Store) ChunkTextSearch(ctx context.Context, q string, limit int) ([]ChunkSearchRow, error) {
-	return s.ChunkTextSearchIn(ctx, q, "", limit)
+	return s.ChunkTextSearchIn(ctx, q, Scope{}, limit)
 }
 
-func (s *Store) ChunkTextSearchIn(ctx context.Context, q, slug string, limit int) ([]ChunkSearchRow, error) {
-	return s.ChunkTextSearchInWindow(ctx, q, slug, limit, DateWindow{})
+func (s *Store) ChunkTextSearchIn(ctx context.Context, q string, scope Scope, limit int) ([]ChunkSearchRow, error) {
+	return s.ChunkTextSearchInWindow(ctx, q, scope, limit, DateWindow{})
 }
 
 // ChunkTextSearchInWindow applies eligibility before the Cypher limit. The
 // window is exact within Tantivy's first 1,000 matches for the text query.
-func (s *Store) ChunkTextSearchInWindow(ctx context.Context, q, slug string, limit int, w DateWindow) ([]ChunkSearchRow, error) {
-	call, q, err := scopedTextQuery("chunk_text_v2", "text", q, slug)
+func (s *Store) ChunkTextSearchInWindow(ctx context.Context, q string, scope Scope, limit int, w DateWindow) ([]ChunkSearchRow, error) {
+	call, q, err := scopedTextQuery("chunk_text_v2", "text", q, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +496,7 @@ func (s *Store) ChunkTextSearchInWindow(ctx context.Context, q, slug string, lim
 	if !ok {
 		return nil, nil
 	}
-	params := map[string]any{"q": q, "limit": limit, "domain": slug}
+	params := map[string]any{"q": q, "limit": limit, "domain": scope.Root, "domains": scope.Domains}
 	windowJoin := w.evidenceJoin("node", params)
 	recs, err := s.runRead(ctx, `
 `+call+windowJoin+`
@@ -546,21 +546,29 @@ ORDER BY distance ASC`,
 }
 
 // scopedTextQuery restricts Tantivy before its internal 1,000-hit cap, then
-// checks the exact slug. Unscoped search retains search_all's name-only semantics.
-func scopedTextQuery(index, field, q, slug string) (string, string, error) {
-	if slug != "" && !ValidDomain(slug) {
-		return "", "", fmt.Errorf("graph: invalid domain slug %q", slug)
+// checks membership by slug. Unscoped search retains search_all's name-only semantics.
+func scopedTextQuery(index, field, q string, scope Scope) (string, string, error) {
+	if !scope.All() && !ValidDomain(scope.Root) {
+		return "", "", fmt.Errorf("graph: invalid domain slug %q", scope.Root)
 	}
 	terms := strings.Fields(TextQueryTerms(q))
 	if len(terms) == 0 {
 		return "", "", nil
 	}
-	if slug == "" {
+	if scope.All() {
 		return "CALL text_search.search_all('" + index + "', $q) YIELD node, score", strings.Join(terms, " "), nil
 	}
 	for i := range terms {
 		terms[i] = "data." + field + ":" + terms[i]
 	}
-	query := `data.domain_tok:"` + domain.DomainToken(slug) + `" AND (` + strings.Join(terms, " ") + `)`
-	return "CALL text_search.search('" + index + "', $q) YIELD node, score WITH node, score WHERE node.domain = $domain", query, nil
+	call := "CALL text_search.search('" + index + "', $q) YIELD node, score WITH node, score WHERE "
+	text := " AND (" + strings.Join(terms, " ") + ")"
+	if len(scope.Domains) == 1 {
+		return call + "node.domain = $domain", `data.domain_tok:"` + domain.DomainToken(scope.Root) + `"` + text, nil
+	}
+	tokens := make([]string, 0, len(scope.Domains))
+	for _, slug := range scope.Domains {
+		tokens = append(tokens, `data.domain_tok:"`+domain.DomainToken(slug)+`"`)
+	}
+	return call + "node.domain IN $domains", "(" + strings.Join(tokens, " OR ") + ")" + text, nil
 }

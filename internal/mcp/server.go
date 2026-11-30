@@ -110,7 +110,7 @@ type ingestArgs struct {
 }
 
 type statusArgs struct {
-	Domain     string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all"`
+	Domain     string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all; a parent domain includes its subdomains"`
 	DocumentID string `json:"document_id,omitempty" jsonschema:"one document id; omit to list documents"`
 }
 
@@ -121,7 +121,7 @@ type dateWindowArgs struct {
 
 type searchArgs struct {
 	dateWindowArgs
-	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all"`
+	Domain               string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all; a parent domain includes its subdomains"`
 	Query                string `json:"query" jsonschema:"full-text query over entity names and chunk text"`
 	Kind                 string `json:"kind,omitempty" jsonschema:"entity | chunk | auto (default auto)"`
 	Limit                int    `json:"limit,omitempty" jsonschema:"maximum hits (default 20, capped at 100)"`
@@ -160,7 +160,7 @@ type traverseArgs struct {
 
 type listDocumentsArgs struct {
 	dateWindowArgs
-	Domain string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all"`
+	Domain string `json:"domain,omitempty" jsonschema:"optional domain slug; empty selects all; a parent domain includes its subdomains"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"maximum documents (default 100, capped at 1000)"`
 	Status string `json:"status,omitempty" jsonschema:"filter by pipeline status (received|fetched|chunked|extracted|merged|verifying|done|failed|superseded)"`
 }
@@ -462,12 +462,20 @@ func (s *Server) handleStatus(ctx context.Context, _ *mcpgo.CallToolRequest, arg
 		if err != nil {
 			return nil, statusOut{}, fmt.Errorf("document %s: %w", args.DocumentID, err)
 		}
-		if args.Domain != "" && doc.Domain != args.Domain {
+		scope, err := s.store.ResolveScope(ctx, args.Domain)
+		if err != nil {
+			return nil, statusOut{}, fmt.Errorf("document %s: %w", args.DocumentID, err)
+		}
+		if !scope.Contains(doc.Domain) {
 			return nil, statusOut{}, graph.ErrNotFound
 		}
 		return nil, statusOut{Documents: []documentOut{toDocumentOut(*doc)}}, nil
 	}
-	docs, err := s.store.DocumentsIn(ctx, "", args.Domain, statusListLimit)
+	scope, err := s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, statusOut{}, fmt.Errorf("list documents: %w", err)
+	}
+	docs, err := s.store.DocumentsIn(ctx, "", scope, statusListLimit)
 	if err != nil {
 		return nil, statusOut{}, fmt.Errorf("list documents: %w", err)
 	}
@@ -501,7 +509,17 @@ func (s *Server) handleSearch(ctx context.Context, _ *mcpgo.CallToolRequest, arg
 	if err != nil {
 		return nil, searchOut{}, err
 	}
-	hits, err := search.Query(ctx, s.store, s.emb, args.Query, kind, limit, search.InDomain(args.Domain), search.InDateWindow(window))
+	if args.Domain != "" && !graph.ValidDomain(args.Domain) {
+		return nil, searchOut{}, argerr.Errorf("search: invalid domain slug %q", args.Domain)
+	}
+	if len(graph.TextQueryWords(args.Query)) == 0 {
+		return nil, searchOut{Hits: []searchHit{}}, nil
+	}
+	scope, err := s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, searchOut{}, err
+	}
+	hits, err := search.Query(ctx, s.store, s.emb, args.Query, kind, limit, search.InScope(scope), search.InDateWindow(window))
 	if err != nil {
 		return nil, searchOut{}, err
 	}
@@ -660,7 +678,14 @@ func (s *Server) handleListDocuments(ctx context.Context, _ *mcpgo.CallToolReque
 	if err != nil {
 		return nil, listDocumentsOut{}, err
 	}
-	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), args.Domain, limit, window)
+	if args.Domain != "" && !graph.ValidDomain(args.Domain) {
+		return nil, listDocumentsOut{}, fmt.Errorf("list documents: %w", argerr.Errorf("graph: invalid domain slug %q", args.Domain))
+	}
+	scope, err := s.store.ResolveScope(ctx, args.Domain)
+	if err != nil {
+		return nil, listDocumentsOut{}, fmt.Errorf("list documents: %w", err)
+	}
+	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), scope, limit, window)
 	if err != nil {
 		return nil, listDocumentsOut{}, fmt.Errorf("list documents: %w", err)
 	}

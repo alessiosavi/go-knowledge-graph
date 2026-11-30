@@ -24,9 +24,9 @@ type answerTestStore struct {
 	readChunk func(string) (graph.Chunk, error)
 }
 
-func (s *answerTestStore) DocumentsInWindow(_ context.Context, _ graph.Status, domain string, limit int, _ graph.DateWindow) ([]graph.Document, error) {
-	if domain != answerTestDomain {
-		return nil, fmt.Errorf("unexpected domain %q", domain)
+func (s *answerTestStore) DocumentsInWindow(_ context.Context, _ graph.Status, scope graph.Scope, limit int, _ graph.DateWindow) ([]graph.Document, error) {
+	if !slices.Equal(scope.Domains, []string{answerTestDomain}) || scope.Root != answerTestDomain {
+		return nil, fmt.Errorf("unexpected scope %+v", scope)
 	}
 	return s.documents[:min(limit, len(s.documents))], nil
 }

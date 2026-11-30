@@ -51,10 +51,11 @@ type graphStore interface {
 	DeleteChain(context.Context, string) (int, error)
 	DeleteDocument(context.Context, string) error
 	Document(context.Context, string) (*graph.Document, error)
-	DocumentsInWindow(context.Context, graph.Status, string, int, graph.DateWindow) ([]graph.Document, error)
+	DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error)
 	EntityViewOpts(context.Context, string, graph.ViewOptions) (graph.EntityView, error)
 	ListDomains(context.Context) ([]graph.DomainCount, error)
 	RenameDomain(context.Context, string, string) (graph.DomainOp, error)
+	ResolveScope(context.Context, string) (graph.Scope, error)
 	CreateDomain(context.Context, string, string, string) (graph.DomainOp, error)
 	SetDomainParent(context.Context, string, string) (graph.DomainOp, error)
 	RunReadQuery(context.Context, string, map[string]any, int) (graph.QueryResult, error)

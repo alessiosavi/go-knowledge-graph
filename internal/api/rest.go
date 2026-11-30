@@ -419,7 +419,12 @@ func (s *Server) handleDocuments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	docs, err := s.store.DocumentsInWindow(r.Context(), graph.Status(status), slug, limit, window)
+	scope, err := s.store.ResolveScope(r.Context(), slug)
+	if err != nil {
+		writeReadError(w, r.Context(), err, "documents")
+		return
+	}
+	docs, err := s.store.DocumentsInWindow(r.Context(), graph.Status(status), scope, limit, window)
 	if err != nil {
 		writeReadError(w, r.Context(), err, "documents")
 		return
@@ -528,7 +533,16 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	hits, err := search.Query(r.Context(), s.store, s.emb, req.Query, kind, limit, search.InDomain(req.Domain), search.InDateWindow(window))
+	if len(graph.TextQueryWords(req.Query)) == 0 {
+		writeJSON(w, http.StatusOK, searchResponse{Hits: toHitDTOs(nil)})
+		return
+	}
+	scope, err := s.store.ResolveScope(r.Context(), req.Domain)
+	if err != nil {
+		writeReadError(w, r.Context(), err, "search")
+		return
+	}
+	hits, err := search.Query(r.Context(), s.store, s.emb, req.Query, kind, limit, search.InScope(scope), search.InDateWindow(window))
 	if err != nil {
 		writeReadError(w, r.Context(), err, "search")
 		return

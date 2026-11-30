@@ -61,8 +61,8 @@ func (f *QueryEmbedding) Wait(ctx context.Context) ([]float64, error) {
 
 // Store provides the text, vector and batched entity lookups used by search.
 type Store interface {
-	EntityTextSearchIn(ctx context.Context, q, slug string, limit int) ([]graph.EntitySearchRow, error)
-	ChunkTextSearchInWindow(ctx context.Context, q, slug string, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error)
+	EntityTextSearchIn(ctx context.Context, q string, scope graph.Scope, limit int) ([]graph.EntitySearchRow, error)
+	ChunkTextSearchInWindow(ctx context.Context, q string, scope graph.Scope, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error)
 	EntityVectorSearch(ctx context.Context, vec []float64, limit int) ([]string, error)
 	EntitySearchRowsByID(ctx context.Context, ids []string) ([]graph.EntitySearchRow, error)
 }
@@ -110,15 +110,15 @@ func FuseRanks(legs [][]string) map[string]float64 {
 }
 
 type options struct {
-	domain string
+	scope  graph.Scope
 	window graph.DateWindow
 }
 
 // Option configures a search.
 type Option func(*options)
 
-// InDomain scopes both text and vector hits to a domain; empty selects all.
-func InDomain(d string) Option { return func(o *options) { o.domain = d } }
+// InScope restricts both text and vector hits to a resolved scope.
+func InScope(scope graph.Scope) Option { return func(o *options) { o.scope = scope } }
 
 // InDateWindow restricts chunk hits by effective document date.
 func InDateWindow(w graph.DateWindow) Option { return func(o *options) { o.window = w } }
@@ -130,8 +130,8 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	for _, apply := range opts {
 		apply(&opt)
 	}
-	if opt.domain != "" && !graph.ValidDomain(opt.domain) {
-		return nil, argerr.Errorf("search: invalid domain slug %q", opt.domain)
+	if !opt.scope.All() && !graph.ValidDomain(opt.scope.Root) {
+		return nil, argerr.Errorf("search: invalid domain slug %q", opt.scope.Root)
 	}
 	if strings.TrimSpace(q) == "" {
 		return nil, argerr.New("search: empty query")
@@ -150,31 +150,27 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	if limit <= 0 {
 		limit = 20
 	}
-	switch kind {
-	case "chunk":
+	if kind == "chunk" {
 		return chunkHits(ctx, st, q, limit, opt)
-	case "entity", "auto":
-		hits, err := entityCandidates(ctx, st, emb, q, limit, opt.domain)
+	}
+	hits, err := entityCandidates(ctx, st, emb, q, limit, opt.scope)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "auto" {
+		chunks, err := chunkHits(ctx, st, q, limit, opt)
 		if err != nil {
 			return nil, err
 		}
-		if kind == "auto" {
-			chunks, err := chunkHits(ctx, st, q, limit, opt)
-			if err != nil {
-				return nil, err
-			}
-			hits = append(hits, chunks...)
-		}
-		return topHits(hits, limit), nil
-	default:
-		return nil, fmt.Errorf("search: kind %q not in entity|chunk|auto", kind)
+		hits = append(hits, chunks...)
 	}
+	return topHits(hits, limit), nil
 }
 
 // entityCandidates keeps both legs' hits until the final ranking, which can
 // also include chunks in auto mode.
-func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int, slug string) ([]Hit, error) {
-	recs, err := st.EntityTextSearchIn(ctx, q, slug, limit)
+func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int, scope graph.Scope) ([]Hit, error) {
+	recs, err := st.EntityTextSearchIn(ctx, q, scope, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search: entity text leg: %w", err)
 	}
@@ -188,7 +184,7 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 	legs := [][]string{textLeg}
 	if emb != nil {
 		vectorLimit := limit
-		if slug != "" {
+		if !scope.All() {
 			vectorLimit *= 5
 		}
 		vecLeg, err := vectorLeg(ctx, st, emb, q, vectorLimit)
@@ -224,7 +220,7 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 					break
 				}
 				row, known := rows[id]
-				if !known || (slug != "" && row.Domain != slug) {
+				if !known || !scope.Contains(row.Domain) {
 					continue
 				}
 				kept = append(kept, id)
@@ -286,7 +282,7 @@ func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit
 }
 
 func chunkHits(ctx context.Context, st Store, q string, limit int, opt options) ([]Hit, error) {
-	recs, err := st.ChunkTextSearchInWindow(ctx, q, opt.domain, limit, opt.window)
+	recs, err := st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
 	if err != nil {
 		return nil, fmt.Errorf("search: chunk text leg: %w", err)
 	}

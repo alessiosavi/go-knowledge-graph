@@ -476,7 +476,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		regularStore = &withPassages
 	}
 	if kind != "product" {
-		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, search.InDomain(domain), search.InDateWindow(window))
+		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, search.InScope(graph.Exact(domain)), search.InDateWindow(window))
 		if err != nil {
 			return nil, err
 		}
@@ -511,7 +511,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		if passage == -1 && len(withPassages.passages) != 0 {
 			// Entity rank fusion can put every passage below auto's cutoff.
 			// Reuse its chunk rows to recover the best passage.
-			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, search.InDomain(domain), search.InDateWindow(window))
+			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, search.InScope(graph.Exact(domain)), search.InDateWindow(window))
 			if err != nil {
 				return nil, err
 			}
@@ -741,7 +741,7 @@ func (s *Server) toolListDocuments(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), requestDomain(ctx), limit, window)
+	docs, err := s.store.DocumentsInWindow(ctx, graph.Status(args.Status), graph.Exact(requestDomain(ctx)), limit, window)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}
@@ -771,7 +771,7 @@ func (s *Server) toolStatus(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 		return documentsOut{Documents: []documentOut{toDocumentOut(*doc)}}, nil
 	}
-	docs, err := s.store.DocumentsIn(ctx, "", requestDomain(ctx), statusListLimit)
+	docs, err := s.store.DocumentsIn(ctx, "", graph.Exact(requestDomain(ctx)), statusListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
 	}

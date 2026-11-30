@@ -8,6 +8,13 @@
   first document hides those facts. The restating chunk is still searchable.
 - Entity hits, co-mentions and hidden counts ignore the window.
 - Chunk search is exact only within Tantivy's first approximately 1,000 matches.
+- A parent scope shares the same text cap across the parent and its subdomains.
+  The date window is applied after the cap. More than 1,000 higher-ranked
+  matches outside the window in one child can displace an eligible match in
+  another child.
+- Scoped entity vector search still over-fetches 5× before filtering by
+  domain membership, so a parent search can return fewer vector hits than
+  requested.
 - Eligibility is evaluated per read. A document redated during a request can
   show a date outside the window, or be eligible in one traverse pass and
   ineligible in the next. A top-up can skip or repeat an edge.
