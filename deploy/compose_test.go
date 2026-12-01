@@ -530,6 +530,25 @@ func TestComposeBoxData(t *testing.T) {
 	}
 }
 
+// Dated copies of an env file (box.secrets.env.bak-20260101) hold live secrets:
+// the *.env patterns miss them, and Dockerfile.gkg copies the whole context.
+func TestEnvBackupsIgnored(t *testing.T) {
+	for file, patterns := range map[string][]string{
+		".dockerignore": {"**/*.env.*"},
+		".gitignore":    {"*.env.*", "!*.env.example"},
+	} {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pattern := range patterns {
+			if !strings.Contains("\n"+string(data), "\n"+pattern+"\n") {
+				t.Errorf("%s omits %s", file, pattern)
+			}
+		}
+	}
+}
+
 func TestBoxDataIgnored(t *testing.T) {
 	for file, patterns := range map[string][]string{
 		".dockerignore": {"deploy/box-data", "deploy/aws/box.domain-seed.json", "deploy/aws/box.stoplist.txt"},

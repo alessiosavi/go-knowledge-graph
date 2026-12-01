@@ -22,6 +22,8 @@ docs/superpowers
 **/*.env
 **/.env
 **/.env.*
+# Dated copies of env files (box.secrets.env.bak-*) hold secrets too
+**/*.env.*
 !.env.example
 
 # AWS deploy login material

@@ -36,6 +36,9 @@ deploy/edge/certs/
 # Planning artifacts live outside the repo
 docs/superpowers/
 *.env
+# Dated copies of env files (box.secrets.env.bak-*) hold secrets too
+*.env.*
+!*.env.example
 
 # AWS deploy login material
 deploy/aws/box.htpasswd
