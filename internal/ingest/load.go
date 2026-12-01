@@ -27,7 +27,7 @@ var zipMagic = []byte("PK\x03\x04")
 //  1. the %PDF magic always wins (a PDF served as application/octet-stream
 //     over URL must still decode as PDF);
 //  2. an HTML content type or an `<html`/doctype sniff goes through
-//     readability;
+//     readability and JSON-LD rendering;
 //  3. text/*, markdown and unknown-but-UTF-8 bodies are read as text
 //     (markdown headings stay for the chunker);
 //  4. anything else is an undecodable binary.
@@ -50,10 +50,20 @@ func Decode(body []byte, contentType string, src *url.URL) (Loaded, error) {
 	if ct == "text/html" || ct == "application/xhtml+xml" || looksLikeHTML(body) {
 		text, title := htmlToTextAndTitle(body, src)
 		text = strings.TrimSpace(text)
-		if text == "" {
+		structured := structuredData(body)
+		if text == "" && structured == "" {
 			return Loaded{}, errors.New("ingest: decode html: no text content")
 		}
-		return loadedText(text, title, titleSourceHTML), nil
+		loaded := loadedText(text, title, titleSourceHTML)
+		if structured != "" {
+			if loaded.Text != "" {
+				loaded.Text += "\n\n"
+			}
+			loaded.Text += structured
+			loaded.StructuredBytes = len(structured)
+			loaded.Hash = sha256Hex(loaded.Text)
+		}
+		return loaded, nil
 	}
 
 	if strings.HasPrefix(ct, "text/") || ct == "application/markdown" || utf8.Valid(body) {
@@ -183,7 +193,7 @@ func PrepareText(ctx context.Context, cfg config.IngestConfig, in Input) (graph.
 	if err != nil {
 		return graph.DocumentInput{}, nil, err
 	}
-	chunks, err := prepareChunks(cfg, loaded.Text)
+	chunks, err := prepareChunks(cfg, loaded.Text, 0)
 	if err != nil {
 		return graph.DocumentInput{}, nil, err
 	}
@@ -208,7 +218,7 @@ func prepareSubmission(in Input, loaded *Loaded) (graph.DocumentInput, error) {
 		if synthesized {
 			derivationSource = ""
 		}
-		title, titleSource = DeriveTitle(loaded.Text, derivationSource)
+		title, titleSource = DeriveTitle(loaded.Text[:structuredStart(loaded.Text, loaded.StructuredBytes)], derivationSource)
 	}
 	finalURL := ""
 	if kind == "url" {

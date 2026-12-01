@@ -60,8 +60,9 @@ func TestDecodeStripsUTF8BOM(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Decode: %v", err)
 		}
-		if !strings.Contains(l.Text, "Città perché with a BOM body.") || strings.Contains(l.Text, "<p>") {
-			t.Errorf("BOM'd html decode = %q", l.Text)
+		const want = "Città perché with a BOM body. Città perché with a BOM body."
+		if l.Text != want {
+			t.Errorf("BOM'd html decode = %q, want %q", l.Text, want)
 		}
 	})
 	t.Run("pdf", func(t *testing.T) {
@@ -409,11 +410,9 @@ func TestDecodeHTMLByContentTypeAndSniff(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Decode: %v", err)
 			}
-			if !strings.Contains(l.Text, "Città perché is readable.") {
-				t.Errorf("html decode = %q", l.Text)
-			}
-			if strings.Contains(l.Text, "<p>") {
-				t.Errorf("html decode left tags: %q", l.Text)
+			const want = "Città perché is readable. Città perché is readable. Città perché is readable."
+			if l.Text != want {
+				t.Errorf("html decode = %q, want %q", l.Text, want)
 			}
 		})
 	}

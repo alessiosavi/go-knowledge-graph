@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -239,6 +240,10 @@ func (s *submissionSpool) load(doc *graph.Document) (submission, error) {
 	var entry spoolEntry
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return submission{}, fmt.Errorf("decode spool: %w", err)
+	}
+	if entry.Loaded.StructuredBytes != 0 && structuredStart(entry.Loaded.Text, entry.Loaded.StructuredBytes) == len(entry.Loaded.Text) {
+		slog.Warn("ingest: invalid structured tail length in spool", "doc", doc.ID, "bytes", entry.Loaded.StructuredBytes)
+		entry.Loaded.StructuredBytes = 0
 	}
 	// Process checks the text hash against the graph, just as for URL reloads.
 	return submission{loaded: entry.Loaded, labels: entry.Labels}, nil

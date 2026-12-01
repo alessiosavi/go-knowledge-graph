@@ -39,8 +39,11 @@ type Loaded struct {
 	TitleSource string `json:",omitempty"`
 	Hash        string
 
+	// StructuredBytes is the length of the structured tail in Text.
+	StructuredBytes int `json:",omitempty"`
+
 	// Admission persists the cleaning metadata on the Document. The spool
-	// needs only the exact text and hash that were admitted.
+	// keeps the admitted text, hash and structured tail length.
 	TextCleanVersion int             `json:"-"`
 	TextClean        textclean.Stats `json:"-"`
 }
@@ -550,9 +553,9 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 		// A spooled payload already contains the text that was hashed at
 		// admission. In both cases verify the exact text before chunking.
 		if hash := sha256Hex(loaded.Text); hash != doc.Hash {
-			return fail("load", fmt.Errorf("source content changed since submission (hash %s, want %s); resubmit to ingest the new version", hash, doc.Hash))
+			return fail("load", fmt.Errorf("source content changed or the decoder changed since submission (hash %s, want %s); resubmit to ingest the new version", hash, doc.Hash))
 		}
-		chunks, err := p.buildChunks(ctx, doc, loaded.Text)
+		chunks, err := p.buildChunks(ctx, doc, loaded)
 		if err != nil {
 			return fail("chunk", err)
 		}
@@ -590,9 +593,10 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 		if len(chunks) == 0 {
 			return fail("chunk", errors.New("no chunks persisted"))
 		}
-		// Recovery gap: make sure every chunk carries its fingerprint.
+		// Repair missing fingerprints. Structured data carries only a raw
+		// exact key, including on recovery.
 		for i := range chunks {
-			if len(chunks[i].MinhashSig) == 0 {
+			if len(chunks[i].MinhashSig) == 0 && !strings.HasPrefix(chunks[i].ExactKey, jsonLDExactKeyPrefix) {
 				fp, ferr := dedup.Fingerprint(chunks[i].Text)
 				if ferr == nil {
 					chunks[i].ExactKey = fp.ExactKey
@@ -1260,9 +1264,15 @@ func (p *Pipeline) index(chunkID string, fp dedup.FP) {
 	}
 }
 
+const (
+	jsonLDExactKeyPrefix = "jsonld:"
+	jsonLDMaxChunks      = 500
+)
+
 // prepareChunks splits and fingerprints loaded text without consulting the graph.
-func prepareChunks(cfg config.IngestConfig, text string) ([]graph.Chunk, error) {
-	spans := chunk.Split(text, chunk.Options{
+func prepareChunks(cfg config.IngestConfig, text string, structuredBytes int) ([]graph.Chunk, error) {
+	tailStart := structuredStart(text, structuredBytes)
+	spans := chunk.Split(text[:tailStart], chunk.Options{
 		TargetWords:      cfg.ChunkWords,
 		OverlapSentences: cfg.OverlapSentences,
 	})
@@ -1280,14 +1290,91 @@ func prepareChunks(cfg config.IngestConfig, text string) ([]graph.Chunk, error) 
 		}
 		chunks = append(chunks, c)
 	}
+	if tailStart < len(text) {
+		chunks = appendStructuredChunks(chunks, text, tailStart, cfg.ChunkWords)
+	}
 	return chunks, nil
+}
+
+func appendStructuredChunks(chunks []graph.Chunk, text string, offset, targetWords int) []graph.Chunk {
+	limit := len(chunks) + jsonLDMaxChunks
+	omitted := 0
+	for section := range strings.SplitSeq(text[offset:], "\n\n") {
+		keyInput := append([]byte(strings.TrimSpace(section)), 0)
+		prefixLen := len(keyInput)
+		splitStructuredSection(section, targetWords, func(start, end int) {
+			if len(chunks) == limit {
+				omitted++
+				return
+			}
+			body := section[start:end]
+			keyInput = append(keyInput[:prefixLen], body...)
+			sum := sha256.Sum256(keyInput)
+			chunks = append(chunks, graph.Chunk{
+				Seq:      len(chunks),
+				Text:     body,
+				Start:    offset + start,
+				End:      offset + end,
+				Hash:     sha256Hex(body),
+				ExactKey: jsonLDExactKeyPrefix + hex.EncodeToString(sum[:]),
+			})
+		})
+		offset += len(section) + 2
+	}
+	if omitted > 0 {
+		slog.Warn("ingest: JSON-LD chunk limit reached", "omitted_chunks", omitted)
+	}
+	return chunks
+}
+
+// splitStructuredSection packs complete property lines. Only an overlong
+// line needs sentence boundaries and UTF-8 byte cuts.
+func splitStructuredSection(section string, targetWords int, emit func(start, end int)) {
+	heading, properties, _ := strings.Cut(section, "\n")
+	if properties == "" {
+		return
+	}
+	start, end := 0, 0
+	lineStart := len(heading) + 1
+	for line := range strings.SplitSeq(properties, "\n") {
+		lineEnd := lineStart + len(line)
+		if end > start && lineEnd-start > jsonLDMaxLineBytes {
+			emit(start, end)
+			start = lineStart
+		}
+		if len(line) > jsonLDMaxLineBytes {
+			emitThrough := func(stop int) {
+				for stop-start > jsonLDMaxLineBytes {
+					next := start + utf8PrefixLen(section[start:stop], jsonLDMaxLineBytes)
+					emit(start, next)
+					start = next
+				}
+				if stop > start {
+					emit(start, stop)
+					start = stop
+				}
+			}
+			valueStart := lineStart + structuredValueOffset(line)
+			for i, part := range chunk.Split(section[valueStart:lineEnd], chunk.Options{TargetWords: targetWords}) {
+				if i > 0 {
+					emitThrough(valueStart + part.Start)
+				}
+			}
+			emitThrough(lineEnd)
+			start = lineEnd + 1
+		}
+		end, lineStart = lineEnd, lineEnd+1
+	}
+	if end > start {
+		emit(start, end)
+	}
 }
 
 // buildChunks prepares chunks and marks near-duplicates per the configured
 // mode (off | exact | near). Exact matches run first, including against
 // earlier chunks of the same document.
-func (p *Pipeline) buildChunks(ctx context.Context, doc *graph.Document, text string) ([]graph.Chunk, error) {
-	chunks, err := prepareChunks(p.cfg.Ingest, text)
+func (p *Pipeline) buildChunks(ctx context.Context, doc *graph.Document, loaded Loaded) ([]graph.Chunk, error) {
+	chunks, err := prepareChunks(p.cfg.Ingest, loaded.Text, loaded.StructuredBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1326,7 +1413,7 @@ func (p *Pipeline) buildChunks(ctx context.Context, doc *graph.Document, text st
 
 	for i := range chunks {
 		c := &chunks[i]
-		if len(c.MinhashSig) == 0 {
+		if c.ExactKey == "" {
 			continue
 		}
 		cid := graph.ChunkID(doc.ID, c.Seq)
@@ -1348,7 +1435,7 @@ func (p *Pipeline) buildChunks(ctx context.Context, doc *graph.Document, text st
 			break
 		}
 
-		if dup == "" && mode == "near" {
+		if dup == "" && mode == "near" && len(c.MinhashSig) != 0 {
 			tokens, terr := dedup.Tokens(c.Text)
 			if terr == nil {
 				shingles, serr := dedup.Shingles(tokens)
@@ -1377,7 +1464,7 @@ func (p *Pipeline) buildChunks(ctx context.Context, doc *graph.Document, text st
 							if cerr != nil {
 								continue // stale index entry
 							}
-							if !eligible(cc.DocID) {
+							if !eligible(cc.DocID) || strings.HasPrefix(cc.ExactKey, jsonLDExactKeyPrefix) {
 								continue
 							}
 							ctokens, cerr := dedup.Tokens(cc.Text)

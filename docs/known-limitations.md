@@ -74,7 +74,44 @@ When conversion is off (including light mode), PDF text extraction uses
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `internal/ingest/testdata/sample.pdf` (cupsfilter-generated, 1 page) | Full phrase extracted: "GKG sample PDF fixture text for extraction checks." |
 | `internal/ingest/testdata/sample.md`                                 | Passed through unchanged; `#`/`##` headings become chunker boundaries       |
-| HTML bodies                                                          | Article text via readability, tag-strip fallback; scripts/styles stripped   |
+| HTML bodies                                                          | Article text via readability or tag stripping, with bounded JSON-LD sections appended as searchable text. Other scripts and styles are stripped. |
+
+### JSON-LD in HTML
+
+- The page must contain a literal, case-insensitive `ld+json` marker. The
+  extractor parses up to 64 matching blocks, 256 KiB per block and
+  512 KiB total, with a JSON nesting limit of 16. Invalid UTF-8, unpaired
+  surrogates, malformed JSON and unterminated blocks are skipped.
+- Each distinct node is rendered as a heading and compact JSON property
+  lines. Within each group, member order and duplicate keys are preserved.
+  Numeric spelling and string contents are preserved. Top-level `@context`
+  and media properties are omitted, including embedded media metadata such
+  as image captions and licences. Context expansion and reference resolution
+  are outside ingest.
+- The tail is limited to 500 lines and 128 KiB. Oversized object or
+  object-array lines are split into indexed properties where applicable.
+  Members with values up to 64 encoded bytes are grouped first, followed by
+  those up to 512 bytes that fit on the same line. Other members get separate
+  lines. FAQ Question objects stay intact in the rendered tail. Property
+  keys over 256 bytes are skipped. Overlong lines use sentence-based chunking
+  with UTF-8 byte cuts as needed. Each structured chunk fits in the 4 KiB
+  chunk-read window. At most 500 structured chunks are retained per document.
+  Omitted keys, lines and chunks are counted in ingest logs. The document
+  chunk limit still applies.
+- Search and extraction consume the serialized JSON. Property names can
+  appear as search terms, and escaped characters may affect text matching.
+  Chunks cite the original page. Prices can become stale, and JSON-LD does
+  not create or update product records. Resubmit existing pages to index
+  their JSON-LD with this decoder. Resubmission is a no-op when the decoded
+  text is identical to the indexed text, which includes JSON-LD edits that
+  render identically. Facts shown on the page and repeated in its JSON-LD are
+  indexed twice: as page text and in the structured section.
+- DEL, C1 and bidi control characters inside values are written as JSON
+  escapes, so the text carries no hidden characters and values stay the same.
+- XHTML is tokenized as HTML, so XML self-closing scripts can hide later
+  blocks. Foreign-content handling covers common SVG and MathML cases.
+  HTML integration points such as SVG `foreignObject` and MathML
+  `mtext` can yield different results from a browser.
 
 ## Restart behaviour of in-flight documents
 
@@ -107,7 +144,8 @@ When conversion is off (including light mode), PDF text extraction uses
   approved call budget: a crash during verification can leave unjudged candidates
   in a completed document; those candidates remain invisible until backfilled.
 - Legacy or missing-spool **URLs** re-fetch and re-convert, then hash-check;
-  changed content fails with a resubmit hint. Missing-spool **files/text**
+  a mismatch after a source or decoder change fails with a resubmit hint.
+  Missing-spool **files/text**
   cannot reload; re-push them. **Failed** documents are not automatically
   retried: re-push the content, including after an extraction timeout.
 - The spool supports one gkg process per directory and defaults to 1024
