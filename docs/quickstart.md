@@ -619,7 +619,7 @@ server-side), and the edge's ingest timeout defaults to it plus 90 s. Long PDFs
 on a small CPU box can need many minutes (a 100-page text PDF took more than
 10 minutes on 4 vCPUs); raise `GKG_CONVERTER_TIMEOUT_S` (for example to 1800)
 and the other two follow. The pinned
-docling-serve `v1.38.2` answers an exceeded sync wait with HTTP 504; gkg
+docling-serve `v1.40.0` answers an exceeded sync wait with HTTP 504; gkg
 reports it as a load-stage failure. OCR uses the `ocr_preset` field
 (`GKG_CONVERTER_OCR_ENGINE`, default `tesseract`) and one `ocr_lang` field per
 language (`GKG_CONVERTER_OCR_LANG`, default `eng`); conversion errors are

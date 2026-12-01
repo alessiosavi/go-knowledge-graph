@@ -133,8 +133,8 @@ services:
     restart: unless-stopped
     logging: *logging
     mem_limit: 6656m
-    image: ghcr.io/docling-project/docling-serve-cpu:v1.38.2@sha256:7a480a1604fa3b42efeddc7db9527690d9f9bc903226136013e2bfe6b1a4dfb0
-    # docling-serve v1.38.2 parses an empty API key as None, which fails
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.40.0@sha256:b41479e52136ae0d0d9aeb1fa68fcb49f022393b3b6472a080c3d7359c7052b6
+    # docling-serve (seen on v1.38.2) parses an empty API key as None, which fails
     # validation; leave it unset to use the upstream empty-string default.
     # The sync wait defaults to gkg's converter budget minus 20 s, so a slow
     # conversion fails server-side inside the client budget.
@@ -181,7 +181,7 @@ services:
       start_period: 60s
 
   edge-init:
-    image: owasp/modsecurity-crs:4.30.0-nginx-202611190211@sha256:697812147e7eada5c668e9728c6439d4663476c69f68635d24fb7878aac0f26a
+    image: owasp/modsecurity-crs:4.31.0-nginx-202611300311@sha256:f48431235be64282e6120e1f0270e0d9233153b7354463ded5ba86b4dd6c3021
     user: "0:0"
     entrypoint: ["/bin/sh", "/edge-init.sh"]
     restart: "no"
@@ -202,7 +202,7 @@ services:
           create_host_path: false
 
   edge:
-    image: owasp/modsecurity-crs:4.30.0-nginx-202611190211@sha256:697812147e7eada5c668e9728c6439d4663476c69f68635d24fb7878aac0f26a
+    image: owasp/modsecurity-crs:4.31.0-nginx-202611300311@sha256:f48431235be64282e6120e1f0270e0d9233153b7354463ded5ba86b4dd6c3021
     restart: unless-stopped
     logging: *logging
     # Measured (2 workers): 4 near-cap JSON + 4 near-20 MiB uploads + 4 streamed

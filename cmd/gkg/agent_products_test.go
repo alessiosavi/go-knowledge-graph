@@ -261,7 +261,17 @@ func TestAgentProductReadPaths(t *testing.T) {
 		if err != nil || result.IsError {
 			t.Fatalf("MCP %s = %v, %v", name, result, err)
 		}
-		return result.StructuredContent.(productReadJSON)
+		// go-sdk v1.9.0 decodes structured numbers as json.Number; re-decode so
+		// MCP results compare with the agent path's float64 values.
+		raw, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out productReadJSON
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
 	}
 
 	t.Run("byte_budget_cursor_and_detail", func(t *testing.T) {

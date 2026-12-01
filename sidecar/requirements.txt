@@ -2,10 +2,10 @@
 # Resolve torch from the CPU index on both Linux architectures.
 torch==2.15.0
 glinerel-fast==0.1.1
-fastapi==0.162.4
-uvicorn[standard]==0.54.0
-pydantic==2.14.3
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
 
 # Contract tests (local runs and CI convenience).
 pytest==9.2.0
-httpx==0.28.1
+httpx==0.29.0

@@ -102,7 +102,7 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 	if _, err := part.Write(body); err != nil {
 		return "", fmt.Errorf("convert: docling: encode request: %w", err)
 	}
-	// v1.38.2 uses OCR preset IDs (including tesseract and easyocr); keep
+	// docling-serve v1.38+ uses OCR preset IDs (including tesseract and easyocr); keep
 	// accepting the existing converter.ocr_engine configuration name.
 	fields := [][2]string{{"to_formats", "md"}, {"ocr_preset", d.ocrEngine}, {"image_export_mode", "placeholder"}}
 	// The tesseract preset's default language list includes models the
