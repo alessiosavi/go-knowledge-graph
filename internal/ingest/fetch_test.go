@@ -2,10 +2,14 @@ package ingest_test
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -13,6 +17,7 @@ import (
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // stubGuard allows everything except the listed hosts — fetch tests cover
@@ -153,6 +158,71 @@ func TestFetchDialCheckerBlocksAtConnect(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFetchDialsAAAAOnlyHost(t *testing.T) {
+	const host = "ipv6.test."
+	const ip = "2606:4700::1111"
+	name := dnsmessage.MustNewName(host)
+	ipv6 := netip.MustParseAddr(ip).As16()
+	// Both URL preflight and the guarded dial use the default resolver.
+	previous := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = previous })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go serveAAAAQuery(server, name, ipv6)
+		return client, nil
+	}}
+
+	wantAddress := net.JoinHostPort(ip, "80")
+	dialReached := errors.New("fake dialer reached")
+	f := &ingest.Fetcher{Client: &http.Client{Transport: &http.Transport{
+		DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+			if network != "tcp" || address != wantAddress {
+				return nil, fmt.Errorf("unexpected dial %s %s, want tcp %s", network, address, wantAddress)
+			}
+			return nil, dialReached
+		},
+	}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := f.Fetch(ctx, "http://"+host+"/"); !errors.Is(err, dialReached) {
+		t.Fatalf("Fetch error = %v, want the fake dialer to receive %s", err, wantAddress)
+	}
+}
+
+func serveAAAAQuery(conn net.Conn, name dnsmessage.Name, ip [16]byte) {
+	defer conn.Close()
+	// A net.Pipe uses DNS stream framing, with a two-byte message length.
+	var size [2]byte
+	if _, err := io.ReadFull(conn, size[:]); err != nil {
+		return
+	}
+	wire := make([]byte, binary.BigEndian.Uint16(size[:]))
+	if _, err := io.ReadFull(conn, wire); err != nil {
+		return
+	}
+	var request dnsmessage.Message
+	if err := request.Unpack(wire); err != nil || len(request.Questions) != 1 {
+		return
+	}
+	question := request.Questions[0]
+	reply := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: request.ID, Response: true, RecursionAvailable: true},
+		Questions: request.Questions,
+	}
+	if question.Name == name && question.Type == dnsmessage.TypeAAAA {
+		reply.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: name, Class: question.Class, TTL: 30},
+			Body:   &dnsmessage.AAAAResource{AAAA: ip},
+		}}
+	}
+	wire, err := reply.Pack()
+	if err != nil {
+		return
+	}
+	binary.BigEndian.PutUint16(size[:], uint16(len(wire)))
+	_, _ = conn.Write(append(size[:], wire...))
 }
 
 func TestFetchRedirectIntoBlockedRange(t *testing.T) {
