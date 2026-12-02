@@ -290,6 +290,40 @@ func TestStreamHandlerProviderErrorsRedactAPIKey(t *testing.T) {
 	}
 }
 
+func TestStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T) {
+	const key = "fixture-prefix\xff\xfefixture-suffix"
+	encoded, err := json.Marshal(map[string]string{"error": "denied " + key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := enabledCfg("https://provider.invalid")
+	cfg.Agent.APIKey = key
+	cfg.Agent.Stream = true
+	s := NewServer(cfg, nil, nil)
+	s.llm.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "Bearer "+key {
+			t.Error("request did not carry the fixture API key")
+		}
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Body:       io.NopCloser(bytes.NewReader(encoded)),
+		}, nil
+	})
+	rr := postStream(t, s.StreamHandler(), "anything")
+	events := parseSSE(t, rr.Body.String())
+	if len(events) != 1 || events[0].name != "error" {
+		t.Fatalf("got %v, want one SSE error event", events)
+	}
+	var payload errorBody
+	if err := json.Unmarshal([]byte(events[0].data), &payload); err != nil {
+		t.Fatal(err)
+	}
+	const want = `the agent provider rejected the request (HTTP 401): {"error":"denied [redacted]"}`
+	if payload.Error != "agent_error" || payload.Detail != want {
+		t.Errorf("error = %+v, want agent_error with detail %q", payload, want)
+	}
+}
+
 func TestStreamHandlerStreamFlagOff(t *testing.T) {
 	fx := newAgentFixture(t)
 	stub := newLLMStub(t,

@@ -213,13 +213,14 @@ var errStreamClosedBeforeEvent = errors.New("agent: stream closed before the fir
 // only on rate limits/5xx/network, classified errors that never echo the
 // endpoint or the key.
 type client struct {
-	baseURL     string
-	apiKey      string
-	tokens      llmauth.TokenProvider
-	model       string
-	http        *http.Client
-	backoff     []time.Duration
-	attemptGate func() error // eval only
+	baseURL      string
+	apiKey       string
+	redactAPIKey func(string) string
+	tokens       llmauth.TokenProvider
+	model        string
+	http         *http.Client
+	backoff      []time.Duration
+	attemptGate  func() error // eval only
 
 	// mu guards the stream-negotiation memos; both are set once and last
 	// for the process lifetime (one client per running server).
@@ -268,11 +269,12 @@ func ResolveEndpoint(cfg config.AgentConfig) (base, model string) {
 func newClient(cfg config.AgentConfig) *client {
 	base, model := ResolveEndpoint(cfg)
 	c := &client{
-		baseURL: base,
-		apiKey:  cfg.APIKey,
-		model:   model,
-		http:    &http.Client{Timeout: 120 * time.Second},
-		backoff: []time.Duration{time.Second, 4 * time.Second},
+		baseURL:      base,
+		apiKey:       cfg.APIKey,
+		redactAPIKey: llmauth.SecretRedactor(cfg.APIKey),
+		model:        model,
+		http:         &http.Client{Timeout: 120 * time.Second},
+		backoff:      []time.Duration{time.Second, 4 * time.Second},
 	}
 	if cfg.Auth == config.AuthGCP {
 		c.tokens = llmauth.GCE()
@@ -694,14 +696,4 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 			return chatReply{}, &providerError{status: 0}
 		}
 	}
-}
-
-// redactAPIKey handles provider diagnostics that echo the bearer credential
-// in plain text or JSON. Redact before trimming so a clipped key stays private.
-func (c *client) redactAPIKey(s string) string {
-	if c.apiKey == "" {
-		return s
-	}
-	quoted, _ := json.Marshal(c.apiKey)
-	return strings.NewReplacer(string(quoted[1:len(quoted)-1]), "[redacted]", c.apiKey, "[redacted]").Replace(s)
 }

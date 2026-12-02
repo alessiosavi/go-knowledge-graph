@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/alessiosavi/GoGPUtils/redact"
 )
 
 // TokenProvider supplies a credential for a single provider attempt.
@@ -94,23 +95,44 @@ func Bearer(ctx context.Context, provider TokenProvider) (string, error) {
 // Redactor captures the credential sent on an attempt, including common
 // representations of an echoed Authorization header.
 func Redactor(authorization string) func(string) string {
+	return SecretRedactor(AuthorizationSecrets(authorization)...)
+}
+
+// AuthorizationSecrets returns the credential and common forms of its echoed header.
+func AuthorizationSecrets(authorization string) []string {
 	token := strings.TrimPrefix(authorization, "Bearer ")
 	if token == "" {
-		return func(s string) string { return s }
+		return nil
 	}
-	var pairs []string
-	for _, secret := range []string{
+	return []string{
 		"Authorization: " + authorization,
 		"authorization: " + authorization,
 		`"Authorization":"` + authorization + `"`,
 		`"authorization":"` + authorization + `"`,
 		authorization,
 		token,
-	} {
-		for _, variant := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret),
-			strings.ReplaceAll(secret, "/", `\/`), strings.ReplaceAll(secret, "/", `\u002f`), strings.ReplaceAll(secret, "/", `\u002F`)} {
-			pairs = append(pairs, variant, "[redacted]")
+	}
+}
+
+// SecretRedactor masks credential echoes, including their UTF-8-normalized forms.
+func SecretRedactor(secrets ...string) func(string) string {
+	var patterns []string
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		patterns = append(patterns, secret)
+		if normalized := strings.ToValidUTF8(secret, "\uFFFD"); normalized != secret {
+			patterns = append(patterns, normalized)
+			// encoding/json replaces each invalid byte with U+FFFD.
+			if jsonNormalized := string([]rune(secret)); jsonNormalized != normalized {
+				patterns = append(patterns, jsonNormalized)
+			}
 		}
 	}
-	return strings.NewReplacer(pairs...).Replace
+	replace := redact.Exact(patterns...)
+	return func(s string) string {
+		// Keep the marker width used by callers that classify truncated previews.
+		return strings.ReplaceAll(replace(s), redact.Marker, "[redacted]")
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,7 +67,8 @@ type Client struct {
 	jitter           func(time.Duration) time.Duration
 	attemptGate      func() error
 	gateBeforeAuth   bool
-	providerRedactor *strings.Replacer
+	providerSecrets  []string
+	providerRedactor func(string) string
 	tokens           llmauth.TokenProvider
 	settings         judgeSettings
 	cacheNamespace   string
@@ -88,6 +90,7 @@ func ResolveEndpoint(cfg config.JudgeConfig) (base, model string) {
 // NewClient builds the judge client from the Judge configuration.
 func NewClient(cfg config.Config) *Client {
 	base, model := ResolveEndpoint(cfg.Judge)
+	secrets := providerSecrets(base, cfg.Judge.APIKey)
 	c := &Client{
 		baseURL:          base,
 		apiKey:           cfg.Judge.APIKey,
@@ -96,7 +99,8 @@ func NewClient(cfg config.Config) *Client {
 		now:              time.Now,
 		after:            time.After,
 		jitter:           func(limit time.Duration) time.Duration { return rand.N(limit + time.Nanosecond) },
-		providerRedactor: newProviderRedactor(base, cfg.Judge.APIKey),
+		providerSecrets:  secrets,
+		providerRedactor: llmauth.SecretRedactor(secrets...),
 		settings:         settingsFromConfig(cfg.Judge),
 	}
 	if cfg.Judge.Auth == config.AuthGCP {
@@ -345,8 +349,8 @@ func (c *Client) doVerify(ctx context.Context, body []byte) (ingest.Verdict, boo
 		return ingest.Verdict{}, false, "", errors.New("judge: provider request could not be built; check the judge base URL")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	redact := c.providerRedactor.Replace
-	redactCredential := func(s string) string { return s }
+	redact := c.providerRedactor
+	var authorizationSecrets []string
 	if c.tokens != nil {
 		authorization, err := llmauth.Bearer(ctx, c.tokens)
 		if ctx.Err() != nil {
@@ -361,8 +365,8 @@ func (c *Client) doVerify(ctx context.Context, body []byte) (ingest.Verdict, boo
 			}
 		}
 		req.Header.Set("Authorization", authorization)
-		redactCredential = llmauth.Redactor(authorization)
-		redact = func(s string) string { return c.providerRedactor.Replace(redactCredential(s)) }
+		authorizationSecrets = llmauth.AuthorizationSecrets(authorization)
+		redact = llmauth.SecretRedactor(slices.Concat(c.providerSecrets, authorizationSecrets)...)
 	} else if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
@@ -427,7 +431,10 @@ func (c *Client) doVerify(ctx context.Context, body []byte) (ingest.Verdict, boo
 	if vp.Confidence != nil {
 		confidence = min(max(*vp.Confidence, 0), 1)
 	}
-	return ingest.Verdict{Status: vp.Verdict, Confidence: confidence, Reason: redactCredential(vp.Reason)}, false, "", nil
+	if len(authorizationSecrets) > 0 {
+		vp.Reason = llmauth.SecretRedactor(authorizationSecrets...)(vp.Reason)
+	}
+	return ingest.Verdict{Status: vp.Verdict, Confidence: confidence, Reason: vp.Reason}, false, "", nil
 }
 
 // providerWideError preserves existing diagnostics and retry rules while
@@ -541,15 +548,19 @@ func appendProviderErrorTypes(types []string, err error) []string {
 	return append(types, fmt.Sprintf("%T", err))
 }
 
-func newProviderRedactor(baseURL, apiKey string) *strings.Replacer {
+func providerSecrets(baseURL, apiKey string) []string {
 	secrets := []string{baseURL, apiKey}
 	if u, err := url.Parse(baseURL); err == nil {
 		if u.User != nil {
-			secrets = append(secrets, u.User.String())
-			if password, ok := u.User.Password(); ok {
-				secrets = append(secrets, u.User.Username()+":"+password, password)
+			username := u.User.Username()
+			password, hasPassword := u.User.Password()
+			userPassword := username + ":" + password
+			basicPayload := base64.StdEncoding.EncodeToString([]byte(userPassword))
+			secrets = append(secrets, u.User.String(), "Basic "+basicPayload, basicPayload)
+			if hasPassword {
+				secrets = append(secrets, userPassword, password)
 			} else {
-				secrets = append(secrets, u.User.Username())
+				secrets = append(secrets, username)
 			}
 		}
 		for _, values := range u.Query() {
@@ -557,35 +568,5 @@ func newProviderRedactor(baseURL, apiKey string) *strings.Replacer {
 		}
 	}
 
-	var variants []string
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	for _, secret := range secrets {
-		if secret == "" {
-			continue
-		}
-		quoted, _ := json.Marshal(secret)
-		buf.Reset()
-		_ = enc.Encode(secret) // Encoding a string to bytes.Buffer cannot fail.
-		// Strip the surrounding quotes and the newline appended by Encode.
-		quotedNoHTML := buf.String()
-		jsonEscaped := string(quoted[1 : len(quoted)-1])
-		jsonEscapedNoHTML := quotedNoHTML[1 : len(quotedNoHTML)-2]
-		variants = append(variants, secret, jsonEscaped, jsonEscapedNoHTML, url.QueryEscape(secret), url.PathEscape(secret))
-		if strings.Contains(secret, "/") {
-			variants = append(variants,
-				strings.ReplaceAll(jsonEscaped, "/", `\/`),
-				strings.ReplaceAll(jsonEscapedNoHTML, "/", `\/`),
-				strings.ReplaceAll(jsonEscaped, "/", `\u002f`),
-				strings.ReplaceAll(jsonEscapedNoHTML, "/", `\u002f`))
-		}
-	}
-	// Replacer uses input order when matches start at the same position.
-	slices.SortFunc(variants, func(a, b string) int { return len(b) - len(a) })
-	replacements := make([]string, 0, 2*len(variants))
-	for _, variant := range variants {
-		replacements = append(replacements, variant, "[redacted]")
-	}
-	return strings.NewReplacer(replacements...)
+	return secrets
 }

@@ -185,6 +185,28 @@ func TestGCPJudgeClassifiesAuthAndRejectsRedirect(t *testing.T) {
 	}
 }
 
+func TestVerifyFactRedactsOverlappingURLAndBearerCredentials(t *testing.T) {
+	const base = "https://provider.invalid/v1?api-key=fixture-prefix-fake%2ftoken-fixture-tail"
+	const token = "fake/token"
+	cfg := config.Config{Judge: config.JudgeConfig{BaseURL: base}}
+	client := NewClientWithOptions(cfg, WithTokenProvider(fakeJudgeToken(token)),
+		WithEvalTransport(rejudgeTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") != "Bearer "+token {
+				t.Fatal("request did not carry the fixture bearer token")
+			}
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Body:       io.NopCloser(strings.NewReader("denied " + base)),
+			}, nil
+		})))
+	_, err := client.VerifyFact(t.Context(), ingest.FactInput{})
+	failure, ok := errors.AsType[*llmauth.AuthPermanent](err)
+	const want = "Vertex rejected the credential (HTTP 401): denied [redacted]"
+	if !ok || failure.Detail != want {
+		t.Fatalf("VerifyFact error = %v, want permanent auth error with detail %q", err, want)
+	}
+}
+
 func writeFakeVerdict(t *testing.T, w http.ResponseWriter, reason string) {
 	t.Helper()
 	content, err := json.Marshal(verdictPayload{Verdict: "confirmed", Confidence: new(0.9), Reason: reason})
@@ -206,8 +228,33 @@ func (s authVerdictStore) PutJudgeVerdict(_ context.Context, v graph.JudgeVerdic
 	return nil
 }
 
+func TestVerifyFactRedactsBearerAndPreservesQueryValueInVerdictReason(t *testing.T) {
+	const token = "fixture-token"
+	const explanation = "Class A evidence: "
+	cfg := config.Config{Judge: config.JudgeConfig{BaseURL: "https://provider.invalid/v1?variant=A"}}
+	client := NewClientWithOptions(cfg, WithTokenProvider(fakeJudgeToken(token)),
+		WithEvalTransport(rejudgeTestTransport(func(*http.Request) (*http.Response, error) {
+			recorder := httptest.NewRecorder()
+			writeFakeVerdict(t, recorder, explanation+token)
+			return recorder.Result(), nil
+		})))
+	store := authVerdictStore{}
+	cached := NewCached(client, store, client.Model())
+	got, err := cached.VerifyFact(t.Context(), ingest.FactInput{Head: "sample"})
+	if err != nil || len(store) != 1 {
+		t.Fatalf("VerifyFact = %+v, %v; stored %d verdicts, want one", got, err, len(store))
+	}
+	const want = explanation + "[redacted]"
+	for _, saved := range store {
+		if got.Reason != want || saved.Reason != want {
+			t.Errorf("returned reason = %q, stored reason = %q, want %q for both", got.Reason, saved.Reason, want)
+		}
+	}
+}
+
 func TestGCPJudgeRedactsSentTokenAfterConcurrentRefresh(t *testing.T) {
 	const oldToken, newToken = "old-token+/=", "new-token"
+	const safeReason = "[redacted] and [redacted]"
 	for _, success := range []bool{true, false} {
 		t.Run(fmt.Sprint(success), func(t *testing.T) {
 			started, refreshed := make(chan struct{}), make(chan struct{})
@@ -252,9 +299,9 @@ func TestGCPJudgeRedactsSentTokenAfterConcurrentRefresh(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				got, err := cached.VerifyFact(ctx, ingest.FactInput{Head: "old"})
-				if success && (err != nil || got.Reason != "[redacted] and [redacted]") {
+				if success && (err != nil || got.Reason != safeReason) {
 					err = fmt.Errorf("verdict=%+v err=%v", got, err)
-				} else if !success && (err == nil || !strings.Contains(err.Error(), "[redacted] and [redacted]") || strings.Contains(err.Error(), oldToken)) {
+				} else if !success && (err == nil || !strings.Contains(err.Error(), safeReason) || strings.Contains(err.Error(), oldToken)) {
 					err = fmt.Errorf("unsanitized preview: %v", err)
 				} else if !success {
 					err = nil
@@ -278,7 +325,7 @@ func TestGCPJudgeRedactsSentTokenAfterConcurrentRefresh(t *testing.T) {
 					t.Fatalf("wrote %d verdicts", len(store))
 				}
 				for _, v := range store {
-					if v.Reason != "[redacted] and [redacted]" {
+					if v.Reason != safeReason {
 						t.Errorf("persisted reason = %q", v.Reason)
 					}
 				}

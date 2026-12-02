@@ -28,6 +28,20 @@ func TestAttemptRedactorAuthorizationRepresentations(t *testing.T) {
 	}
 }
 
+func TestAttemptRedactorRedactsUTF8NormalizedAuthorization(t *testing.T) {
+	const want = "[redacted]"
+	replace := Redactor("Bearer fixture\xff\xfetoken")
+	for _, input := range []string{
+		"Authorization: Bearer fixture\xff\xfetoken",
+		"Authorization: Bearer fixture\ufffdtoken",
+		`"Authorization":"Bearer fixture\ufffd\ufffdtoken"`,
+	} {
+		if got := replace(input); got != want {
+			t.Errorf("replace(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestVertexStatusKeepsPermanentClassWhenBodyIsIncomplete(t *testing.T) {
 	for _, tc := range []struct {
 		name string

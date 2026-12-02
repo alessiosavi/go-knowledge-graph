@@ -2,6 +2,7 @@ package judge_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -234,8 +235,10 @@ func TestVerifyRedactsProviderErrors(t *testing.T) {
 }
 
 func TestVerifyRedactsBaseURLCredentials(t *testing.T) {
+	basicPayload := base64.StdEncoding.EncodeToString([]byte("judge-user:pw@fixture"))
+	basic := "Basic " + basicPayload
 	for _, tc := range []struct {
-		name, userinfo, query, body, want string
+		name, userinfo, query, authorization, body, want string
 	}{
 		{
 			name:  "query values with no API key",
@@ -244,10 +247,17 @@ func TestVerifyRedactsBaseURLCredentials(t *testing.T) {
 			want:  "denied [redacted], [redacted], [redacted]",
 		},
 		{
-			name:     "userinfo and password",
-			userinfo: "judge-user:pw%40fixture@",
-			body:     "denied judge-user:pw%40fixture, judge-user:pw@fixture, pw@fixture",
-			want:     "denied [redacted], [redacted], [redacted]",
+			name:  "JSON-normalized query value",
+			query: "?api-key=query%FF%FEfixture",
+			body:  `{"error":"denied query\ufffd\ufffdfixture"}`,
+			want:  `{"error":"denied [redacted]"}`,
+		},
+		{
+			name:          "userinfo and Basic authorization",
+			userinfo:      "judge-user:pw%40fixture@",
+			authorization: basic,
+			body:          "denied judge-user:pw%40fixture, judge-user:pw@fixture, pw@fixture, " + basic + ", " + basicPayload,
+			want:          "denied [redacted], [redacted], [redacted], [redacted], [redacted]",
 		},
 		{
 			name: "no credentials",
@@ -257,8 +267,8 @@ func TestVerifyRedactsBaseURLCredentials(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.userinfo == "" && r.Header.Get("Authorization") != "" {
-					t.Error("request sent an Authorization header with no configured credentials")
+				if r.Header.Get("Authorization") != tc.authorization {
+					t.Error("request did not send the expected Authorization value")
 				}
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, tc.body)

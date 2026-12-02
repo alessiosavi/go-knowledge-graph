@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
-	github.com/alessiosavi/GoGPUtils v1.7.0
+	github.com/alessiosavi/GoGPUtils v1.7.1
 	github.com/dslipak/pdf v0.0.2
 	github.com/go-shiori/go-readability v0.0.0-20251205110129-5db1dc9836f0
 	github.com/google/jsonschema-go v0.4.3

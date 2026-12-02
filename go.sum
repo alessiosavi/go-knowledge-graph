@@ -1,7 +1,7 @@
 cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
-github.com/alessiosavi/GoGPUtils v1.7.0 h1:UmXH5cZlhrDefmFyUF9vJMl5wVoNmM5DDy8NAZ3odz8=
-github.com/alessiosavi/GoGPUtils v1.7.0/go.mod h1:uKGbT+mKLKfivbc4Xxrmn7eZQuQDBQvWCO+7y/g+/V8=
+github.com/alessiosavi/GoGPUtils v1.7.1 h1:wnwWdZBa+vFzBYrnr+4piJITV2fm5/NsAJSYKTNJVcQ=
+github.com/alessiosavi/GoGPUtils v1.7.1/go.mod h1:gMB4SocRBJqR6CtFzfyDFp5oNMrIF8KG5F7Rd8kfEy0=
 github.com/andybalholm/cascadia v1.3.5 h1:RLjq12WJy58dN6eCIQrz0bAGZkztHWsEPFxP53Y7Ms8=
 github.com/andybalholm/cascadia v1.3.5/go.mod h1:BLRmbRjpEtNKieZOCCvYj4RqN+KRA41GBe/5O+G93kM=
 github.com/araddon/dateparse v0.0.0-20210429162001-6b43995a97de h1:FxWPpzIjnTlhPwqqXc4/vE0f7GvRjuAsbW+HOIe8KnA=
