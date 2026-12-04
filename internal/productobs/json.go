@@ -24,7 +24,7 @@ func decodeJSON(data []byte, dest any) error {
 	}
 }
 
-func readObject(data []byte, fields string) (object, error) {
+func readObject(data []byte, fields string, optional ...string) (object, error) {
 	var obj object
 	if err := decodeJSON(data, &obj); err != nil {
 		return nil, err
@@ -34,7 +34,13 @@ func readObject(data []byte, fields string) (object, error) {
 	}
 	if fields != "" {
 		names := strings.Fields(fields)
-		if len(obj) != len(names) {
+		expected := len(names)
+		for _, name := range optional {
+			if obj[name] != nil {
+				expected++
+			}
+		}
+		if len(obj) != expected {
 			return nil, errors.New("missing or unexpected fields")
 		}
 		for _, name := range names {

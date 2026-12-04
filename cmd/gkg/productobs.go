@@ -299,7 +299,7 @@ func productCommandError(command string, stderr io.Writer, err error) int {
 	if errors.As(err, &mutation) {
 		switch mutation.Status {
 		case "stale", "seq_conflict", "release_changed", "release_not_materialized",
-			"store_not_bound", "store_cap", "retry", "reimport_required":
+			"store_not_bound", "store_cap", "retry", "reimport_required", "variant_conflict":
 			return 5
 		}
 	}

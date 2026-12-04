@@ -70,6 +70,7 @@ func TestOpenAPIProductMutationStatuses(t *testing.T) {
 	applied, refused := graphProductMutationStatuses(t)
 	success := spec.Components.Schemas["ProductMutationResult"].Properties["status"].Enum
 	conflict := spec.Components.Schemas["ProductMutationConflict"].Properties["error"].Enum
+	invalid := spec.Components.Responses["ProductMutationInvalid"].Content["application/json"].Schema.Properties["error"].Enum
 	unavailable := spec.Components.Responses["ProductMutationUnavailable"].Content["application/json"].Schema.Properties["error"].Enum
 	for status := range applied {
 		rr := httptest.NewRecorder()
@@ -83,6 +84,8 @@ func TestOpenAPIProductMutationStatuses(t *testing.T) {
 		writeProductMutation(rr, graph.ProductMutationResult{}, &graph.ProductMutationError{Status: status})
 		var enum []string
 		switch rr.Code {
+		case http.StatusBadRequest:
+			enum = invalid
 		case http.StatusConflict:
 			enum = conflict
 		case http.StatusServiceUnavailable:
@@ -179,6 +182,7 @@ func TestOpenAPIProductStoreWatermark(t *testing.T) {
 	for name, want := range map[string]property{
 		"materialized_activation_seq": {"integer", "int64", true},
 		"pushed_at":                   {"string", "date-time", true},
+		"variant_count":               {"integer", "int64", false},
 	} {
 		if got := schema.Properties[name]; got != want || slices.Contains(schema.Required, name) {
 			t.Errorf("ProductStoreWatermark.%s = %+v, want optional %+v", name, got, want)

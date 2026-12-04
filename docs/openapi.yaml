@@ -704,6 +704,7 @@ paths:
       operationId: getProduct
       summary: >-
         Look up a product by graph ID with active feature observations and up to three associated pages
+      description: An exact product graph ID takes precedence. A variant graph ID resolves to its owner.
       parameters:
         - name: id
           in: path
@@ -736,7 +737,8 @@ paths:
       summary: >-
         Look up a product by source ID with active feature observations and up to three associated pages
       description: >-
-        A valid store-prefixed product_id without store returns HTTP 200 when the product exists or HTTP 404 when it is missing.
+        A source product or variant ID may include its store prefix or use the store parameter.
+        A variant ID resolves to its owner. An unknown ID returns HTTP 404.
       parameters:
         - name: store
           in: query
@@ -746,7 +748,7 @@ paths:
         - name: product_id
           in: query
           required: true
-          description: Source product ID. When store is supplied, its prefix is added to a bare product ID.
+          description: Source product or variant ID. When store is supplied, its prefix is added to a bare ID.
           schema: { type: string }
         - $ref: "#/components/parameters/ProductPageDomain"
         - $ref: "#/components/parameters/WithProductMentions"
@@ -776,6 +778,8 @@ paths:
         Use one increasing sequence per store across snapshot imports, pushes and deletes.
         The request must be a single JSON object with exactly one seq and one record.
         The body is capped at 128 KiB and the record at 64 KiB.
+        Use a snapshot import to write variants. A nonempty variants array returns invalid_record.
+        A PUT that targets a live variant of another product or a product that owns variants returns variant_conflict.
       requestBody:
         required: true
         content:
@@ -814,7 +818,7 @@ paths:
       tags: [products]
       operationId: removeProduct
       summary: Remove one product and advance the store's sequence
-      description: Supply each query parameter exactly once. Deleting an absent product also advances the sequence.
+      description: Supply each query parameter exactly once. Removing a product deletes its variants. Deleting an absent product also advances the sequence.
       parameters:
         - name: product_id
           in: query
@@ -1550,11 +1554,17 @@ components:
           schema:
             $ref: "#/components/schemas/ProductMutationResult"
     ProductMutationInvalid:
-      description: Invalid JSON, product record, source ID, or query parameters (invalid_request).
+      description: >-
+        Invalid JSON, product record, source ID, or query parameters (invalid_request).
+        A PUT record with a nonempty variants array returns invalid_record.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            type: object
+            required: [error, detail]
+            properties:
+              error: { type: string, enum: [invalid_request, invalid_record] }
+              detail: { type: string }
     ProductMutationConflict:
       description: The event was refused. Stale and conflicting sequences include the store's seen_seq.
       content:
@@ -1640,6 +1650,20 @@ components:
             properties:
               label: { type: string }
               value: { type: string }
+        variants:
+          type: array
+          maxItems: 256
+          description: A1 snapshot input. PUT accepts an empty array and requires a snapshot import for a nonempty array.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, option, sku, link]
+            properties:
+              id: { type: string, description: "The record's store followed by a colon and a non-empty suffix, up to 1 KiB." }
+              title: { type: string, description: Up to 1 KiB. }
+              option: { type: string, description: Up to 1 KiB. }
+              sku: { type: string, description: Up to 1 KiB. }
+              link: { type: string, description: Up to 1 KiB. }
     ProductMutationResult:
       type: object
       required: [status, product_id, id, seen_seq]
@@ -1654,7 +1678,7 @@ components:
       properties:
         error:
           type: string
-          enum: [stale, seq_conflict, release_changed, release_not_materialized, store_not_bound, store_cap, retry, reimport_required]
+          enum: [stale, seq_conflict, release_changed, release_not_materialized, store_not_bound, store_cap, retry, reimport_required, variant_conflict]
         detail: { type: string }
         seen_seq: { type: integer, format: int64, description: Current store watermark for stale and seq_conflict. }
     Product:
@@ -1685,7 +1709,7 @@ components:
               type: array
               maxItems: 3
               description: >-
-                Live, done documents explicitly referencing the product in any domain or matching its link in the store's bound domain.
+                Live, done documents explicitly referencing the product or one of its variants in any domain, or matching the product link in the store's bound domain.
                 Matches are grouped by precedence, with explicit references first, exact URL matches next, and opaque source page-key matches last.
                 A page key must have a single product owner in that domain. The page-key tier runs when fewer than three distinct identities are selected.
                 An optional domain filters pages before the limit. Each tier sorts by newest update, then ascending document ID.
@@ -1697,6 +1721,15 @@ components:
               type: string
               enum: [index_too_large, index_unavailable]
               description: The page-key tier was unavailable and page-key coverage is unknown. Omitted when coverage is complete. When present, pages_missing is false.
+            variants:
+              type: array
+              maxItems: 256
+              description: The product's variants in snapshot order. Omitted when the product has no variants.
+              items:
+                $ref: "#/components/schemas/ProductVariant"
+            selected_variant:
+              type: string
+              description: Full source ID of the variant matched during lookup. Omitted for an exact product match.
             texts:
               type: array
               maxItems: 64
@@ -1707,6 +1740,15 @@ components:
               type: integer
               minimum: 1
               description: Number of matching texts excluded by the count or size limit. Omitted when all fit.
+    ProductVariant:
+      type: object
+      required: [product_id, title, option, sku, link]
+      properties:
+        product_id: { type: string, description: Full source variant ID. }
+        title: { type: string }
+        option: { type: string }
+        sku: { type: string }
+        link: { type: string }
     ProductText:
       type: object
       required: [key, text, text_truncated, checked]
@@ -1870,6 +1912,7 @@ components:
         release_id: { type: string, nullable: true, description: Release of the materialized snapshot. }
         product_count: { type: integer, format: int64 }
         edge_count: { type: integer, format: int64 }
+        variant_count: { type: integer, format: int64, minimum: 1, description: Stored variants. Omitted when zero. }
         imported_at: { type: string, format: date-time, nullable: true }
         materialized_activation_seq: { type: integer, format: int64, nullable: true, description: Activation sequence stamped by the last successful import. }
         pushed_at: { type: string, format: date-time, nullable: true, description: Time of the last applied product mutation. }
@@ -2067,7 +2110,7 @@ components:
         most 24 hours ahead of the server clock. An empty value behaves like omission.
     IngestProducts:
       type: array
-      description: Unique store-prefixed product IDs, at most 1 KiB each. Pass an empty array to clear refs.
+      description: Unique store-prefixed product or variant IDs, at most 1 KiB each. A variant ref resolves to its owner. Pass an empty array to clear refs.
       maxItems: 50
       uniqueItems: true
       items:
@@ -2532,7 +2575,7 @@ components:
             product_ids:
               type: array
               maxItems: 10
-              description: IDs become citable when a tool returns them during this request.
+              description: Product or variant IDs. A tool lookup of a variant supplies evidence for the owning product card.
               items:
                 type: string
                 pattern: "^[a-z0-9][a-z0-9.-]{0,62}:"

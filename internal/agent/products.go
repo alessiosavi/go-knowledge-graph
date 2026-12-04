@@ -25,11 +25,14 @@ const (
 	agentResultBudget         = toolResultCap - productResultFrameReserve - productResultMargin
 )
 
+var errProductToolBudget = errors.New("product tool metadata exceeds the agent result budget")
+
 type productDetailOut struct {
 	graph.ProductDetailWithMentions
-	FeaturesOmitted int `json:"features_omitted,omitempty"`
-	MentionsOmitted int `json:"mentions_omitted_for_budget,omitempty"`
-	PagesOmitted    int `json:"pages_omitted_for_budget,omitempty"`
+	FeaturesOmitted   int `json:"features_omitted,omitempty"`
+	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
+	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
+	VariantsTruncated int `json:"variants_truncated,omitempty"`
 }
 
 type productFeatureOut struct {
@@ -105,7 +108,16 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 	if detail.ProductTextFields != nil {
 		textCount = min(8, len(detail.Texts))
 	}
-	return fitProductResult(textCount+featureCount+extraPages+extraMentions, func(n int) productDetailOut {
+	evidenceCount := textCount + featureCount + extraPages + extraMentions
+	selectedCount := 0
+	if detail.SelectedVariant != "" {
+		selectedCount = 1
+	}
+	variantCount := len(detail.Variants)
+	out, err := fitProductResult(evidenceCount+selectedCount+variantCount, func(n int) productDetailOut {
+		variants := max(0, n-evidenceCount-selectedCount)
+		selected := n > evidenceCount
+		n = min(n, evidenceCount)
 		texts := min(n, textCount)
 		features := min(n-texts, featureCount)
 		remaining := n - texts - features
@@ -116,6 +128,11 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,
+			VariantsTruncated:         variantCount - variants,
+		}
+		out.Variants = detail.Variants[:variants]
+		if !selected {
+			out.SelectedVariant = ""
 		}
 		out.Features = detail.Features[:features]
 		out.Pages = detail.Pages[:pages]
@@ -131,6 +148,26 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		}
 		return out
 	})
+	if errors.Is(err, errProductToolBudget) && out.VariantsTruncated > 0 {
+		// The omission count alone may overflow a result that already fills
+		// the budget. Keep the owner identity and passage evidence.
+		fields := []*string{&out.Link, &out.Subcategory, &out.Category, &out.Brand, &out.Title}
+		if len(out.Pages) > 0 {
+			out.Pages = slices.Clone(out.Pages)
+			fields = append(fields, &out.Pages[0].Title, &out.Pages[0].Source)
+		}
+		for _, field := range fields {
+			if *field == "" {
+				continue
+			}
+			*field = ""
+			wire, marshalErr := json.Marshal(out)
+			if marshalErr != nil || len(wire) <= agentResultBudget {
+				return out, marshalErr
+			}
+		}
+	}
+	return out, err
 }
 
 func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -280,7 +317,7 @@ func fitProductResult[T any](count int, prefix func(int) T) (T, error) {
 		return base, err
 	}
 	if len(wire) > agentResultBudget {
-		return base, errors.New("product tool metadata exceeds the agent result budget")
+		return base, errProductToolBudget
 	}
 	low, high := 0, count
 	for high-low > 1 {

@@ -139,7 +139,7 @@ func newPushFixtureForStore(t *testing.T, storeID, feature string) pushFixture {
 	t.Cleanup(func() {
 		err := f.store.runWrite(context.Background(), `MATCH (n)
 WHERE n:Product OR n:ProductStore OR n:ProductRelease OR n:FeatureRev OR n:FeatureRegistry
-   OR (n:ProductText AND n.store=$store)
+   OR ((n:ProductText OR n:ProductVariant) AND n.store=$store)
    OR (n:GkgMeta AND n.id IN ['product_release','feature_registry_import'])
    OR (n:Domain AND n.id IN ['push-domain','push-rebound'])
 DETACH DELETE n`, map[string]any{"store": storeID})

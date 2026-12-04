@@ -78,11 +78,21 @@ type ProductEvidence struct {
 
 type ProductDetail struct {
 	Product
-	Features     []ProductEvidence `json:"features"`
-	Pages        []ProductPage     `json:"pages"`
-	PagesMissing bool              `json:"pages_missing"`
-	PagesPartial string            `json:"pages_partial,omitempty"`
+	Features        []ProductEvidence `json:"features"`
+	Pages           []ProductPage     `json:"pages"`
+	PagesMissing    bool              `json:"pages_missing"`
+	PagesPartial    string            `json:"pages_partial,omitempty"`
+	Variants        []ProductVariant  `json:"variants,omitempty"`
+	SelectedVariant string            `json:"selected_variant,omitempty"`
 	*ProductTextFields
+}
+
+type ProductVariant struct {
+	ProductID string `json:"product_id"`
+	Title     string `json:"title"`
+	Option    string `json:"option"`
+	SKU       string `json:"sku"`
+	Link      string `json:"link"`
 }
 
 type ProductTextFields struct {
@@ -93,15 +103,16 @@ type ProductTextFields struct {
 // Project the store's domain for page lookup. A missing or unbound store
 // yields a null page_domain.
 const getProductQuery = `
-MATCH (p:Product {id:$id})
-WHERE ($store = '' OR (p.store = $store AND p.product_id = $product))
-  AND ($seed_domain = '' OR p.domain = $seed_domain)
+WITH $id AS lookup_id, $store AS lookup_store, $product AS lookup_product_id` + resolveProductID + `
+WHERE p IS NOT NULL AND ` + productLookupSourceMatches + ` AND ($seed_domain = '' OR p.domain = $seed_domain)
+WITH p, matched_variant.variant_id AS selected_variant,
+     EXISTS { MATCH (p)-[:HAS_VARIANT]->(:ProductVariant) } AS has_variants
 OPTIONAL MATCH (s:ProductStore {store:p.store})
 OPTIONAL MATCH (m:GkgMeta {id:'product_release'})
 OPTIONAL MATCH (p)-[e:HAS_FEATURE]->(f:FeatureRev)
 WHERE e.release_id = m.value
 RETURN properties(p) AS product, CASE WHEN s.domain IS NOT NULL THEN s.domain ELSE null END AS page_domain,
-       properties(f) AS feature, properties(e) AS edge
+       properties(f) AS feature, properties(e) AS edge, selected_variant, has_variants
 ORDER BY f.id, e.source_key`
 
 func resolveProductLookup(lookup ProductLookup) (id, store, productID string, err error) {
@@ -149,6 +160,12 @@ func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDe
 		if err != nil {
 			return err
 		}
+		if getBool(rows[0], "has_variants") {
+			out.Variants, err = txReadProductVariants(ctx, tx, out.ID)
+			if err != nil {
+				return err
+			}
+		}
 		domain = getString(rows[0], "page_domain")
 		if lookup.WithTexts {
 			out.ProductTextFields, err = txReadProductTexts(ctx, tx, out, lookup.TextKeys)
@@ -168,6 +185,23 @@ func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDe
 	}
 	out.PagesMissing = len(out.Pages) == 0 && out.PagesPartial == ""
 	return out, nil
+}
+
+func txReadProductVariants(ctx context.Context, tx neo4j.ManagedTransaction, owner string) ([]ProductVariant, error) {
+	rows, err := txRows(ctx, tx, `MATCH (:Product {id:$id})-[:HAS_VARIANT]->(v:ProductVariant)
+	RETURN v.variant_id AS product_id, v.title AS title, v.option AS option, v.sku AS sku, v.link AS link, v.position AS position
+	ORDER BY position`, map[string]any{"id": owner})
+	if err != nil {
+		return nil, err
+	}
+	variants := make([]ProductVariant, 0, len(rows))
+	for _, row := range rows {
+		variants = append(variants, ProductVariant{
+			ProductID: getString(row, "product_id"), Title: getString(row, "title"), Option: getString(row, "option"),
+			SKU: getString(row, "sku"), Link: getString(row, "link"),
+		})
+	}
+	return variants, nil
 }
 
 const getProductTextsMatch = `
@@ -221,7 +255,8 @@ func readProductDetail(rows []*neo4j.Record) (ProductDetail, error) {
 	if err != nil {
 		return ProductDetail{}, err
 	}
-	out := ProductDetail{Product: readProduct(product), Features: make([]ProductEvidence, 0, len(rows))}
+	out := ProductDetail{Product: readProduct(product), Features: make([]ProductEvidence, 0, len(rows)),
+		SelectedVariant: getString(rows[0], "selected_variant")}
 	for _, row := range rows {
 		edge, null, err := neo4j.GetRecordValue[map[string]any](row, "edge")
 		if err != nil {
@@ -259,8 +294,13 @@ type ProductStoreWatermark struct {
 }
 
 type ProductStores struct {
-	ActiveReleaseID *string                 `json:"active_release_id"`
-	Stores          []ProductStoreWatermark `json:"stores"`
+	ActiveReleaseID *string               `json:"active_release_id"`
+	Stores          []ProductStoreSummary `json:"stores"`
+}
+
+type ProductStoreSummary struct {
+	ProductStoreWatermark
+	VariantCount int64 `json:"variant_count,omitempty"`
 }
 
 const productStoresMatch = `
@@ -285,7 +325,7 @@ func (s *Store) ListProductStores(ctx context.Context) (ProductStores, error) {
 }
 
 func readProductStores(rows []*neo4j.Record) (ProductStores, int64, error) {
-	out := ProductStores{Stores: make([]ProductStoreWatermark, 0, len(rows))}
+	out := ProductStores{Stores: make([]ProductStoreSummary, 0, len(rows))}
 	if len(rows) == 0 {
 		return out, 0, nil
 	}
@@ -306,13 +346,13 @@ func readProductStores(rows []*neo4j.Record) (ProductStores, int64, error) {
 		}
 		wiped, hasWipe := p["wiped_seq"].(int64)
 		release := productOptional[string](p, "release_id")
-		out.Stores = append(out.Stores, ProductStoreWatermark{
+		out.Stores = append(out.Stores, ProductStoreSummary{ProductStoreWatermark: ProductStoreWatermark{
 			Store: productProp[string](p, "store"), Domain: productProp[string](p, "domain"),
 			SnapshotSeq: seq, SeenSeq: seen, WipedSeq: wiped,
 			Wiped: hasWipe && release == nil, ReleaseID: release, ImportedAt: productOptional[string](p, "imported_at"),
 			ProductCount: productProp[int64](p, "product_count"), EdgeCount: productProp[int64](p, "edge_count"),
 			MaterializedActivationSeq: productOptional[int64](p, "materialized_activation_seq"), PushedAt: productOptional[string](p, "pushed_at"),
-		})
+		}, VariantCount: productProp[int64](p, "variant_count")})
 	}
 	return out, productProp[int64](pointer, "activation_seq"), nil
 }

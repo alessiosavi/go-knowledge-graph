@@ -6,6 +6,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
@@ -161,6 +162,16 @@ func (s *seenIndex) record(tool string, result any) {
 		}
 	case productDetailOut:
 		s.addProduct(out.ID, out.ProductID)
+		addVariant := func(id string) {
+			if id != "" {
+				s.products[id] = out.ProductID
+				s.products[productobs.ProductID(out.Store, id)] = out.ProductID
+			}
+		}
+		addVariant(out.SelectedVariant)
+		for _, variant := range out.Variants {
+			addVariant(variant.ProductID)
+		}
 		if out.ProductTextFields != nil {
 			for _, entry := range out.Texts {
 				s.addProductText(out.ProductID, answerCardText{Tool: tool, ProductText: entry})

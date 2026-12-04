@@ -18,7 +18,7 @@ func TestProductCommandError(t *testing.T) {
 	}{
 		{"stale", 5}, {"seq_conflict", 5}, {"release_changed", 5},
 		{"release_not_materialized", 5}, {"store_not_bound", 5}, {"store_cap", 5},
-		{"retry", 5}, {"reimport_required", 5}, {"unknown_outcome", 1},
+		{"retry", 5}, {"reimport_required", 5}, {"variant_conflict", 5}, {"invalid_record", 1}, {"unknown_outcome", 1},
 		{"unrecognized_status", 1},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
@@ -48,7 +48,8 @@ func TestProductPushCLI(t *testing.T) {
 	_, _, query := productTestDB(t)
 	t.Cleanup(func() {
 		query(`MATCH (n) WHERE n:FeatureRegistry OR n:FeatureRev OR n:ProductRelease OR n:ProductStore
-		    OR n:Product OR (n:GkgMeta AND n.id IN ['product_release','feature_registry_import'])
+		    OR n:Product OR (n:ProductVariant AND n.store='example.test')
+		    OR (n:GkgMeta AND n.id IN ['product_release','feature_registry_import'])
 		    OR (n:Domain AND n.id='push-cli') DETACH DELETE n`, nil)
 	})
 	query(`CREATE (:Domain {id:'push-cli'})`, nil)
@@ -143,4 +144,23 @@ RETURN properties(s), properties(p), count(e)`
 			productCLI(t, 0, fmt.Sprintf(`"status":%q`, tc.status), append([]string{"products"}, tc.args...)...)
 		})
 	}
+	t.Run("R3_variants", func(t *testing.T) {
+		const member = "example.test:member"
+		withVariants := strings.TrimSuffix(record, "}") + `,"variants":[{"id":"` + member + `","title":"Member","option":"","sku":"","link":""}]}`
+		path := writeProductFixture(t, dir, "variants.jsonl", withVariants+"\n")
+		productCLI(t, 0, "imported", "products", "import", "-store", "example.test", "-release", "push-cli",
+			"-snapshot-seq", "7", "-report", filepath.Join(dir, "variants-report.json"), path)
+		for _, tc := range []struct {
+			code           int
+			status, record string
+		}{
+			{1, "invalid_record", withVariants},
+			{5, "variant_conflict", record},
+			{5, "variant_conflict", strings.Replace(record, id, member, 1)},
+		} {
+			file := writeProductFixture(t, dir, "variant-event.jsonl", event(8, tc.record))
+			productCLI(t, tc.code, tc.status, "products", "push", file)
+		}
+		productCLI(t, 0, `"status":"deleted"`, "products", "remove", "-product", id, "-seq", "8")
+	})
 }

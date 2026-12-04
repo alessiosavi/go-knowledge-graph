@@ -20,7 +20,7 @@ type ProductMutationResult struct {
 	SeenSeq   int64  `json:"seen_seq"`
 }
 
-// ProductMutationError carries a conflict status or unknown_outcome. SeenSeq
+// ProductMutationError carries a mutation refusal or unknown_outcome. SeenSeq
 // is populated for the sequence refusals.
 type ProductMutationError struct {
 	Status  string
@@ -64,6 +64,9 @@ func (s *Store) PushProduct(ctx context.Context, seq int64, rawRecord []byte) (P
 	record, err := productobs.ParseImportRecord(rawRecord)
 	if err != nil {
 		return ProductMutationResult{}, argerr.Wrap(err)
+	}
+	if len(record.Variants) > 0 {
+		return ProductMutationResult{}, &ProductMutationError{Status: "invalid_record", cause: errors.New("push does not support variants; use a snapshot import")}
 	}
 	store, err := productobs.ProductStoreFromID(record.ProductID)
 	if err != nil {
@@ -290,6 +293,15 @@ func productEventOrder(store *neo4j.Record, event preparedProductEvent) (string,
 }
 
 func txUpsertPushedProduct(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) (string, error) {
+	conflicts, err := txRows(ctx, tx, `
+RETURN EXISTS { MATCH (:Product {id:$id})-[:HAS_VARIANT]->(:ProductVariant) }
+    OR EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:$id}) WHERE p.id <> $id } AS conflict`, params)
+	if err != nil {
+		return "", err
+	}
+	if getBool(conflicts[0], "conflict") {
+		return "", &ProductMutationError{Status: "variant_conflict", cause: errors.New("product ID is a live variant or owns variants; use a snapshot import")}
+	}
 	params["props"] = event.props
 	rows, err := txRows(ctx, tx, `
 OPTIONAL MATCH (previous:Product {id:$id})
@@ -316,6 +328,9 @@ RETURN existed`, params)
 }
 
 func txRemovePushedProduct(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any) (string, error) {
+	if err := txRun(ctx, tx, `MATCH (v:ProductVariant {store:$store, owner:$id}) DETACH DELETE v`, params); err != nil {
+		return "", err
+	}
 	rows, err := txRows(ctx, tx, `MATCH (p:Product {id:$id}) DETACH DELETE p RETURN count(*) AS deleted`, params)
 	if err != nil {
 		return "", err
@@ -334,8 +349,9 @@ func txFinishProductEvent(ctx context.Context, tx neo4j.ManagedTransaction, para
 MATCH (p:Product {store:$store})
 OPTIONAL MATCH (p)-[e:HAS_FEATURE]->()
 WITH p, count(e) AS edges
-RETURN count(p) AS products, sum(edges) AS edges, sum(p.prop_bytes) AS bytes,
-       count(p.prop_bytes) AS tracked`, params)
+WITH count(p) AS products, sum(edges) AS edges, sum(p.prop_bytes) AS bytes, count(p.prop_bytes) AS tracked
+OPTIONAL MATCH (v:ProductVariant {store:$store})
+RETURN products, edges, bytes, tracked, count(v) AS variants`, params)
 	if err != nil {
 		return err
 	}
@@ -344,7 +360,8 @@ RETURN count(p) AS products, sum(edges) AS edges, sum(p.prop_bytes) AS bytes,
 	}
 	row := rows[0]
 	products, edges, bytes := getInt(row, "products"), getInt(row, "edges"), getInt(row, "bytes")
-	if products > productobs.MaxImportProducts || edges > maxProductImportEdges || bytes > maxProductImportPropBytes {
+	variants := getInt(row, "variants")
+	if products > productobs.MaxImportProducts || edges > maxProductImportEdges || bytes > maxProductImportPropBytes || variants > maxProductStoreVariants {
 		return &ProductMutationError{Status: "store_cap"}
 	}
 	if err := texts.checkCap(); err != nil {
@@ -356,11 +373,12 @@ RETURN count(p) AS products, sum(edges) AS edges, sum(p.prop_bytes) AS bytes,
 			params["store"])}
 	}
 	params["products"], params["edges"], params["bytes"] = int64(products), int64(edges), int64(bytes)
+	params["variants"] = int64(variants)
 	texts.setParams(params)
 	params["at"] = time.Now().UTC().Format(timeLayout)
 	return txRun(ctx, tx, `
 MATCH (s:ProductStore {store:$store})
-SET s.snapshot_digest=null, s.release_id=$release, s.product_count=$products, s.edge_count=$edges,
+SET s.snapshot_digest=null, s.release_id=$release, s.product_count=$products, s.edge_count=$edges, s.variant_count=$variants,
     s.text_count=$text_count, s.text_edge_count=$text_edge_count, s.text_bytes=$text_bytes,
     s.prop_bytes=$bytes, s.pushed_at=$at, s.last_event_op=$op, s.last_event_product_id=$product,
     s.last_event_seq=$seq`, params)
