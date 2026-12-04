@@ -171,36 +171,48 @@ type mentionClause struct {
 	terms int
 }
 
+const mentionClauseJoin = " OR "
+
 func (index *ProductMentionIndex) buildMentionQuery(productID, scope string) mentionQuery {
 	var keys []string
+	var hasVariantSKU bool
 	for key, entry := range index.keys {
 		if entry.product.ID == productID {
 			keys = append(keys, key)
+			hasVariantSKU = hasVariantSKU || slices.ContainsFunc(entry.evidence, func(e ProductMentionEvidence) bool {
+				return e.Feature == ProductMentionVariantSKU
+			})
 		}
 	}
 	slices.Sort(keys)
-	var out mentionQuery
 	prefix, suffix, scopeTerms := "", "", 0
 	if scope != "" {
 		prefix, suffix, scopeTerms = `data.domain_tok:"`+domain.DomainToken(scope)+`" AND (`, ")", 1
 	}
-	for start := 0; start < len(keys); {
-		clauses, consumed := index.mentionQueryBatch(keys[start:min(start+mentionKeyLimit, len(keys))], len(prefix)+len(suffix), scopeTerms, &out)
-		if len(clauses) != 0 {
-			out.batches = append(out.batches, prefix+strings.Join(clauses, " OR ")+suffix)
-		}
-		start += consumed
+	var out mentionQuery
+	if hasVariantSKU {
+		out = index.buildVariantMentionQuery(keys, prefix, suffix, scopeTerms)
+	} else {
+		out = index.buildLegacyMentionQuery(keys, prefix, suffix, scopeTerms)
 	}
 	out.droppedKeys = len(keys) - out.keys
 	return out
 }
 
-func (index *ProductMentionIndex) mentionQueryBatch(keys []string, queryBytes, terms int, out *mentionQuery) ([]string, int) {
-	const or = " OR "
+// Keep the single-query policy and the all-or-nothing clause set per key
+// for owners whose indexed evidence comes entirely from released attributes.
+func (index *ProductMentionIndex) buildLegacyMentionQuery(keys []string, prefix, suffix string, terms int) mentionQuery {
+	var out mentionQuery
+	queryBytes := len(prefix) + len(suffix)
 	var emitted []string
 	seen := make(map[string]bool)
 	for i, key := range keys {
+		if i == mentionKeyLimit {
+			out.partial = true
+			break
+		}
 		clauses, dropped := mentionKeyClauses(key, index.keys[key].evidence)
+		out.partial = out.partial || dropped
 		nextBytes, nextTerms := queryBytes, terms
 		var added []string
 		for _, clause := range clauses {
@@ -208,23 +220,18 @@ func (index *ProductMentionIndex) mentionQueryBatch(keys []string, queryBytes, t
 				continue
 			}
 			if len(emitted)+len(added) > 0 {
-				nextBytes += len(or)
+				nextBytes += len(mentionClauseJoin)
 			}
 			nextBytes += len(clause.text)
 			nextTerms += clause.terms
 			added = append(added, clause.text)
 		}
-		if nextBytes > mentionQueryBytes || nextTerms > mentionTermLimit {
-			// Retry the key in the next batch unless it cannot fit on its own.
-			if len(emitted) > 0 {
-				return emitted, i
-			}
-			out.partial = true
-			continue
-		}
-		out.partial = out.partial || dropped
 		if len(added) == 0 {
 			continue
+		}
+		if nextBytes > mentionQueryBytes || nextTerms > mentionTermLimit {
+			out.partial = true
+			break
 		}
 		out.keys++
 		queryBytes, terms = nextBytes, nextTerms
@@ -233,7 +240,60 @@ func (index *ProductMentionIndex) mentionQueryBatch(keys []string, queryBytes, t
 		}
 		emitted = append(emitted, added...)
 	}
-	return emitted, len(keys)
+	if len(emitted) != 0 {
+		out.batches = []string{prefix + strings.Join(emitted, mentionClauseJoin) + suffix}
+	}
+	return out
+}
+
+func (index *ProductMentionIndex) buildVariantMentionQuery(keys []string, prefix, suffix string, scopeTerms int) mentionQuery {
+	var out mentionQuery
+	scopeBytes := len(prefix) + len(suffix)
+	queryBytes, terms := scopeBytes, scopeTerms
+	var emitted []string
+	seen := make(map[string]bool)
+	flush := func() {
+		if len(emitted) > 0 {
+			out.batches = append(out.batches, prefix+strings.Join(emitted, mentionClauseJoin)+suffix)
+			emitted = emitted[:0]
+			queryBytes, terms = scopeBytes, scopeTerms
+		}
+	}
+	for i, key := range keys {
+		if i%mentionKeyLimit == 0 {
+			flush()
+		}
+		// The joined term comes first. Subsequent separator aliases may
+		// span batches without causing that term or the key count to be lost.
+		clauses, dropped := mentionKeyClauses(key, index.keys[key].evidence)
+		out.partial = out.partial || dropped
+		keyEmitted := false
+		for _, clause := range clauses {
+			if seen[clause.text] {
+				continue
+			}
+			if scopeBytes+len(clause.text) > mentionQueryBytes || scopeTerms+clause.terms > mentionTermLimit {
+				out.partial = true
+				continue
+			}
+			if len(emitted) > 0 && (queryBytes+len(mentionClauseJoin)+len(clause.text) > mentionQueryBytes || terms+clause.terms > mentionTermLimit) {
+				flush()
+			}
+			if len(emitted) > 0 {
+				queryBytes += len(mentionClauseJoin)
+			}
+			queryBytes += len(clause.text)
+			terms += clause.terms
+			emitted = append(emitted, clause.text)
+			seen[clause.text] = true
+			keyEmitted = true
+		}
+		if keyEmitted {
+			out.keys++
+		}
+	}
+	flush()
+	return out
 }
 
 func mentionKeyClauses(key string, evidence []ProductMentionEvidence) ([]mentionClause, bool) {
@@ -316,7 +376,15 @@ func (s *Store) productMentionCandidates(ctx context.Context, queries []string, 
 			if err != nil {
 				return err
 			}
-			out.merge(rows)
+			if len(queries) == 1 {
+				// Preserve the database's ordered candidate stream for a
+				// single query, including the legacy saturation calculation.
+				out.appendRows(rows)
+				out.eligibleSaturated = len(out.rows) > mentionEligibleLimit
+				out.rows = out.rows[:min(mentionEligibleLimit, len(out.rows))]
+			} else {
+				out.merge(rows)
+			}
 		}
 		out.rows, out.byteLimited = selectMentionCandidates(out.rows)
 		return txFetchMentionText(ctx, tx, out.rows)
@@ -324,7 +392,7 @@ func (s *Store) productMentionCandidates(ctx context.Context, queries []string, 
 	return out, err
 }
 
-func (out *mentionCandidates) merge(rows []*neo4j.Record) {
+func (out *mentionCandidates) appendRows(rows []*neo4j.Record) {
 	for _, row := range rows {
 		out.rawSaturated = out.rawSaturated || getInt(row, "raw_n") >= mentionRawLimit
 		id := getString(row, "id")
@@ -341,6 +409,10 @@ func (out *mentionCandidates) merge(rows []*neo4j.Record) {
 			chars: getInt(row, "chars"), score: getFloat(row, "score"),
 		})
 	}
+}
+
+func (out *mentionCandidates) merge(rows []*neo4j.Record) {
+	out.appendRows(rows)
 	// Keep each chunk's best score across batches and apply the eligible cap
 	// to the merged list before fetching any full chunk text.
 	slices.SortFunc(out.rows, func(a, b mentionCandidate) int {

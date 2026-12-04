@@ -2053,7 +2053,8 @@ fields above and `list_features` with empty arguments. Large `find_products`
 pages are available in `structuredContent`.
 
 Semantic search in `query` mode can return the owner from a variant's SKU,
-option or title. Product detail shows these values under `variants` and keeps
+option or title. Variant evidence uses `key: "variant"` and `checked: false`.
+Product detail shows these values under `variants` and keeps
 `with_texts` limited to attribute texts. Exact `catalogue_code` feature-value
 search uses released attribute observations.
 
@@ -2088,10 +2089,12 @@ chunk sequence. The excerpt is UTF-8, fits within 300 bytes, and contains the
 start of the first match for this product. `matched` contains up to eight
 distinct `{feature, value}` entries sorted by feature and folded value.
 
-Enrichment searches up to 64 keys per query and merges duplicate chunks by
-their best score. Across the batches it checks up to 200 candidate chunks
-within a 2 MiB text budget. `mentions_partial` reports candidate saturation,
-a byte limit, or a clause that could not be queried. Searches can miss a
+Enrichment runs one query for up to 64 keys when the owner has no indexed
+variant SKU. With indexed variant SKUs, enrichment uses bounded queries of
+up to 64 keys and merges duplicate chunks by their best score. It checks up
+to 200 candidate chunks within a 2 MiB text budget. `mentions_partial`
+reports candidate saturation, a byte limit, or a limit on queryable evidence.
+Searches can miss a
 separator inside a stored letter run (`151L-Z` for `151LZ` or `A-B12345` for `AB12345`), whitespace
 inside a stored run (`TC 2SL` for `TC2SL`), NFKC-only forms such as fullwidth
 characters, case-mapping differences such as `ß` and `İ`, and tokens of

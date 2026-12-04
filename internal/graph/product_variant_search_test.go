@@ -52,8 +52,10 @@ func TestProductVariantMentionIndexX3(t *testing.T) {
 
 func TestProductVariantDetailTextsX5(t *testing.T) {
 	f := newPushFixture(t)
-	attrs := make(map[string]string)
-	for i := range 64 {
+	const value = "KIT-S | Small | Member"
+	const variantText = "variant: " + value
+	attrs := map[string]string{"variant": value}
+	for i := range 63 {
 		attrs[fmt.Sprintf("attribute_%02d", i)] = "ceramic"
 	}
 	encoded, err := json.Marshal(attrs)
@@ -61,7 +63,8 @@ func TestProductVariantDetailTextsX5(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := pushRecord(pushOne, "owner", "null", string(encoded))
-	before := f.snapshot(pushA, 1, "imported", plain)
+	shared := pushRecord(pushTwo, "other owner", "null", `{"variant":"`+value+`"}`)
+	before := f.snapshot(pushA, 1, "imported", plain, shared)
 	lookup := ProductLookup{ProductID: pushOne, WithTexts: true}
 	get := func(lookup ProductLookup) *ProductTextFields {
 		t.Helper()
@@ -75,37 +78,47 @@ func TestProductVariantDetailTextsX5(t *testing.T) {
 	if len(want.Texts) != 64 || want.TextsOmitted != 0 {
 		t.Fatalf("detail must fill its 64-text limit: %+v", want)
 	}
-	withVariant := recordWithVariants(plain, variantRecord(variantMember))
-	after := f.snapshot(pushA, 2, "imported", withVariant)
+	withVariant := recordWithVariants(plain, variantRecord(variantMember), variantRecord(pushStore+":other-member"))
+	after := f.snapshot(pushA, 2, "imported", withVariant, shared)
 	if got := get(lookup); !reflect.DeepEqual(got, want) {
 		t.Errorf("variant changed detail text fields: len=%d, omitted=%d", len(got.Texts), got.TextsOmitted)
 	}
-	params := map[string]any{"store": pushStore, "text": "variant: KIT-S | Small | Member", "bytes": before.TextBytes}
+	params := map[string]any{"store": pushStore, "owner": productobs.ProductID(pushStore, pushOne), "text": variantText, "bytes": before.TextBytes}
 	stored := func() [][]any {
-		return f.query(`MATCH (:Product {store:$store})-[e:HAS_TEXT]->(n:ProductText {text:$text}) RETURN e.key`, params)
+		return f.query(`MATCH (:Product {id:$owner})-[e:HAS_TEXT]->(:ProductText {text:$text})
+			RETURN e.key, e.variant_position ORDER BY coalesce(e.variant_position,-1)`, params)
 	}
-	keys := stored()
-	if len(keys) != 1 || after.TextEdgeCount != 65 || after.TextCount != 65 ||
-		after.TextBytes != before.TextBytes+len(params["text"].(string))+len(keys[0][0].(string)) {
-		t.Fatalf("variant text key rows = %v, before/after text counts = %d/%d, edges = %d, bytes = %d/%d",
-			keys, before.TextCount, after.TextCount, after.TextEdgeCount, before.TextBytes, after.TextBytes)
+	keys := [][]any{{"variant", nil}, {"variant", int64(0)}, {"variant", int64(1)}}
+	if got := stored(); !reflect.DeepEqual(got, keys) || after.TextEdgeCount != before.TextEdgeCount+2 ||
+		after.TextCount != before.TextCount || after.TextBytes != before.TextBytes+2*len("variant") {
+		t.Fatalf("text edges = %v, before/after text counts = %d/%d, edges = %d/%d, bytes = %d/%d",
+			got, before.TextCount, after.TextCount, before.TextEdgeCount, after.TextEdgeCount, before.TextBytes, after.TextBytes)
 	}
-	lookup.TextKeys = []string{keys[0][0].(string)}
-	if got := get(lookup); len(got.Texts) != 0 || got.TextsOmitted != 0 {
-		t.Errorf("synthetic key returned explicitly requested detail text: %+v", got)
+	lookup.TextKeys = []string{"variant"}
+	if got := get(lookup); !slices.Equal(got.Texts, []ProductText{{Key: "variant", Text: variantText}}) || got.TextsOmitted != 0 {
+		t.Errorf("explicit variant key must return just the attribute: %+v", got)
 	}
 	// Model the T1a state: the raw digest and variants are already present,
 	// but only the attribute projection is materialized at version 1.
-	f.query(`MATCH (n:ProductText {store:$store, text:$text}) DETACH DELETE n`, params)
-	f.query(`MATCH (s:ProductStore {store:$store}) SET s.text_count=64, s.text_edge_count=64, s.text_bytes=$bytes`, params)
+	f.query(`MATCH (:Product {id:$owner})-[e:HAS_TEXT]->() WHERE e.variant_position IS NOT NULL DELETE e`, params)
+	params["edges"] = before.TextEdgeCount
+	f.query(`MATCH (s:ProductStore {store:$store}) SET s.text_edge_count=$edges, s.text_bytes=$bytes`, params)
 	input := ProductSnapshotInput{Store: pushStore, Release: pushA, Seq: 3, TextsOnly: true}
 	report := ProductImportReport{SnapshotDigest: after.SnapshotDigest}
-	data := strings.ReplaceAll(withVariant, "\n", "") + "\n"
+	data := strings.ReplaceAll(withVariant, "\n", "") + "\n" + strings.ReplaceAll(shared, "\n", "") + "\n"
 	if err := f.store.ImportProductSnapshot(t.Context(), input, strings.NewReader(data), &report, nil); err != nil ||
 		report.TextAction != "materialized" || !reflect.DeepEqual(stored(), keys) {
 		t.Fatalf("texts-only repair = %+v, %v", report, err)
 	}
 	f.checkTextLedger(int64(1), after.TextCount, after.TextEdgeCount, after.TextBytes)
+	f.remove(4, pushOne, "deleted")
+	f.checkTextLedger(int64(1), 1, 1, len(variantText)+len("variant"))
+	if got := get(ProductLookup{ProductID: pushTwo, WithTexts: true}); !slices.Equal(got.Texts, []ProductText{{Key: "variant", Text: variantText}}) {
+		t.Fatalf("removing the variant owner changed the other owner's attribute: %+v", got)
+	}
+	f.put(5, pushRecord(pushTwo, "other owner", "null", `{"variant":"linen"}`), "updated")
+	f.checkTextLedger(int64(1), 1, 1, len("variant: linen")+len("variant"))
+	assertTextRows(t, f.query(`MATCH (n:ProductText {store:$store,text:$text}) RETURN count(n)`, params), [][]any{{int64(0)}})
 }
 
 func TestProductVariantTextSearchX2X7(t *testing.T) {
@@ -113,7 +126,13 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 	const legacyText = "material: legacy porcelain"
 	const variantText = "variant: VRX271 | Small | Member"
 	f := newPushFixture(t)
-	setTextReadRelease(f, "t2-variant-search", pushDomain, "scalar", legacyStore)
+	f.registry = strings.Replace(f.registry, `"scalar"`, `"variant"`, 1)
+	reg, err := f.store.ImportFeatureRegistry(t.Context(), []byte(f.registry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rev = reg.Rev
+	setTextReadRelease(f, "t2-variant-search", pushDomain, "variant", legacyStore)
 	if err := f.store.EnsureTextVecIndex(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +184,11 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := f.store.SearchProductTexts(t.Context(), embed(tc.query), pushDomain, 10, nil)
 			if err != nil || got.Partial || len(got.Hits) != 1 || got.Hits[0].ID != tc.id ||
-				len(got.Hits[0].Matched) != 1 || got.Hits[0].Matched[0].Text != tc.matched {
+				len(got.Hits[0].Matched) != 1 || got.Hits[0].Matched[0].Text != tc.matched || got.Hits[0].Matched[0].Checked {
 				t.Fatalf("search = %+v, %v, want only %s with full coverage", got, err, tc.id)
+			}
+			if tc.matched == variantText && got.Hits[0].Matched[0].Key != "variant" {
+				t.Fatalf("variant search evidence key = %q, want variant", got.Hits[0].Matched[0].Key)
 			}
 		})
 	}

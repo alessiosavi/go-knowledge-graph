@@ -206,14 +206,11 @@ func txReadProductVariants(ctx context.Context, tx neo4j.ManagedTransaction, own
 
 const getProductTextsMatch = `
 MATCH (p:Product {id:$id})-[e:HAS_TEXT]->(n:ProductText)
-WHERE n.store = p.store AND size(e.key) <= $max_key_chars AND ($all OR e.key IN $keys)`
+WHERE n.store = p.store AND e.variant_position IS NULL AND ($all OR e.key IN $keys)`
 
 func txReadProductTexts(ctx context.Context, tx neo4j.ManagedTransaction, p ProductDetail, keys []string) (*ProductTextFields, error) {
 	const maxTexts, maxBytes = 64, 32 << 10
-	// An attribute key's character count cannot exceed its byte limit. The
-	// reserved variant keys are ASCII and exceed that limit in both units.
-	params := map[string]any{"id": p.ID, "keys": keys, "all": len(keys) == 0, "limit": maxTexts,
-		"max_key_chars": productobs.MaxProductTextKeyBytes}
+	params := map[string]any{"id": p.ID, "keys": keys, "all": len(keys) == 0, "limit": maxTexts}
 	count, err := txRows(ctx, tx, getProductTextsMatch+` RETURN count(e) AS total`, params)
 	if err != nil {
 		return nil, err

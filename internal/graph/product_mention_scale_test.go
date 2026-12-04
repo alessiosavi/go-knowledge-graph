@@ -204,9 +204,8 @@ func TestProductMentionReadScale(t *testing.T) {
 		return lookup
 	}
 	counter := countProductReadStatements(t, f.store)
-	measureRead := func(s sample) (ProductDetailWithMentions, ProductMentionRead, time.Duration) {
+	measureRead := func(lookup ProductLookup) (ProductDetailWithMentions, ProductMentionRead, time.Duration) {
 		t.Helper()
-		lookup := lookupFor(s)
 		counter.statements = nil
 		counter.queries = nil
 		counter.durations = nil
@@ -220,25 +219,20 @@ func TestProductMentionReadScale(t *testing.T) {
 		}
 		// Fixture products have no links and need only the direct refs
 		// query before token and candidate reads for mentions.
-		wantStatements := []int{2, 1, 2}
-		if s.product == 0 {
-			// These fixtures have 64 list values plus five scalar codes.
-			wantStatements[2]++
-		}
-		if !slices.Equal(counter.statements, wantStatements) ||
+		if !slices.Equal(counter.statements, []int{2, 1, 2}) ||
 			!slices.Equal(counter.queries[:2], []string{getProductQuery, productRefPagesQuery}) {
-			t.Fatalf("warm read (product and refs, combined index token, mention candidates): statements=%v, want %v", counter.statements, wantStatements)
+			t.Fatalf("warm read (product and refs, combined index token, mention candidates): statements=%v", counter.statements)
 		}
 		return out, read, elapsed
 	}
 	for i := range 5 {
-		measureRead(sample{i % 2, i + 20, i%2 == 0})
+		measureRead(lookupFor(sample{i % 2, i + 20, i%2 == 0}))
 	}
 	var endToEnd, indexLoad, tokenTx, tokenStatement, searchMatch, baseline []time.Duration
 	var partial, raw, eligible int
 	var sawLarge bool
 	for _, sample := range samples {
-		out, read, elapsed := measureRead(sample)
+		out, read, elapsed := measureRead(lookupFor(sample))
 		endToEnd = append(endToEnd, elapsed)
 		indexLoad = append(indexLoad, read.IndexLoad)
 		tokenTx = append(tokenTx, counter.durations[1])

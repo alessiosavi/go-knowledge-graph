@@ -40,6 +40,7 @@ func (c productTextCounts) setParams(params map[string]any) {
 type productTextEdge struct {
 	product, id, key string
 	truncated        bool
+	variantPosition  *int
 }
 
 type productTextProjection struct {
@@ -60,7 +61,9 @@ func (p *productTextProjection) add(record productobs.Record, productID string) 
 			p.idsByText[text.Text] = id
 			p.bytes += len(text.Text)
 		}
-		p.edges = append(p.edges, productTextEdge{product: productID, id: id, key: text.Key, truncated: text.Truncated})
+		p.edges = append(p.edges, productTextEdge{
+			product: productID, id: id, key: text.Key, truncated: text.Truncated, variantPosition: text.VariantPosition,
+		})
 		p.bytes += len(text.Key)
 	}
 	return stats
@@ -112,12 +115,16 @@ func txWriteProductTexts(ctx context.Context, tx neo4j.ManagedTransaction, store
 		batch := projection.edges[start:min(start+productTextBatchSize, len(projection.edges))]
 		rows := make([]map[string]any, 0, len(batch))
 		for _, e := range batch {
-			rows = append(rows, map[string]any{"product": e.product, "id": e.id, "key": e.key, "truncated": e.truncated})
+			var position any
+			if e.variantPosition != nil {
+				position = *e.variantPosition
+			}
+			rows = append(rows, map[string]any{"product": e.product, "id": e.id, "key": e.key, "truncated": e.truncated, "variant_position": position})
 		}
 		created, err := txRows(ctx, tx, `
 UNWIND $rows AS row
 MATCH (p:Product {id:row.product}), (n:ProductText {id:row.id})
-CREATE (p)-[e:HAS_TEXT {key:row.key, truncated:row.truncated}]->(n)
+CREATE (p)-[e:HAS_TEXT {key:row.key, truncated:row.truncated, variant_position:row.variant_position}]->(n)
 RETURN count(e) AS created`, map[string]any{"rows": rows})
 		if err != nil {
 			return fmt.Errorf("create product text edges: %w", err)

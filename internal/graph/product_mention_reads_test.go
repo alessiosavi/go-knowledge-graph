@@ -49,10 +49,17 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 	}
 	t.Run("key cap", func(t *testing.T) {
 		i := &ProductMentionIndex{keys: map[string]productMentionKey{}}
+		owner := &Product{ID: "p"}
 		for n := range 65 {
-			i.keys[fmt.Sprintf("AB%05d", n)] = productMentionKey{product: &Product{ID: "p"}}
+			i.keys[fmt.Sprintf("AB%05d", n)] = productMentionKey{product: owner}
 		}
+		i.keys["AB00064"] = productMentionKey{product: owner, evidence: []ProductMentionEvidence{{Feature: "product_reference", ValueFold: "AB00064"}}}
 		got := i.buildMentionQuery("p", "")
+		if got.keys != 64 || got.droppedKeys != 1 || !got.partial || len(got.batches) != 1 || strings.Contains(got.batches[0], "AB00064") {
+			t.Errorf("variant-free query must use the legacy key cap: %+v", got)
+		}
+		i.keys["AB00064"] = productMentionKey{product: owner, evidence: []ProductMentionEvidence{{Feature: ProductMentionVariantSKU, ValueFold: "AB00064"}}}
+		got = i.buildMentionQuery("p", "")
 		if got.keys != 65 || got.partial || len(got.batches) != 2 || strings.Contains(got.batches[0], "AB00064") ||
 			got.batches[1] != `data.text:"AB00064"` {
 			t.Fatal(got)
@@ -79,8 +86,8 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			i.keys[key] = productMentionKey{product: p, evidence: []ProductMentionEvidence{{ValueFold: fmt.Sprintf("A B C D E F G %05d", n)}}}
 		}
 		got := i.buildMentionQuery("p", "")
-		if got.keys != 64 || got.partial || len(got.batches) != 2 || strings.Count(got.batches[0], "data.text:") != 504 ||
-			strings.Count(got.batches[1], "data.text:") != 72 {
+		if got.keys != 56 || got.droppedKeys != 8 || !got.partial || len(got.batches) != 1 ||
+			strings.Count(got.batches[0], "data.text:") != 504 {
 			t.Fatalf("keys=%d partial=%v batches=%d", got.keys, got.partial, len(got.batches))
 		}
 	})
@@ -92,7 +99,7 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			i.keys[key] = productMentionKey{product: p, evidence: []ProductMentionEvidence{{ValueFold: fmt.Sprintf("%s-%s-%s-%s-%s-%05d", strings.Repeat("A", 38), strings.Repeat("B", 38), strings.Repeat("C", 38), strings.Repeat("D", 38), strings.Repeat("E", 38), n)}}}
 		}
 		got := i.buildMentionQuery("p", "reads")
-		if got.keys != 64 || got.partial || len(got.batches) != 2 {
+		if got.keys >= 64 || got.droppedKeys != 64-got.keys || !got.partial || len(got.batches) != 1 {
 			t.Fatalf("keys=%d partial=%v batches=%d", got.keys, got.partial, len(got.batches))
 		}
 		for _, batch := range got.batches {
@@ -101,6 +108,41 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProductMentionQueryRetainsJoinedVariantSKU(t *testing.T) {
+	const key, spellings = "AB12345678", 128
+	observation := ProductIdentifierObservation{Product: Product{ID: "owner"}, Feature: ProductMentionVariantSKU}
+	for mask := range spellings {
+		var value strings.Builder
+		for i := range len(key) {
+			value.WriteByte(key[i])
+			if i < 7 && mask&(1<<i) != 0 {
+				value.WriteByte('-')
+			}
+		}
+		observation.ItemsFold = append(observation.ItemsFold, productobs.Fold("code", value.String()))
+	}
+	index := BuildProductMentionIndex([]ProductIdentifierObservation{observation})
+	if len(index.Match(key)) != 1 {
+		t.Fatal("fixture has no exact scan match")
+	}
+	got := index.buildMentionQuery("owner", "")
+	if got.keys != 1 || got.droppedKeys != 0 || got.partial || len(got.batches) < 2 ||
+		!strings.HasPrefix(got.batches[0], mentionTerm(key)) {
+		t.Fatalf("expected the joined SKU first and all aliases across batches: keys=%d dropped=%d partial=%v batches=%d",
+			got.keys, got.droppedKeys, got.partial, len(got.batches))
+	}
+	aliases := 0
+	for _, batch := range got.batches {
+		if len(batch) > mentionQueryBytes || strings.Count(batch, "data.text:") > mentionTermLimit {
+			t.Fatalf("oversized batch: bytes=%d", len(batch))
+		}
+		aliases += strings.Count(batch, "(data.text:")
+	}
+	if aliases != spellings-1 {
+		t.Fatalf("emitted %d separator aliases, want %d", aliases, spellings-1)
+	}
 }
 
 func TestProductMentionBudgetAndExcerpt(t *testing.T) {

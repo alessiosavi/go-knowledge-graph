@@ -7,7 +7,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -16,10 +15,6 @@ const (
 	MaxProductTextKeyBytes = 256
 	maxProductTextBytes    = 2048
 )
-
-// Attribute keys may contain any JSON string. Reserve keys longer than the
-// attribute projection allows, so even a caller-supplied key cannot collide.
-var variantTextKeyPrefix = "variant" + strings.Repeat(":", MaxProductTextKeyBytes-len("variant")+1)
 
 //go:embed measure_units.txt
 var productMeasureUnits string
@@ -38,9 +33,10 @@ func productMeasurePattern() *regexp.Regexp {
 
 // ProductText is one projected text and its source key.
 type ProductText struct {
-	Key       string
-	Text      string
-	Truncated bool
+	Key             string
+	Text            string
+	Truncated       bool
+	VariantPosition *int // Zero-based position. Nil denotes an attribute.
 }
 
 // ProductTextStats counts attributes skipped for their value or key length,
@@ -84,8 +80,9 @@ func ProductTexts(record Record) ([]ProductText, ProductTextStats) {
 			}
 		}
 		if len(parts) != 0 {
-			key := variantTextKeyPrefix + strconv.Itoa(position)
-			texts = append(texts, stats.projectText(key, "variant: ", strings.Join(parts, " | ")))
+			text := stats.projectText("variant", "variant: ", strings.Join(parts, " | "))
+			text.VariantPosition = &position
+			texts = append(texts, text)
 		}
 	}
 	return texts, stats

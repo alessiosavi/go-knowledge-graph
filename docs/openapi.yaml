@@ -1753,7 +1753,7 @@ components:
       type: object
       required: [key, text, text_truncated, checked]
       properties:
-        key: { type: string, description: Exact source attribute key or reserved variant key in semantic search evidence. }
+        key: { type: string, description: 'Exact source attribute key, or variant for synthetic variant evidence in semantic search.' }
         text: { type: string, description: Stored text limited to 2048 UTF-8 bytes. }
         text_truncated: { type: boolean, description: The original text exceeded the storage limit. }
         checked: { type: boolean, description: The store and source key are in the active release. }

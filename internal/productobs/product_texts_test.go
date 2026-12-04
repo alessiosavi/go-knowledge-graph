@@ -157,18 +157,17 @@ func TestProductVariantTextProjectionX1(t *testing.T) {
 	if len(got) != 6 || !slices.Equal(got[:2], wantPlain) || stats.Truncated != 1 {
 		t.Fatalf("projection count=%d, stats=%+v", len(got), stats)
 	}
-	if got[2].Text != "variant: 12345 | Small | Implant" || got[3].Text != "variant: Title only" ||
-		got[5].Text != got[2].Text || got[5].Key == got[2].Key {
-		t.Fatalf("variant text contents or identity = %#v, %#v, %#v", got[2], got[3], got[5])
+	for i, position := range []int{0, 1, 3, 4} {
+		text := got[i+2]
+		if text.Key != "variant" || text.VariantPosition == nil || *text.VariantPosition != position {
+			t.Errorf("projection %d = %+v, want variant at position %d", i+2, text, position)
+		}
+	}
+	if got[2].Text != "variant: 12345 | Small | Implant" || got[3].Text != "variant: Title only" || got[5].Text != got[2].Text {
+		t.Fatalf("variant text contents = %#v, %#v, %#v", got[2], got[3], got[5])
 	}
 	if long := got[4]; !long.Truncated || !utf8.ValidString(long.Text) || len(long.Text) != maxProductTextBytes-1 ||
 		!strings.HasPrefix(long.Text, "variant: "+sku+" | ") {
 		t.Fatal("truncated text lost SKU bytes or broke UTF-8")
-	}
-	// Attribute keys are arbitrary JSON strings. Even copying the projection's
-	// source key into the input cannot produce an attribute text with that key.
-	plain.Attributes[got[2].Key] = "attribute with the same spelling"
-	if texts, stats := ProductTexts(plain); !slices.Equal(texts, wantPlain) || stats.SkippedKeys != 1 {
-		t.Fatalf("attribute can take a synthetic source key: %#v, %+v", texts, stats)
 	}
 }

@@ -19,6 +19,43 @@ func TestProductMentionsParityUsage(t *testing.T) {
 	productCLI(t, 2, "usage: gkg products mentions-parity", "products", "mentions-parity", "-summary", "summary.json")
 }
 
+type emptyParityStore struct{}
+
+func (emptyParityStore) ReadProductMentions(_ context.Context, _ graph.ProductMentionSelection,
+	begin func(graph.ProductMentionInput) error, _ func(graph.Chunk) error,
+) error {
+	return begin(graph.ProductMentionInput{Release: "release"})
+}
+
+func (emptyParityStore) GetProductWithMentions(context.Context, graph.ProductLookup) (graph.ProductDetailWithMentions, graph.ProductMentionRead, error) {
+	panic("empty catalogue has no products to read")
+}
+
+func TestProductMentionParityVariantFreeJSON(t *testing.T) {
+	var seq int64
+	report, err := measureProductMentionParity(t.Context(), emptyParityStore{}, parityPinnedSummary{
+		Release: "release", ActivationSeq: &seq,
+	}, parityOracle{pairs: map[parityPairID]productMentionPair{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const recall = `{"expected":0,"found":0,"recall":1,"lost_partial":0,"lost_complete":0,"lost_on_error":0,"extras":0}`
+	const latency = `{"p50_ms":0,"p95_ms":0,"p99_ms":0,"max_ms":0}`
+	const timing = `{"cold_ms":0,"warm":` + latency + `,"all":` + latency + `}`
+	const want = `{"status":"PASS","failures":[],"products":0,"reads":0,"negative_controls":0,"negative_controls_with_extras":0,` +
+		`"pairs":` + recall + `,"entries":` + recall + `,"strata":{"catalogue_code":` + recall + `,"multi_key_product":` + recall +
+		`,"product_reference":` + recall + `,"separator_or_multi_token":` + recall + `},"read_errors":{},` +
+		`"partial_reads":0,"partial_rate":0,"error_rate":0,"raw_saturated":0,"eligible_saturated":0,"dropped_keys":0,` +
+		`"end_to_end":` + timing + `,"index_load":` + timing + `,"search_match":` + timing + `}`
+	if string(wire) != want {
+		t.Fatalf("variant-free report differs from the legacy wire shape\n got: %s\nwant: %s", wire, want)
+	}
+}
+
 func TestProductMentionsParity(t *testing.T) {
 	st, _, query := productTestDB(t)
 	ctx := t.Context()
