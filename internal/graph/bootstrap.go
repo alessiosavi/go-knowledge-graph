@@ -34,6 +34,7 @@ var uniqueConstraints = []struct {
 	// text_bytes sums the bytes of those distinct texts and all edge keys.
 	{"ProductStore", "store"},
 	{"Product", "id"},
+	{"ProductVariant", "id"},
 	{"ProductRef", "id"},
 	{"ProductText", "id"},
 	{"TextVec", "id"},
@@ -87,6 +88,8 @@ var secondaryIndexes = []struct {
 	{"ProductStore", []string{"store"}},
 	{"ProductStore", []string{"domain"}},
 	{"Product", []string{"id"}},
+	{"ProductVariant", []string{"id"}},
+	{"ProductVariant", []string{"store"}},
 	{"ProductRef", []string{"id"}},
 	{"Product", []string{"store", "product_id"}},
 	{"Product", []string{"domain"}},

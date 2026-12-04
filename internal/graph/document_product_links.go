@@ -21,7 +21,7 @@ UNWIND $ids AS id
 WITH DISTINCT id
 MATCH (d:Document {id:id})
 OPTIONAL MATCH (d)-[:REFS]->(a:ProductRef) WHERE d.status = 'done'
-OPTIONAL MATCH (p:Product {id:a.id})
+WITH *, a.id AS lookup_id` + resolveProductID + `
 RETURN id, d.status AS status, d.domain AS domain, d.source AS source,
        d.source_kind AS source_kind, d.final_url AS final_url,
        collect(DISTINCT CASE WHEN p IS NULL THEN null ELSE
@@ -71,11 +71,11 @@ func (s *Store) DocumentProductLinks(ctx context.Context, docIDs []string) (map[
 }
 
 const productLinkDisplaysQuery = `
-UNWIND $ids AS id
-MATCH (p:Product {id:id})
+UNWIND $ids AS lookup_id` + resolveProductID + `
+WHERE p IS NOT NULL
 MATCH (s:ProductStore {store:p.store})
 WHERE s.domain IS NOT NULL
-RETURN p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS domain, s.domain AS store_domain,
+RETURN lookup_id, p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS domain, s.domain AS store_domain,
        p.title AS title, p.brand AS brand, p.link AS link`
 
 // ProductLinkDisplay carries the product and the store's current domain binding.
@@ -85,7 +85,8 @@ type ProductLinkDisplay struct {
 }
 
 // ProductLinkDisplays fills in display rows for inferred owners when the
-// display leg hit its cap. Only current products in bound stores are returned.
+// display leg hit its cap. The map uses the requested graph ID as its key.
+// Only current products in bound stores are returned.
 func (s *Store) ProductLinkDisplays(ctx context.Context, ids []string) (map[string]ProductLinkDisplay, error) {
 	rows, err := s.runRead(ctx, productLinkDisplaysQuery, map[string]any{"ids": ids})
 	if err != nil {
@@ -94,7 +95,7 @@ func (s *Store) ProductLinkDisplays(ctx context.Context, ids []string) (map[stri
 	products := make(map[string]ProductLinkDisplay, len(rows))
 	for _, row := range rows {
 		p := readProductLinkRow(row)
-		products[p.ID] = ProductLinkDisplay{Product: p, StoreDomain: getString(row, "store_domain")}
+		products[getString(row, "lookup_id")] = ProductLinkDisplay{Product: p, StoreDomain: getString(row, "store_domain")}
 	}
 	return products, nil
 }

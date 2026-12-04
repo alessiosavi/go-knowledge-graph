@@ -3,9 +3,6 @@ package graph
 import (
 	"context"
 	"fmt"
-	"strings"
-
-	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 type ProductCards struct {
@@ -46,10 +43,9 @@ CALL {
 CALL {
     WITH release_id
     UNWIND $products AS wanted
-    WITH release_id, wanted.id AS id, wanted.store AS store, wanted.product_id AS product_id
-    MATCH (p:Product {id:id})
-    WITH p, release_id, store, product_id
-    WHERE p.store = store AND p.product_id = product_id AND p.domain = $domain
+    WITH release_id, wanted.id AS lookup_id, wanted.store AS lookup_store, wanted.product_id AS lookup_product_id` + resolveProductID + `
+    WHERE ` + productLookupSourceMatches + ` AND p.domain = $domain
+    WITH DISTINCT p, release_id
     OPTIONAL MATCH (p)-[e:HAS_FEATURE]->(f:FeatureRev)
     WHERE e.release_id = release_id
     WITH p, f, e ORDER BY f.id, e.source_key
@@ -61,18 +57,22 @@ CALL {
 RETURN release_id, activation_seq, stores, cards`
 
 // ProductCards reads active evidence and domain store watermarks in one snapshot.
-// Cards are keyed by full source product ID. Missing and out-of-domain IDs are omitted.
+// Cards are keyed by the owner's source product ID, including for variant lookups.
+// Missing and out-of-domain IDs are omitted.
 func (s *Store) ProductCards(ctx context.Context, domain string, productIDs []string, maxFeatures int) (ProductCards, error) {
 	products := make([]map[string]any, 0, len(productIDs))
 	seen := make(map[string]bool, len(productIDs))
 	for _, productID := range productIDs {
-		store, _, ok := strings.Cut(productID, ":")
-		if !ok || store == "" || seen[productID] {
+		if seen[productID] {
 			continue
 		}
 		seen[productID] = true
+		id, store, sourceID, err := resolveProductLookup(ProductLookup{ID: productID})
+		if err != nil {
+			continue
+		}
 		products = append(products, map[string]any{
-			"id": productobs.ProductID(store, productID), "store": store, "product_id": productID,
+			"id": id, "store": store, "product_id": sourceID,
 		})
 	}
 	rows, err := s.runRead(ctx, productCardsQuery, map[string]any{

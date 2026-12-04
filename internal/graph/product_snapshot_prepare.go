@@ -14,6 +14,7 @@ import (
 
 const (
 	maxProductImportEdges     = 60000
+	maxProductStoreVariants   = 50000
 	maxProductImportPropBytes = 64 << 20
 	maxProductReportDetails   = 1000
 )
@@ -27,6 +28,7 @@ type ProductImportReport struct {
 	Error                string                    `json:"error,omitempty"`
 	ProductCount         int                       `json:"product_count"`
 	EdgeCount            int                       `json:"edge_count"`
+	VariantCount         int                       `json:"variant_count,omitempty"`
 	PropertyBytes        int                       `json:"property_bytes"`
 	TextCount            int                       `json:"text_count"`
 	TextEdgeCount        int                       `json:"text_edge_count"`
@@ -67,16 +69,19 @@ func (r *ProductImportReport) RejectionError() error {
 }
 
 type productReplacement struct {
-	products []map[string]any
-	edges    []map[string]any
-	texts    productTextProjection
+	products      []map[string]any
+	variants      []map[string]any
+	variantOwners map[string]string
+	edges         []map[string]any
+	texts         productTextProjection
 }
 
 func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, source io.Reader, domain, rev string,
 	registry *productobs.Registry, release *productobs.Release, report *ProductImportReport) (productReplacement, error) {
-	var batch productReplacement
+	batch := productReplacement{variantOwners: make(map[string]string)}
 	report.UnmappedKeys = make(map[string]int)
 	report.ParseStatus = make(map[string]map[string]int)
+	productIDs := make(map[string]bool)
 	var changedInput bool
 	digest, err := productobs.ScanImportRecords(ctx, source, input.Store, func(_ int, _ error) {
 		changedInput = true
@@ -90,6 +95,29 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 		props := productRecordProperties(record, domain)
 		id := props["id"].(string)
 		propBytes := productPropertyBytes(props)
+		if owner := batch.variantOwners[id]; owner != "" && owner != id {
+			report.Reject(line, errors.New("product_id conflicts with a variant of another product"))
+			return report.RejectionError()
+		}
+		productIDs[id] = true
+		for position, variant := range record.Variants {
+			if len(batch.variants) == maxProductStoreVariants {
+				return rejectVariantStoreCap(report, line, "snapshot exceeds 50,000 variants")
+			}
+			variantID := productobs.ProductID(record.Store, variant.ID)
+			if batch.variantOwners[variantID] != "" || (productIDs[variantID] && variantID != id) {
+				report.Reject(line, fmt.Errorf("variants[%d].id conflicts with another product or variant", position))
+				return report.RejectionError()
+			}
+			batch.variantOwners[variantID] = id
+			variantProps := map[string]any{
+				"id": variantID, "store": record.Store, "variant_id": variant.ID, "owner": id,
+				"position": int64(position), "title": variant.Title, "option": variant.Option, "sku": variant.SKU, "link": variant.Link,
+			}
+			batch.variants = append(batch.variants, variantProps)
+			propBytes += productPropertyBytes(variantProps)
+		}
+		report.VariantCount = len(batch.variants)
 		report.PropertyBytes += propBytes
 		for sourceKey := range record.Attributes {
 			if _, mapped := registry.Lookup(record.Store, sourceKey); !mapped {
@@ -108,8 +136,7 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 			propBytes += edgeBytes
 			report.PropertyBytes += edgeBytes
 			if report.PropertyBytes > maxProductImportPropBytes {
-				report.Reject(line, errors.New("replacement properties exceed 64 MiB"))
-				return report.RejectionError()
+				return rejectProductPropertyCap(report, line)
 			}
 			batch.edges = append(batch.edges, edge)
 			report.EdgeCount++
@@ -126,8 +153,7 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 			report.ParseStatus[obs.Feature][status]++
 		}
 		if report.PropertyBytes > maxProductImportPropBytes {
-			report.Reject(line, errors.New("replacement properties exceed 64 MiB"))
-			return report.RejectionError()
+			return rejectProductPropertyCap(report, line)
 		}
 		props["prop_bytes"] = int64(propBytes)
 		batch.products = append(batch.products, props)
@@ -150,6 +176,20 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 		return productReplacement{}, errors.New("records changed after preflight")
 	}
 	return batch, report.RejectionError()
+}
+
+func rejectProductPropertyCap(report *ProductImportReport, line int) error {
+	const reason = "replacement properties exceed 64 MiB"
+	if report.VariantCount > 0 {
+		return rejectVariantStoreCap(report, line, reason)
+	}
+	report.Reject(line, errors.New(reason))
+	return report.RejectionError()
+}
+
+func rejectVariantStoreCap(report *ProductImportReport, line int, reason string) error {
+	report.Reject(line, errors.New(reason))
+	return &ProductMutationError{Status: "store_cap", cause: report.RejectionError()}
 }
 
 func validateProductObservations(observations []productobs.Observation) error {

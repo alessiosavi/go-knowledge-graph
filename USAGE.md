@@ -271,6 +271,10 @@ to detection. A submission that repeats or inherits the stored set skips both
 checks, so its domain comes from detection or the previous version even if a
 store has since been unbound or rebound.
 
+Refs can name a product or one of its variants. A ref to a variant resolves
+to the owning product when the document is read. A manual that names both
+the product and its variants links to that product once.
+
 The refs are kept as a set, so order and repetition across submissions do
 not matter:
 
@@ -1690,7 +1694,7 @@ gkg products unbind example.test
 the active release. Memgraph's `--query-execution-timeout-sec` must be 0
 (unlimited) or at least 300 seconds. The pinned Memgraph 3.14.0 image defaults
 to 600 seconds. The CLI checks the input before writing and replaces all
-products, feature edges, the text projection and the snapshot watermark in
+products, variants, feature edges, the text projection and the snapshot watermark in
 one transaction. A rejected row refuses the whole snapshot. Limits are
 10,000 product rows, 60,000 released edges, 64 KiB per row, 512 attributes per
 row and 64 MiB of replacement properties. Each released observation may have
@@ -1702,16 +1706,36 @@ Property bytes include names and stored values, including folded values.
 The text projection has two separate per-store budgets of 200,000 text edges
 and 64 MiB for distinct texts plus the raw source keys on their edges.
 
+An A1 record may include `variants`, an ordered array of up to 256 objects.
+Each object has exactly the five string fields shown below. The `id` starts
+with the record's store and a colon followed by a non-empty suffix. All five
+fields are capped at 1 KiB each. The four descriptive fields can be empty.
+
+```json
+{"id":"example.test:42-small","title":"Implant kit, small","option":"Small","sku":"KIT-S","link":""}
+```
+
+Variant IDs must be unique within the snapshot. A variant may share its own
+product's ID. A variant ID that matches another product's ID rejects the
+snapshot. The store limit is 50,000 variants, and their properties count
+toward the 64 MiB replacement budget. Omit `variants` or pass `[]` for a
+product with no variants. A replacement snapshot can move a variant between
+products or remove it.
+The graph stores each member as a `ProductVariant` node with a `HAS_VARIANT`
+edge from its owner. Store and domain product counts count the owners.
+
 Use a positive sequence strictly above the last admitted sequence and any
 wipe sequence. A byte-identical file for the same release prints `unchanged`
-when that materialization is still intact. Every successful import advances
+when that materialization is still intact. Missing variants, extra variants,
+and incorrect ownership trigger a full replacement. Every successful import advances
 `seen_seq`. Standard imports also stamp the current activation and clear the
 last push or delete marker.
 A drop of more than 10% in the product count requires `-allow-shrink`.
 
 Use `-texts-only` to backfill or repair texts for the live snapshot. The import
 transaction checks that the file digest, release, and product and released
-edge counts match and that the live snapshot is newer than the wipe sequence.
+edge counts match, that variant IDs and ownership edges match exactly, and
+that the live snapshot is newer than the wipe sequence.
 A mismatch rejects the import. A successful run advances `seen_seq` and
 updates the text projection if needed, preserving products, feature edges
 and all other store metadata.
@@ -1719,6 +1743,7 @@ and all other store metadata.
 The private JSON report records the requested and previous counts, digest,
 override, rejection details, unmapped keys, conflicts and parse status counts
 by feature. Rejection and unmapped-key details are each capped at 1,000.
+`variant_count` is present when the snapshot has variants.
 It also records `text_count` (distinct texts), `text_edge_count` (links from
 products to texts), `text_bytes`, `texts_skipped` (empty or bare numeric or
 measurement values), `texts_skipped_key` (keys over 256 bytes) and
@@ -1742,14 +1767,16 @@ for a JSON report or to approve a shrink.
 
 `products delete-store` is an owner-only operation. Run it with graph write
 credentials only when wiping a store is intended. It removes all products,
-their edges and the store's attribute texts (`ProductText` nodes) and retains
-the binding, setting `wiped_seq` to `seen_seq`, the product and edge counts
-and the text ledger (`text_count`, `text_edge_count`, `text_bytes`) to zero
-and clearing `text_version`. It clears `snapshot_digest`, `release_id`
+their variants and edges, and the store's attribute texts (`ProductText`
+nodes). It retains the binding, sets `wiped_seq` to `seen_seq` and resets the
+product, variant and edge counts and the text ledger (`text_count`,
+`text_edge_count`, `text_bytes`) to zero. It clears `text_version`,
+`snapshot_digest`, `release_id`
 and `imported_at` while retaining `snapshot_seq` and `seen_seq`. The next
 import must use a sequence higher than `wiped_seq`.
 The wipe also clears the materialization stamp and last event marker.
-`products unbind` removes a store's domain binding once it has zero products.
+`products unbind` removes a store's domain binding once it has zero products
+and clears any remaining variant nodes for the store.
 It advances the bound domain's guard counter and accepts any domain operation
 state, including `incomplete`. A new `products release create` can bind that
 store again. The store keeps its sequence floor across unbind and rebind.
@@ -1768,10 +1795,16 @@ a non-empty suffix. The push envelope allows 128 KiB and the embedded
 record uses the same row and projection limits as a snapshot import.
 A push replaces the product properties, released observations and attribute
 texts (`HAS_TEXT` edges) for that ID and deletes texts no product uses any
-more. A remove deletes that product, its edges and its now-unused texts. A push
+more. A remove deletes that product, its variants, its edges and its now-unused texts. A push
 never marks a store's text projection complete (`text_version`); only an import
 does. Remove any legacy `store:` IDs
 by omitting them from a full import.
+
+Use a snapshot import to write variants. A push with a nonempty `variants`
+array is rejected. A push targeting a live variant of another product or a
+product that owns variants returns `variant_conflict`. These refusals leave
+the store sequence unchanged. To remove an owner and its variants, use the
+owner's product ID.
 
 Use one increasing positive int64 sequence for all imports, pushes and
 removals in each store. Each line commits in its own transaction in file order.
@@ -1779,7 +1812,7 @@ Processing stops at the first error. Earlier successes stay committed.
 After any release activation, re-import **every store** at a higher sequence
 before pushing or removing products. The activation sequence is global. A
 wiped store also needs a new import before pushing or removing products.
-Each push recounts the store's products, edges and bytes inside its
+Each push recounts the store's products, variants, edges and bytes inside its
 transaction, bounded by the 10,000-product and 60,000-edge caps, and updates
 the text ledger by delta, bounded by the 200,000 text-edge and 64 MiB text
 budgets.
@@ -1792,6 +1825,8 @@ budgets.
 | 5 | `release_changed`, `release_not_materialized`, `store_not_bound`, `store_cap` | Check the active release and binding, materialize the store, or reduce its size as indicated. `store_cap` also covers the text budgets (200,000 text edges, 64 MiB of text per store). |
 | 5 | `retry` | A concurrent writer held a fence. Retry the same event after that write finishes. |
 | 5 | `reimport_required` | A product is missing its projected byte count. Re-import the store at a sequence above its `seen_seq`. |
+| 5 | `variant_conflict` | The ID targets a live variant of another product or an owner with variants. Use a snapshot import. |
+| 1 | `invalid_record` | The push record includes variants. Use a snapshot import. |
 | 1 | `unknown_outcome` | The write timed out or its commit could not be confirmed. |
 | 1 | Other errors | Input validation, including an invalid `seq` in a push JSONL line, or file or graph errors. |
 | 2 | Usage error | Check the required arguments and use a positive int64 for `products remove -seq`. |
@@ -1829,12 +1864,14 @@ the CLI.
 | 200 | `created`, `updated`, `deleted`, `absent` | The event applied and advanced the watermark, including removal of an already absent product. |
 | 200 | `duplicate` | The sequence, operation and product ID match the latest event. |
 | 400 | `invalid_request` | Correct the request, record, source ID or sequence. |
+| 400 | `invalid_record` | The PUT record includes variants. Use a snapshot import. |
 | 401 / 403 | Edge authentication / origin guard | Supply Basic credentials and send from the same origin or from a command-line client. |
 | 404 | `store_error` | The store reported a missing resource. |
 | 409 | `stale`, `seq_conflict` | The sequence is below the watermark, at or below the wipe floor, or belongs to a different event. The response includes `seen_seq`. |
 | 409 | `release_changed`, `release_not_materialized`, `store_not_bound`, `store_cap` | Check the active release and binding, materialize the store, or reduce its size as indicated. |
 | 409 | `retry` | A concurrent writer held a fence. Retry the same event after that write finishes. |
 | 409 | `reimport_required` | A product is missing its projected byte count. Re-import the store above its `seen_seq`. |
+| 409 | `variant_conflict` | The ID targets a live variant of another product or an owner with variants. Use a snapshot import. |
 | 413 | `body_too_large` | The body exceeds the cap. The edge can return its own 413 response. |
 | 500 | `store_error` | The store reported an unexpected failure. |
 | 503 | `unknown_outcome` | The write timed out or its commit could not be confirmed. |
@@ -1851,7 +1888,8 @@ current product with `GET /v1/products/{id}`,
 After a release activation, `release_not_materialized` (HTTP 409, CLI exit 5)
 takes precedence over `duplicate`. Re-import at a higher sequence and
 reconcile by reading the current product. `GET /v1/products/stores` shows
-`seen_seq`, `materialized_activation_seq` and `pushed_at`. To correct an
+`seen_seq`, `materialized_activation_seq`, `pushed_at`, and `variant_count`
+when present. To correct an
 applied push, send the corrected record or a full snapshot at a higher sequence.
 
 ### Product rollout runbook (P8)
@@ -1886,14 +1924,24 @@ with its store prefix. This returns HTTP 200 for an existing product and HTTP
 404 for a missing product. A bare `product_id` requires `store`, which supplies
 the prefix.
 
+All three ID forms also accept a variant ID. REST and MCP resolve it to the
+owner, with `selected_variant` set to the variant's store-prefixed source ID.
+Product detail includes `variants` in snapshot order. Each entry has
+`product_id`, `title`, `option`, `sku`, and `link`. An exact product ID takes
+precedence over a variant with the same ID. Agent `get_product` may trim
+variant details and omit `selected_variant` to retain the first page. It
+reports the number trimmed as `variants_truncated` when the count fits.
+An answer can accept variant IDs in `context.product_ids` and returns the
+owner's product card when the lookup supplies evidence for the answer.
+
 Both lookups return product metadata and a `features` array with raw
 observations and their feature revisions. Feature edges appear only when
 their release ID matches the active release. After activation, a product
 can have an empty feature array until its store is imported for that release.
 
 Both REST lookups and MCP and agent `get_product` return `pages` with up to
-three live `done` documents. Explicit product refs associate documents from
-any domain, including for products with no valid link. Exact URL matches and
+three live `done` documents. Explicit refs to the product or its variants
+associate documents from any domain, including for products with no valid link. Exact URL matches and
 page-key matches use the store's bound domain. Explicit refs come first,
 followed by exact URLs and then page keys. The page-key tier runs while fewer
 than three page identities are selected. Each tier sorts by newest `updated_at`,
@@ -1933,9 +1981,9 @@ a hyphen or underscore. Common web extensions are stripped. A key shared by
 multiple products in the same bound domain supplies no page-key associations.
 For URL-shaped sources, the inferred match uses exact URL equality.
 
-Explicit refs use the product's stable anchor ID and survive re-imports and
-pushes. The URL and page-key tiers scan candidates in the store's bound
-domain.
+Explicit refs use stable anchor IDs and survive re-imports and pushes. The
+URL and page-key tiers use the owner's link and scan candidates in the
+store's bound domain.
 
 Use the read-only pages report to check coverage for imported product
 snapshots before rollout. It counts products with zero, one, or multiple

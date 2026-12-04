@@ -70,15 +70,16 @@ MATCH (d:Document {domain:$domain})
 WHERE d.status = 'done'`
 
 const productPageRefDocuments = `
-WITH a MATCH (a)<-[:REFS]-(d:Document)
+MATCH (a)<-[:REFS]-(d:Document)
 WHERE d.status = 'done'`
 
 const productPageFields = `d.id AS id, d.title AS title, d.source AS source, d.source_kind AS source_kind,
        d.final_url AS final_url, d.updated_at AS updated_at`
 
 const productRefPagesQuery = `
-MATCH (a:ProductRef {id:$id})` + productPageRefDocuments + `
+WITH $id AS owner_id` + productOwnerRefs + productPageRefDocuments + `
   AND ($scope = '' OR d.domain = $scope)
+WITH DISTINCT d
 RETURN ` + productPageFields + `
 ORDER BY d.updated_at DESC, d.id`
 
@@ -346,9 +347,8 @@ type productForPagesReport struct {
 }
 
 const productPageRefsReportQuery = `
-UNWIND $ids AS id
-MATCH (a:ProductRef {id:id})` + productPageRefDocuments + `
-RETURN a.id AS id, d.source AS source, d.source_kind AS source_kind`
+UNWIND $ids AS owner_id` + productOwnerRefs + productPageRefDocuments + `
+RETURN DISTINCT owner.id AS id, d.source AS source, d.source_kind AS source_kind`
 
 type productPageSources map[productPageSource]struct{}
 

@@ -363,9 +363,9 @@ func (*scopeProductStore) ListProductFeatures(context.Context) (graph.ProductFea
 }
 
 func (*scopeProductStore) ListProductStores(context.Context) (graph.ProductStores, error) {
-	return graph.ProductStores{Stores: []graph.ProductStoreWatermark{
-		{Store: "root-store", Domain: "guides"},
-		{Store: "child-store", Domain: "guide-a"},
+	return graph.ProductStores{Stores: []graph.ProductStoreSummary{
+		{ProductStoreWatermark: graph.ProductStoreWatermark{Store: "root-store", Domain: "guides"}},
+		{ProductStoreWatermark: graph.ProductStoreWatermark{Store: "child-store", Domain: "guide-a"}},
 	}}, nil
 }
 

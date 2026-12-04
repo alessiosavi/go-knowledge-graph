@@ -180,11 +180,15 @@ func (s *Store) FindProductsBudget(ctx context.Context, req ProductSearchRequest
 		releaseID := *stores.ActiveReleaseID
 		// Hash the ordered scoped watermark set. In addition to snapshot_seq,
 		// include seen_seq (no-op imports) and wiped_seq (wipes keep snapshot_seq).
+		watermarks := make([]ProductStoreWatermark, 0, len(stores.Stores))
+		for _, store := range stores.Stores {
+			watermarks = append(watermarks, store.ProductStoreWatermark)
+		}
 		data, _ := json.Marshal(struct {
 			Domain     string
 			Activation int64
 			Stores     []ProductStoreWatermark
-		}{req.Domain, activation, stores.Stores})
+		}{req.Domain, activation, watermarks})
 		snapshot := productDigest(data)
 		// Use a fixed-width digest of the release ID in the opaque cursor.
 		releaseKey := productDigest([]byte(releaseID))

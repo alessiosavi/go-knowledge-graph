@@ -86,3 +86,26 @@ func TestProductTextReadMCP(t *testing.T) {
 		}
 	}
 }
+
+func TestProductVariantLookupR4cMCP(t *testing.T) {
+	st := graphtest.ProductVariantSnapshot(t)
+	session := connectServer(t, NewServer(config.Config{}, st, nil))
+	for _, tc := range []struct{ id, selected string }{
+		{graphtest.VariantMember, graphtest.VariantMember},
+		{graphtest.VariantOwner, ""},
+	} {
+		r := callTool(t, session, "get_product", map[string]any{"product_id": tc.id})
+		wire, err := json.Marshal(r.StructuredContent)
+		var out struct {
+			ProductID string `json:"product_id"`
+			Selected  string `json:"selected_variant"`
+			Variants  []struct {
+				ProductID string `json:"product_id"`
+			} `json:"variants"`
+		}
+		if err != nil || r.IsError || json.Unmarshal(wire, &out) != nil || out.ProductID != graphtest.VariantOwner ||
+			out.Selected != tc.selected || len(out.Variants) != 1 || out.Variants[0].ProductID != graphtest.VariantMember {
+			t.Errorf("get_product %s: %+v %s (%v)", tc.id, r, wire, err)
+		}
+	}
+}

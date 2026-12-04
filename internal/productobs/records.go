@@ -15,6 +15,11 @@ type Record struct {
 	ProductID, Store, Title, Brand, Category, Subcategory, Link string
 	ProductType                                                 *string
 	Attributes                                                  map[string]string
+	Variants                                                    []Variant
+}
+
+type Variant struct {
+	ID, Title, Option, SKU, Link string
 }
 
 // ReadRecords validates A1 JSONL records and rejects duplicate product IDs.
@@ -78,7 +83,7 @@ func ProductStoreFromID(id string) (string, error) {
 
 func parseRecordWithCaps(raw []byte, capped bool) (Record, error) {
 	var record Record
-	obj, err := readObject(raw, "store product_id title brand category subcategory product_type link attributes page_specs")
+	obj, err := readObject(raw, "store product_id title brand category subcategory product_type link attributes page_specs", "variants")
 	if err != nil {
 		return record, err
 	}
@@ -137,7 +142,59 @@ func parseRecordWithCaps(raw []byte, capped bool) (Record, error) {
 	if err := validatePageSpecs(obj["page_specs"]); err != nil {
 		return record, fmt.Errorf("page_specs: %w", err)
 	}
+	if rawVariants := obj["variants"]; rawVariants != nil {
+		record.Variants, err = parseVariants(rawVariants, record.Store)
+		if err != nil {
+			return record, err
+		}
+	}
 	return record, nil
+}
+
+func parseVariants(raw jsontext.Value, store string) ([]Variant, error) {
+	items, err := readArray(raw)
+	if err != nil {
+		return nil, fmt.Errorf("variants: %w", err)
+	}
+	const maxVariants = 256
+	if len(items) > maxVariants {
+		return nil, errors.New("variants: record exceeds 256 variants")
+	}
+	var variants []Variant
+	seen := make(map[string]bool, len(items))
+	for i, item := range items {
+		var variant Variant
+		obj, err := readObject(item, "id title option sku link")
+		if err != nil {
+			return nil, fmt.Errorf("variants[%d]: %w", i, err)
+		}
+		for _, field := range []struct {
+			name string
+			dest *string
+		}{
+			{"id", &variant.ID}, {"title", &variant.Title}, {"option", &variant.Option},
+			{"sku", &variant.SKU}, {"link", &variant.Link},
+		} {
+			value, ok := readString(obj[field.name])
+			if !ok {
+				return nil, fmt.Errorf("variants[%d].%w", i, fieldError(field.name))
+			}
+			if len(value) > MaxImportIdentityBytes {
+				return nil, fmt.Errorf("variants[%d].%s value exceeds 1 KiB", i, field.name)
+			}
+			*field.dest = value
+		}
+		if prefix, err := ProductStoreFromID(variant.ID); err != nil || prefix != store {
+			return nil, fmt.Errorf("variants[%d].id must have the record store prefix and a non-empty suffix", i)
+		}
+		id := ProductID(store, variant.ID)
+		if seen[id] {
+			return nil, fmt.Errorf("variants[%d].id is a duplicate variant id", i)
+		}
+		seen[id] = true
+		variants = append(variants, variant)
+	}
+	return variants, nil
 }
 
 func validatePageSpecs(raw jsontext.Value) error {

@@ -98,7 +98,7 @@ func (s *Store) writeProductSnapshot(ctx context.Context, input ProductSnapshotI
 
 	params := map[string]any{"release": input.Release, "store": input.Store, "domain": domain, "seq": input.Seq,
 		"digest": report.SnapshotDigest, "products": int64(len(batch.products)), "edges": int64(len(batch.edges)),
-		"at": time.Now().UTC().Format(timeLayout), "bytes": int64(report.PropertyBytes)}
+		"at": time.Now().UTC().Format(timeLayout), "bytes": int64(report.PropertyBytes), "variants": int64(report.VariantCount)}
 	pointer, err := txRows(ctx, tx, `
 MATCH (m:GkgMeta {id:'product_release',value:$release})
 WITH m, m.touched AS prior
@@ -155,6 +155,12 @@ RETURN s.domain AS domain, coalesce(s.seen_seq, s.snapshot_seq, 0) AS seen_seq,
 	}
 	unchanged := getString(store, "digest") == report.SnapshotDigest && getString(store, "release") == input.Release &&
 		seq > wiped && report.PreviousProductCount == len(batch.products) && getInt(store, "edges") == len(batch.edges)
+	if unchanged {
+		unchanged, err = txSnapshotVariantsMatch(ctx, tx, input.Store, batch.variantOwners)
+		if err != nil {
+			return err
+		}
+	}
 	if input.TextsOnly && !unchanged {
 		return fmt.Errorf("%w: -texts-only requires an unchanged snapshot for store %q; the live store does not match this snapshot",
 			ErrProductData, input.Store)
@@ -182,7 +188,7 @@ RETURN s.domain AS domain, coalesce(s.seen_seq, s.snapshot_seq, 0) AS seen_seq,
 	if !input.TextsOnly {
 		params["act"], _ = pointer[0].Get("activation_seq")
 		if err := txRun(ctx, tx, `MATCH (s:ProductStore {store:$store})
-SET s.materialized_activation_seq=$act, s.prop_bytes=$bytes,
+SET s.materialized_activation_seq=$act, s.prop_bytes=$bytes, s.variant_count=$variants,
     s.last_event_op=null, s.last_event_product_id=null, s.last_event_seq=null`, params); err != nil {
 			return err
 		}
@@ -213,15 +219,53 @@ SET s.materialized_activation_seq=$act, s.prop_bytes=$bytes,
 }
 
 const deleteStoreProducts = `MATCH (p:Product {store:$store}) DETACH DELETE p`
+const deleteStoreVariants = `MATCH (v:ProductVariant {store:$store}) DETACH DELETE v`
+
+func txDeleteStoreProducts(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any) error {
+	if err := txRun(ctx, tx, deleteStoreVariants, params); err != nil {
+		return fmt.Errorf("delete store variants: %w", err)
+	}
+	return txRun(ctx, tx, deleteStoreProducts, params)
+}
+
+func txSnapshotVariantsMatch(ctx context.Context, tx neo4j.ManagedTransaction, store string, owners map[string]string) (bool, error) {
+	rows, err := txRows(ctx, tx, `MATCH (v:ProductVariant {store:$store})
+OPTIONAL MATCH (p)-[e:HAS_VARIANT]->(v)
+WITH v, count(e) AS edges, min(CASE WHEN p:Product THEN p.id END) AS owner
+RETURN v.id AS id, v.owner AS recorded_owner, owner, edges`, map[string]any{"store": store})
+	if err != nil || len(rows) != len(owners) {
+		return false, err
+	}
+	for _, row := range rows {
+		owner, ok := owners[getString(row, "id")]
+		if !ok || getString(row, "owner") != owner || getString(row, "recorded_owner") != owner || getInt(row, "edges") != 1 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
 
 func txReplaceProducts(ctx context.Context, tx neo4j.ExplicitTransaction, params map[string]any, batch productReplacement) error {
-	if err := txRun(ctx, tx, deleteStoreProducts, params); err != nil {
+	if err := txDeleteStoreProducts(ctx, tx, params); err != nil {
 		return fmt.Errorf("delete previous snapshot: %w", err)
 	}
 	for start := 0; start < len(batch.products); start += 512 {
 		rows := batch.products[start:min(start+512, len(batch.products))]
 		if err := txRun(ctx, tx, `UNWIND $rows AS props CREATE (p:Product) SET p=props`, map[string]any{"rows": rows}); err != nil {
 			return fmt.Errorf("create snapshot products: %w", err)
+		}
+	}
+	for start := 0; start < len(batch.variants); start += 512 {
+		rows := batch.variants[start:min(start+512, len(batch.variants))]
+		created, err := txRows(ctx, tx, `UNWIND $rows AS props
+MATCH (p:Product {id:props.owner})
+CREATE (p)-[:HAS_VARIANT]->(v:ProductVariant) SET v=props
+RETURN count(v) AS created`, map[string]any{"rows": rows})
+		if err != nil {
+			return fmt.Errorf("create snapshot variants: %w", err)
+		}
+		if len(created) != 1 || getInt(created[0], "created") != len(rows) {
+			return fmt.Errorf("missing product when creating snapshot variants")
 		}
 	}
 	if err := txCreateProductEdges(ctx, tx, batch.edges); err != nil {
@@ -283,7 +327,7 @@ func (s *Store) DeleteProductStore(ctx context.Context, store string) error {
 		rows, err := txRows(ctx, tx, `
 MATCH (s:ProductStore {store:$store})
 WHERE s.domain IS NOT NULL
-SET s.wiped_seq=coalesce(s.seen_seq, s.snapshot_seq, 0), s.product_count=0, s.edge_count=0,
+SET s.wiped_seq=coalesce(s.seen_seq, s.snapshot_seq, 0), s.product_count=0, s.edge_count=0, s.variant_count=0,
     s.snapshot_digest=null, s.release_id=null, s.imported_at=null, s.prop_bytes=0,
     s.text_version=null, s.text_count=0, s.text_edge_count=0, s.text_bytes=0,
     s.materialized_activation_seq=null, s.last_event_op=null, s.last_event_product_id=null, s.last_event_seq=null
@@ -294,7 +338,7 @@ RETURN s.store`, params)
 		if len(rows) == 0 {
 			return fmt.Errorf("%w: store %q has no binding", ErrProductData, store)
 		}
-		if err := txRun(ctx, tx, deleteStoreProducts, params); err != nil {
+		if err := txDeleteStoreProducts(ctx, tx, params); err != nil {
 			return err
 		}
 		return txRun(ctx, tx, `MATCH (n:ProductText {store:$store}) DETACH DELETE n`, params)
@@ -321,6 +365,9 @@ RETURN s.domain AS domain, (coalesce(s.product_count, 0)>0 OR EXISTS { MATCH (:P
 		if err := txBumpProductDomainGuard(ctx, tx, store, getString(rows[0], "domain")); err != nil {
 			return err
 		}
-		return txRun(ctx, tx, `MATCH (s:ProductStore {store:$store}) SET s.domain=null`, params)
+		if err := txRun(ctx, tx, `MATCH (s:ProductStore {store:$store}) SET s.domain=null, s.variant_count=0`, params); err != nil {
+			return err
+		}
+		return txRun(ctx, tx, deleteStoreVariants, params)
 	})
 }

@@ -70,8 +70,10 @@ func writeProductMutation(w http.ResponseWriter, result graph.ProductMutationRes
 		switch mutation.Status {
 		case "stale", "seq_conflict":
 			code, seenSeq = http.StatusConflict, mutation.SeenSeq
-		case "release_changed", "release_not_materialized", "store_not_bound", "store_cap", "retry", "reimport_required":
+		case "release_changed", "release_not_materialized", "store_not_bound", "store_cap", "retry", "reimport_required", "variant_conflict":
 			code = http.StatusConflict
+		case "invalid_record":
+			code = http.StatusBadRequest
 		case "unknown_outcome":
 			code = http.StatusServiceUnavailable
 		default:
