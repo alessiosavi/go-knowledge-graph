@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,8 +30,13 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 			if enabled {
 				reply = "Consider Lamp A [[" + lampA + "]]."
 			}
-			s, stub := newAnswerHTTPServer(t, store, 2, contentReply(reply))
+			replies := []stubResponse{contentReply(reply)}
+			if !enabled {
+				replies = append([]stubResponse{toolCallReply("c1", "unknown", `{}`)}, replies...)
+			}
+			s, stub := newAnswerHTTPServer(t, store, 1, replies...)
 			s.cfg.Agent.AnswerNamedProducts = enabled
+			s.cfg.ProductText.Search = true
 			req := AnswerRequest{Question: question, Domain: answerTestDomain,
 				Context: &AnswerContext{ProductIDs: []string{lampB}, History: []HistoryTurn{{Role: "user", Text: "Compare Lamp b"}}}}
 			var o EvalObservation
@@ -43,13 +49,27 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 			stub.srv.Close()
 			msgs := requestMessages(t, stub.requests[0])
 			system, user := msgs[0]["content"].(string), msgs[1]["content"].(string)
-			baseSystem := withProductSearchRule(answerSystemPrompt(withDomain(t.Context(), answerTestDomain)), s.cfg.ProductText.Search, answerSearchQuerySource)
 			contextText := "Conversation context (same shop, for reference only).\nProducts on screen:\n\"" + lampB +
 				"\"\nConversation so far:\nuser: \"Compare Lamp b\"\n\n"
 			suffix := "New question:\n" + question
 			if !enabled {
-				if system != baseSystem || user != contextText+suffix || len(calls) != 0 || o.NamedProducts != nil {
-					t.Fatalf("flag-off turn differed: system parity=%t user=%q calls=%d observation=%+v", system == baseSystem, user, len(calls), o.NamedProducts)
+				if user != contextText+suffix || len(calls) != 0 || o.NamedProducts != nil {
+					t.Fatalf("flag-off turn differed: user=%q calls=%d observation=%+v", user, len(calls), o.NamedProducts)
+				}
+				if len(stub.requests) != 2 {
+					t.Fatalf("got %d requests, want first and budget-final turns", len(stub.requests))
+				}
+				final := requestMessages(t, stub.requests[1])
+				finalText := final[len(final)-1]["content"].(string)
+				// Pin the legacy prompts so a change to the shared constants
+				// cannot move both the actual and expected bytes.
+				for _, prompt := range []struct{ name, text, sha256 string }{
+					{"system", system, "e21068637f91fb120fc0f14df97b2ff4b18ae5eae4a5ea79dee0c670c365a389"},
+					{"final", finalText, "f16879744aeaa2bcf65b179e47eddc1c713bac9691db27849655c456ee0bb0ba"},
+				} {
+					if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompt.text))); got != prompt.sha256 {
+						t.Errorf("flag-off %s prompt SHA-256 = %s, want %s", prompt.name, got, prompt.sha256)
+					}
 				}
 				return
 			}
@@ -70,6 +90,64 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 			if !strings.Contains(rr.Body.String(), `"products":[{`) || !strings.Contains(rr.Body.String(), `"tools":[]`) ||
 				strings.Contains(rr.Body.String(), "named_products") {
 				t.Fatalf("answer did not hydrate the card with the existing response contract: %s", rr.Body)
+			}
+		})
+	}
+}
+
+func TestAnswerNamedProductsQuestionBoundary(t *testing.T) {
+	const question = "I need a fixture lamp for a reading table"
+	for _, tc := range []struct {
+		name         string
+		context      *AnswerContext
+		catalogue    bool
+		wantPreamble string
+	}{
+		{name: "catalogue only", catalogue: true, wantPreamble: "Catalogue lookup:"},
+		{name: "conversation only", context: &AnswerContext{ProductIDs: []string{lampB}}, wantPreamble: "Conversation context"},
+		{name: "plain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := answerJourneyStore()
+			if tc.catalogue {
+				store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
+					return graph.ProductNameMatches{{
+						Span: "fixture lamp", Total: 1,
+						Products: []graph.Product{{ID: "a", ProductID: "shop.example:a", Title: "Fixture Lamp"}},
+					}}, nil
+				}
+			}
+			s, stub := newAnswerHTTPServer(t, store, 1, toolCallReply("c1", "unknown", `{}`), contentReply("I can help."))
+			s.cfg.Agent.AnswerNamedProducts = true
+			s.cfg.ProductText.Search = true
+			if _, err := s.runAnswer(t.Context(), AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.context}, nil); err != nil {
+				t.Fatal(err)
+			}
+			stub.srv.Close()
+			if len(stub.requests) != 2 {
+				t.Fatalf("got %d requests, want first and budget-final turns", len(stub.requests))
+			}
+			first := requestMessages(t, stub.requests[0])
+			final := requestMessages(t, stub.requests[1])
+			user := first[1]["content"].(string)
+			if tc.wantPreamble == "" {
+				if user != question {
+					t.Fatalf("plain user message = %q, want %q", user, question)
+				}
+			} else if !strings.HasPrefix(user, tc.wantPreamble) || !strings.HasSuffix(user, "\n\nNew question:\n"+question) {
+				t.Fatalf("unexpected preamble or question: %q", user)
+			}
+			system := first[0]["content"].(string)
+			finalPrompt := final[len(final)-1]["content"].(string)
+			const boundary = `everything after the first line that is exactly "New question:"`
+			const preambles = "conversation context or a catalogue lookup block"
+			if !strings.Contains(system, boundary+" when "+preambles+" is present, otherwise the whole message") {
+				t.Error("semantic search source does not recognize both preambles and the plain-message fallback")
+			}
+			for _, prompt := range []string{system, finalPrompt} {
+				if !strings.Contains(prompt, "When the user message contains "+preambles+", "+boundary+" is the shopper's current request.") {
+					t.Errorf("prompt is missing the evidence boundary for both preambles: %q", prompt)
+				}
 			}
 		})
 	}

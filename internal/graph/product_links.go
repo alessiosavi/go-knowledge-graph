@@ -26,7 +26,8 @@ const (
 	productViaPage = "page"
 )
 
-// ProductLinkIndex is the immutable catalogue snapshot shared by product reads.
+// ProductLinkIndex is the catalogue snapshot shared by product reads. The
+// name index is built once on demand from the immutable search rows.
 type ProductLinkIndex struct {
 	code    *ProductMentionIndex
 	codeErr error
@@ -42,7 +43,7 @@ type ProductLinkIndex struct {
 
 	searchRows []searchableProduct
 	searchOff  bool
-	names      *productNameIndex
+	names      productNameIndex
 }
 
 // MentionIndex returns the code leg independently of the document legs.
@@ -67,9 +68,14 @@ func (index *ProductLinkIndex) ProductDisplaysCapped() bool {
 // WithProductDisplaysCappedForTest simulates a display cap without changing the
 // cached snapshot or the availability of its other legs.
 func (index *ProductLinkIndex) WithProductDisplaysCappedForTest() *ProductLinkIndex {
-	capped := *index
-	capped.products, capped.productsOff = nil, true
-	return &capped
+	// Copy only immutable fields. The test view can initialize its own names.
+	return &ProductLinkIndex{
+		code: index.code, codeErr: index.codeErr,
+		urlOwners: index.urlOwners, urlOff: index.urlOff,
+		pageOwners: index.pageOwners, pageOff: index.pageOff, pageAmbiguous: index.pageAmbiguous,
+		productsOff: true,
+		searchRows:  index.searchRows, searchOff: index.searchOff,
+	}
 }
 
 // InferredDocumentProducts contains owner IDs for the document's source and
@@ -191,9 +197,6 @@ func txLoadProductLinkOwners(ctx context.Context, tx neo4j.ManagedTransaction, s
 		// Owner buckets, search and the display budget use the store binding.
 		p := display
 		p.Domain = getString(row, "store_domain")
-		if index.names != nil {
-			index.names.add(p)
-		}
 		if !index.productsOff {
 			if productsBudget.add(p.linkRowBytes()) {
 				index.products[p.ID] = display
@@ -228,8 +231,7 @@ func txLoadProductLinkOwners(ctx context.Context, tx neo4j.ManagedTransaction, s
 				}
 			}
 		}
-		if index.urlOff && index.pageOff && index.productsOff && index.searchOff &&
-			(index.names == nil || index.names.sourceCapped) {
+		if index.urlOff && index.pageOff && index.productsOff && index.searchOff {
 			_, err := rows.Consume(ctx)
 			return err
 		}

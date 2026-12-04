@@ -227,7 +227,7 @@ func (s *Store) buildProductLinkSnapshot(ctx context.Context, limit int) (produc
 func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit, linkLimit int) (productLinkSnapshot, error) {
 	var token productLinkToken
 	var observations []ProductIdentifierObservation
-	index := &ProductLinkIndex{names: &productNameIndex{maxRows: maxProductNameRows, maxBytes: maxProductNameBytes}}
+	index := &ProductLinkIndex{}
 	err := s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		var err error
 		token, err = txProductLinkToken(ctx, tx)

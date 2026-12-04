@@ -9,6 +9,10 @@ import (
 	"sync"
 )
 
+// MaxProductNameCandidates bounds the ranked products copied per name for the
+// answer prompt's small catalogue block. Total still counts the entire bucket.
+const MaxProductNameCandidates = 32
+
 const (
 	maxProductNameRows  = 50_000
 	maxProductNameBytes = 32 << 20
@@ -32,88 +36,64 @@ type productNamePrefix struct {
 	domain, span string
 }
 
-// productNameIndex stages bound rows from the snapshot transaction. The first
-// lookup starts the prefix build, which publishes its result by closing done.
+// The first lookup starts the prefix build and publishes it by closing done.
 // A caller can time out while the bounded build finishes for later callers.
 type productNameIndex struct {
-	maxRows      int
-	maxBytes     int
-	rows         []Product
-	bytes        int
-	sourceCapped bool
-
 	once     sync.Once
 	done     chan struct{}
 	prefixes map[productNamePrefix][]int
 	err      error
 }
 
-func (index *productNameIndex) add(p Product) {
-	if index.sourceCapped || p.Domain == "" {
-		return
+func buildProductNamePrefixes(rows []searchableProduct, maxRows, maxBytes int) (map[productNamePrefix][]int, error) {
+	// Charge the temporary folded-title string headers (16 bytes on 64-bit Go).
+	bytes := len(rows) * 16
+	if len(rows) > maxRows || bytes > maxBytes {
+		return nil, ErrProductNamesTooLarge
 	}
-	// Include headroom for the product slice and temporary title ranks.
-	cost := p.linkRowBytes() + 320
-	if len(index.rows) >= index.maxRows || cost > index.maxBytes-index.bytes {
-		index.rows, index.sourceCapped = nil, true
-		return
-	}
-	index.rows = append(index.rows, p)
-	index.bytes += cost
-}
-
-func (index *productNameIndex) build() error {
-	if index.sourceCapped {
-		return ErrProductNamesTooLarge
-	}
-	type titleRank struct {
-		folded string
-		tokens int
-	}
-	ranks := make([]titleRank, len(index.rows))
+	foldedTitles := make([]string, len(rows))
 	prefixes := make(map[productNamePrefix][]int)
-	bytes := index.bytes
-	for i, product := range index.rows {
-		folded := foldProductSearchText(product.Title)
-		tokens := productSearchTokens(folded)
-		if len(tokens) < 2 || isProductSearchStopword(tokens[0]) {
+	for i, row := range rows {
+		tokens := row.title
+		if row.product.Domain == "" || len(tokens) < 2 || IsProductSearchStopword(tokens[0]) {
 			continue
 		}
-		if len(folded) > index.maxBytes-bytes {
-			return ErrProductNamesTooLarge
+		// The ranking uses the full folded title, including its punctuation.
+		folded := FoldProductSearchText(row.product.Title)
+		if len(folded) > maxBytes-bytes {
+			return nil, ErrProductNamesTooLarge
 		}
 		bytes += len(folded)
-		ranks[i] = titleRank{folded: folded, tokens: len(tokens)}
+		foldedTitles[i] = folded
 		for n := 2; n <= min(len(tokens), maxProductNameWords); n++ {
-			if isProductSearchStopword(tokens[n-1]) {
+			if IsProductSearchStopword(tokens[n-1]) {
 				continue
 			}
 			span := strings.Join(tokens[:n], " ")
 			// Charge every posting for the key and bucket storage, even
 			// when several products share a prefix.
 			cost := len(span) + 128
-			if cost > index.maxBytes-bytes {
-				return ErrProductNamesTooLarge
+			if cost > maxBytes-bytes {
+				return nil, ErrProductNamesTooLarge
 			}
 			bytes += cost
-			key := productNamePrefix{domain: product.Domain, span: span}
+			key := productNamePrefix{domain: row.product.Domain, span: span}
 			prefixes[key] = append(prefixes[key], i)
 		}
 	}
 	// The shortest possible title in each prefix bucket is an exact match.
 	compare := func(a, b int) int {
 		return cmp.Or(
-			cmp.Compare(ranks[a].tokens, ranks[b].tokens),
-			cmp.Compare(ranks[a].folded, ranks[b].folded),
-			cmp.Compare(index.rows[a].Store, index.rows[b].Store),
-			cmp.Compare(index.rows[a].ProductID, index.rows[b].ProductID),
+			cmp.Compare(len(rows[a].title), len(rows[b].title)),
+			cmp.Compare(foldedTitles[a], foldedTitles[b]),
+			cmp.Compare(rows[a].product.Store, rows[b].product.Store),
+			cmp.Compare(rows[a].product.ProductID, rows[b].product.ProductID),
 		)
 	}
 	for _, matches := range prefixes {
 		slices.SortFunc(matches, compare)
 	}
-	index.prefixes = prefixes
-	return nil
+	return prefixes, nil
 }
 
 // MatchProductNames finds catalogue title prefixes in the current text for
@@ -126,49 +106,47 @@ func (s *Store) MatchProductNames(ctx context.Context, text, domain string) (Pro
 	if err != nil {
 		return nil, err
 	}
-	if snapshot.names == nil {
-		return nil, nil
-	}
-	return snapshot.names.match(ctx, text, domain)
+	return snapshot.matchProductNames(ctx, text, domain, maxProductNameRows, maxProductNameBytes)
 }
 
-func (index *productNameIndex) match(ctx context.Context, text, domain string) (ProductNameMatches, error) {
+func (index *ProductLinkIndex) matchProductNames(ctx context.Context, text, domain string, maxRows, maxBytes int) (ProductNameMatches, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	index.once.Do(func() {
-		index.done = make(chan struct{})
+	if index.searchOff {
+		return nil, ErrProductLinkSearchTooLarge
+	}
+	names := &index.names
+	names.once.Do(func() {
+		names.done = make(chan struct{})
 		go func() {
-			index.err = index.build()
-			if index.err != nil {
-				index.rows = nil
-			}
-			close(index.done)
+			names.prefixes, names.err = buildProductNamePrefixes(index.searchRows, maxRows, maxBytes)
+			close(names.done)
 		}()
 	})
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-index.done:
+	case <-names.done:
 	}
-	if index.err != nil {
-		return nil, index.err
+	if names.err != nil {
+		return nil, names.err
 	}
 	var matches ProductNameMatches
 	for clause := range strings.FieldsFuncSeq(text, productNameClauseBreak) {
-		words := productSearchTokens(foldProductSearchText(clause))
+		words := ProductSearchTokens(FoldProductSearchText(clause))
 		for pos := 0; pos+1 < len(words); {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			n, span, rows := index.longestPrefix(words[pos:], domain)
+			n, span, rows := names.longestPrefix(words[pos:], domain)
 			pos += n
 			if rows == nil || slices.ContainsFunc(matches, func(m ProductNameMatch) bool { return m.Span == span }) {
 				continue
 			}
-			products := make([]Product, len(rows))
-			for i, row := range rows {
-				products[i] = index.rows[row]
+			products := make([]Product, min(len(rows), MaxProductNameCandidates))
+			for i := range products {
+				products[i] = index.searchRows[rows[i]].product
 			}
 			matches = append(matches, ProductNameMatch{Span: span, Total: len(rows), Products: products})
 			if len(matches) == maxProductNames {
@@ -189,9 +167,9 @@ func productNameClauseBreak(r rune) bool {
 }
 
 func (index *productNameIndex) longestPrefix(words []string, domain string) (int, string, []int) {
-	if !isProductSearchStopword(words[0]) {
+	if !IsProductSearchStopword(words[0]) {
 		for n := min(len(words), maxProductNameWords); n >= 2; n-- {
-			if isProductSearchStopword(words[n-1]) {
+			if IsProductSearchStopword(words[n-1]) {
 				continue
 			}
 			span := strings.Join(words[:n], " ")

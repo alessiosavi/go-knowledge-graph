@@ -34,10 +34,12 @@ func Catalogue(tag, domain, other string) ([]Row, []Case) {
 	longest := p("longest", second, domain, "Alpha Beta Gamma Delta Epsilon Zeta")
 	overlap := p("overlap", first, domain, "Beta Gamma")
 	fifth := p("fifth", first, domain, "Quiet Tray")
+	deva := p("deva", first, domain, "कला दीप")
 	rows := []Row{
-		b1, a2, short, one, a1, lamp, thermo, long, belt, article, longest, overlap, fifth,
+		b1, a2, short, one, a1, lamp, thermo, long, belt, article, longest, overlap, fifth, deva,
 		p("single", first, domain, "ColorChange"),
 		p("stop-end", first, domain, "Bright for lamps"),
+		p("stop-title", first, domain, "Con Lampada"),
 		p("foreign", foreign, other, "Thermo-GP"),
 		p("foreign-only", foreign, other, "Foreign Only"),
 	}
@@ -51,6 +53,9 @@ func Catalogue(tag, domain, other string) ([]Row, []Case) {
 		{"open need", "Cerco una cintura in pelle", []Match{m("cintura in pelle", belt)}},
 		{"stopword at start", "la lampada Lumina Pro", []Match{m("lumina pro", lamp)}},
 		{"stopword at end", "Bright for", nil},
+		{"title starts with a stopword", "Con Lampada", nil},
+		{"Devanagari title", "कला दीप", []Match{m("कला दीप", deva)}},
+		{"distinct Devanagari marks", "कली दीप", nil},
 		{"single token", "ColorChange", nil},
 		{"clause boundary", "Which one? Step by step, how should I choose?", nil},
 		{"line boundary", "Which one\u2028Step by step?", nil},

@@ -23,13 +23,15 @@ type searchableProduct struct {
 	length      int
 }
 
-func foldProductSearchText(text string) string {
+// FoldProductSearchText normalizes case and accents for catalogue title matching.
+func FoldProductSearchText(text string) string {
 	lower := strings.ToLower(norm.NFKC.String(text))
 	// Same mark rule as fold keys: Latin diacritics go, marks of other scripts stay.
 	return norm.NFC.String(string(stripFoldKeyLatinMarks([]rune(norm.NFD.String(lower)))))
 }
 
-func productSearchTokens(folded string) []string {
+// ProductSearchTokens breaks folded catalogue text into words.
+func ProductSearchTokens(folded string) []string {
 	return strings.FieldsFunc(folded, func(r rune) bool {
 		// Marks left by the fold (non-Latin scripts) belong to their word.
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
@@ -45,13 +47,13 @@ func productSearchPhrase(tokens []string) string {
 }
 
 func (index *ProductLinkIndex) addProductSearchRow(p Product, budget *productLinkBudget) {
-	foldedTitle := foldProductSearchText(p.Title)
-	title := productSearchTokens(foldedTitle)
+	foldedTitle := FoldProductSearchText(p.Title)
+	title := ProductSearchTokens(foldedTitle)
 	if len(title) == 0 {
 		return
 	}
 	titlePhrase := productSearchPhrase(title)
-	brandPhrase := productSearchPhrase(productSearchTokens(foldProductSearchText(p.Brand)))
+	brandPhrase := productSearchPhrase(ProductSearchTokens(FoldProductSearchText(p.Brand)))
 	// Title tokens share foldedTitle's backing string and each retains a
 	// string header (16 bytes on 64-bit Go).
 	bytes := p.linkRowBytes() + len(foldedTitle) + len(titlePhrase) + len(brandPhrase) + 16*len(title)
@@ -67,7 +69,7 @@ func (index *ProductLinkIndex) addProductSearchRow(p Product, budget *productLin
 // SearchProductLinks searches product titles in the immutable link snapshot.
 // Only bound stores are indexed. An empty domain searches every binding.
 func (s *Store) SearchProductLinks(ctx context.Context, query, domain string, limit int) ([]Product, error) {
-	words := productSearchTokens(foldProductSearchText(query))
+	words := ProductSearchTokens(FoldProductSearchText(query))
 	if len(words) == 0 || limit <= 0 {
 		return nil, nil
 	}
@@ -90,7 +92,8 @@ type productSearchCoverageToken struct {
 	phrase string
 }
 
-func isProductSearchStopword(word string) bool {
+// IsProductSearchStopword reports whether a folded word is a catalogue stopword.
+func IsProductSearchStopword(word string) bool {
 	switch word {
 	case "di", "da", "del", "della", "per", "con", "il", "la", "le", "lo", "gli", "un", "una", "e", "ed", "in",
 		"the", "of", "for", "and", "with", "a", "an":
@@ -122,7 +125,7 @@ func (index *ProductLinkIndex) searchProducts(ctx context.Context, words []strin
 	counts := make(map[string]int, len(words))
 	var distinctive []productSearchCoverageToken
 	for _, word := range words {
-		if counts[word] == 0 && utf8.RuneCountInString(word) >= 2 && !isProductSearchStopword(word) {
+		if counts[word] == 0 && utf8.RuneCountInString(word) >= 2 && !IsProductSearchStopword(word) {
 			distinctive = append(distinctive, productSearchCoverageToken{word: word, phrase: " " + word + " "})
 		}
 		counts[word]++

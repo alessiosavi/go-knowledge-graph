@@ -37,7 +37,7 @@ func TestProductLinkSearchRanking(t *testing.T) {
 		{"single-token title on exact query only", "implant", 8, []string{"one", "reversed", "exact", "second-id", "second-store", "partial"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			words := productSearchTokens(foldProductSearchText(tc.query))
+			words := ProductSearchTokens(FoldProductSearchText(tc.query))
 			found, err := index.searchProducts(t.Context(), words, "", tc.limit)
 			var ids []string
 			for _, p := range found {
@@ -62,7 +62,7 @@ func TestProductLinkSearchQueryCoverage(t *testing.T) {
 	}
 	assertHits := func(t *testing.T, query string, limit int, want ...string) {
 		t.Helper()
-		words := productSearchTokens(foldProductSearchText(query))
+		words := ProductSearchTokens(FoldProductSearchText(query))
 		found, err := index.searchProducts(t.Context(), words, "", limit)
 		var ids []string
 		for _, p := range found {
@@ -102,13 +102,13 @@ func TestProductLinkSearchQueryCoverage(t *testing.T) {
 }
 
 func TestFoldProductSearchTextKeepsNonLatinMarks(t *testing.T) {
-	if got := foldProductSearchText("Caffè Crème"); got != "caffe creme" {
+	if got := FoldProductSearchText("Caffè Crème"); got != "caffe creme" {
 		t.Fatalf("Latin fold = %q, want %q", got, "caffe creme")
 	}
-	if a, b := foldProductSearchText("किट"), foldProductSearchText("कट"); a == b {
+	if a, b := FoldProductSearchText("किट"), FoldProductSearchText("कट"); a == b {
 		t.Fatalf("Devanagari marks dropped: %q == %q", a, b)
 	}
-	if got := productSearchTokens(foldProductSearchText("किट kit")); !slices.Equal(got, []string{"किट", "kit"}) {
+	if got := ProductSearchTokens(FoldProductSearchText("किट kit")); !slices.Equal(got, []string{"किट", "kit"}) {
 		t.Fatalf("tokens = %q, want marks kept inside words", got)
 	}
 }

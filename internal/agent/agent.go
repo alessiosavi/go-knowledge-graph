@@ -329,19 +329,21 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		msgs = []chatMessage{{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))}}
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
-		prompt := answerSystemPrompt(ctx)
-		var catalogue string
+		evidenceRules, querySource := answerEvidenceRules, answerSearchQuerySource
+		finalPrompt = answerFinalPrompt
+		var catalogue, systemRule string
 		if s.cfg.Agent.AnswerNamedProducts {
-			prompt += answerNamedProductsSystemRule
+			evidenceRules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
+			finalPrompt = answerNamedProductsFinalPrompt
+			systemRule = answerNamedProductsSystemRule
 			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
 		}
-		prompt = withProductSearchRule(prompt, s.cfg.ProductText.Search, answerSearchQuerySource)
+		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules)+systemRule, s.cfg.ProductText.Search, querySource)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
 		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
 			return !answerToolAllowed(def.Function.Name)
 		})
-		finalPrompt = answerFinalPrompt
 	}
 	msgs = append(msgs, userMsg)
 	steps := 0

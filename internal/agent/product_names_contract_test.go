@@ -10,10 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
@@ -63,22 +61,13 @@ func TestMatchProductNamesContract(t *testing.T) {
 
 // scanNamedProducts models the contract on fixture rows by scanning each title.
 func scanNamedProducts(products []graph.Product) func(context.Context, string, string) (graph.ProductNameMatches, error) {
-	fold := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsMark(r) {
-				return -1
-			}
-			return unicode.ToLower(r)
-		}, norm.NFKD.String(s))
-	}
 	words := func(text string) []string {
-		return strings.FieldsFunc(fold(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+		return graph.ProductSearchTokens(graph.FoldProductSearchText(text))
 	}
-	// The fixture vocabulary uses these stopwords.
-	stopwords := []string{"e", "for", "in", "la", "una", "the", "a", "and"}
 	sorted := slices.Clone(products)
 	slices.SortFunc(sorted, func(a, b graph.Product) int {
-		return cmp.Or(cmp.Compare(len(words(a.Title)), len(words(b.Title))), cmp.Compare(fold(a.Title), fold(b.Title)),
+		return cmp.Or(cmp.Compare(len(words(a.Title)), len(words(b.Title))),
+			cmp.Compare(graph.FoldProductSearchText(a.Title), graph.FoldProductSearchText(b.Title)),
 			cmp.Compare(a.Store, b.Store), cmp.Compare(a.ProductID, b.ProductID))
 	})
 	return func(ctx context.Context, text, domain string) (graph.ProductNameMatches, error) {
@@ -89,14 +78,18 @@ func scanNamedProducts(products []graph.Product) func(context.Context, string, s
 			for tokens := words(clause); len(tokens) >= 2 && len(out) < 4; {
 				consumed := 1
 				for n := min(5, len(tokens)); n >= 2; n-- {
-					if slices.Contains(stopwords, tokens[0]) || slices.Contains(stopwords, tokens[n-1]) {
+					if graph.IsProductSearchStopword(tokens[0]) || graph.IsProductSearchStopword(tokens[n-1]) {
 						continue
 					}
 					var candidates []graph.Product
+					total := 0
 					for _, product := range sorted {
 						title := words(product.Title)
 						if product.Domain == domain && len(title) >= n && slices.Equal(title[:n], tokens[:n]) {
-							candidates = append(candidates, product)
+							total++
+							if len(candidates) < graph.MaxProductNameCandidates {
+								candidates = append(candidates, product)
+							}
 						}
 					}
 					if len(candidates) == 0 {
@@ -104,7 +97,7 @@ func scanNamedProducts(products []graph.Product) func(context.Context, string, s
 					}
 					span := strings.Join(tokens[:n], " ")
 					if !slices.ContainsFunc(out, func(name graph.ProductNameMatch) bool { return name.Span == span }) {
-						out = append(out, graph.ProductNameMatch{Span: span, Total: len(candidates), Products: candidates})
+						out = append(out, graph.ProductNameMatch{Span: span, Total: total, Products: candidates})
 					}
 					consumed = n
 					break
