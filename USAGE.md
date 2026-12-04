@@ -1744,7 +1744,8 @@ and all other store metadata.
 The private JSON report records the requested and previous counts, digest,
 override, rejection details, unmapped keys, conflicts and parse status counts
 by feature. Rejection and unmapped-key details are each capped at 1,000.
-`variant_count` is present when the snapshot has variants.
+`variant_count` (variants owned by the store's products) is present when the
+snapshot has variants.
 It also records `text_count` (distinct texts), `text_edge_count` (links from
 products to texts), `text_bytes`, `texts_skipped` (empty or bare numeric or
 measurement values), `texts_skipped_key` (keys over 256 bytes) and
@@ -1915,7 +1916,7 @@ After a release activation, `release_not_materialized` (HTTP 409, CLI exit 5)
 takes precedence over `duplicate`. Re-import at a higher sequence and
 reconcile by reading the current product. `GET /v1/products/stores` shows
 `seen_seq`, `materialized_activation_seq`, `pushed_at`, and `variant_count`
-when present. To correct an
+(variants owned by the store's products) when present. To correct an
 applied push, send the corrected record or a full snapshot at a higher sequence.
 
 ### Product rollout runbook (P8)
