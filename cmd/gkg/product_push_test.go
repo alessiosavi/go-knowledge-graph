@@ -150,17 +150,47 @@ RETURN properties(s), properties(p), count(e)`
 		path := writeProductFixture(t, dir, "variants.jsonl", withVariants+"\n")
 		productCLI(t, 0, "imported", "products", "import", "-store", "example.test", "-release", "push-cli",
 			"-snapshot-seq", "7", "-report", filepath.Join(dir, "variants-report.json"), path)
-		for _, tc := range []struct {
-			code           int
-			status, record string
-		}{
-			{1, "invalid_record", withVariants},
-			{5, "variant_conflict", record},
-			{5, "variant_conflict", strings.Replace(record, id, member, 1)},
-		} {
-			file := writeProductFixture(t, dir, "variant-event.jsonl", event(8, tc.record))
-			productCLI(t, tc.code, tc.status, "products", "push", file)
+		const other = "example.test:other"
+		otherRecord := strings.Replace(record, id, other, 1)
+		put := func(seq, code int, want, record string) {
+			t.Helper()
+			file := writeProductFixture(t, dir, "variant-event.jsonl", event(seq, record))
+			productCLI(t, code, want, "products", "push", file)
 		}
-		productCLI(t, 0, `"status":"deleted"`, "products", "remove", "-product", id, "-seq", "8")
+		put(8, 0, `"status":"updated"`, strings.Replace(withVariants, `"sku":""`, `"sku":"KIT-NEW"`, 1))
+		productCLI(t, 5, "-texts-only", "products", "import", "-store", "example.test", "-release", "push-cli",
+			"-snapshot-seq", "9", "-texts-only", "-report", filepath.Join(dir, "variants-report.json"), path)
+		put(9, 0, `"status":"created"`, otherRecord)
+		state := func() [][]any {
+			t.Helper()
+			rows := query(`MATCH (s:ProductStore {store:'example.test'}), (p:Product {store:s.store})
+OPTIONAL MATCH (p)-[:HAS_VARIANT]->(v:ProductVariant)
+RETURN properties(s), properties(p), properties(v) ORDER BY p.id,v.id`, nil)
+			var values [][]any
+			for _, row := range rows {
+				values = append(values, row.Values)
+			}
+			return values
+		}
+		before := state()
+		for _, record := range []string{
+			strings.Replace(record, id, member, 1),
+			strings.Replace(withVariants, member, other, 1),
+			strings.Replace(withVariants, id, other, 1),
+			record,
+		} {
+			put(10, 5, "variant_conflict", record)
+			if after := state(); !reflect.DeepEqual(after, before) {
+				t.Fatal("CLI refusal changed graph or sequence")
+			}
+		}
+		put(10, 1, "variants: expected JSON array", strings.TrimSuffix(record, "}")+`,"variants":null}`)
+		put(10, 0, `"status":"updated"`, strings.TrimSuffix(record, "}")+`,"variants":[]}`)
+		put(11, 0, `"status":"updated"`, strings.Replace(withVariants, id, other, 1))
+		owners := query(`MATCH (p:Product)-[:HAS_VARIANT]->(v:ProductVariant {variant_id:$member}) RETURN p.product_id`, map[string]any{"member": member})
+		if len(owners) != 1 || owners[0].Values[0] != other {
+			t.Fatalf("CLI regroup owners = %v, want %s", owners, other)
+		}
+		productCLI(t, 0, `"status":"deleted"`, "products", "remove", "-product", other, "-seq", "12")
 	})
 }

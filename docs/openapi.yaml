@@ -773,13 +773,20 @@ paths:
     put:
       tags: [products]
       operationId: pushProduct
-      summary: Replace one product and its released observations
+      summary: Replace one product, its released observations, and its variants
       description: |
         Use one increasing sequence per store across snapshot imports, pushes and deletes.
         The request must be a single JSON object with exactly one seq and one record.
         The body is capped at 128 KiB and the record at 64 KiB.
-        Use a snapshot import to write variants. A nonempty variants array returns invalid_record.
-        A PUT that targets a live variant of another product or a product that owns variants returns variant_conflict.
+        A variants array replaces the entire list in record order. Send an empty array to clear the list.
+        Omit variants only when the product owns none.
+        A product ID that is a live variant of another product returns variant_conflict.
+        A variant ID that matches another product's ID or is owned by another product also returns variant_conflict.
+        Omitting variants for a product that owns variants returns variant_conflict.
+        A product can list its own ID as a variant.
+        To move a variant, first release it from the old owner, then send the new owner's complete list.
+        To move a self-variant whose ID is also the old owner's product ID, delete the old product first.
+        A snapshot import can move a self-variant in one transaction if the snapshot omits the old product.
       requestBody:
         required: true
         content:
@@ -1556,7 +1563,7 @@ components:
     ProductMutationInvalid:
       description: >-
         Invalid JSON, product record, source ID, or query parameters (invalid_request).
-        A PUT record with a nonempty variants array returns invalid_record.
+        If supplied, variants must be an array. Older releases returned invalid_record for nonempty arrays.
       content:
         application/json:
           schema:
@@ -1566,7 +1573,11 @@ components:
               error: { type: string, enum: [invalid_request, invalid_record] }
               detail: { type: string }
     ProductMutationConflict:
-      description: The event was refused. Stale and conflicting sequences include the store's seen_seq.
+      description: >-
+        The event was refused and did not advance the store sequence.
+        A variant_conflict identifies conflicting product or variant IDs or an omitted variants array on an owner.
+        Stale and conflicting sequences include the store's seen_seq.
+        For retry, resend the same event with the same sequence.
       content:
         application/json:
           schema:
@@ -1653,7 +1664,9 @@ components:
         variants:
           type: array
           maxItems: 256
-          description: A1 snapshot input. PUT accepts an empty array and requires a snapshot import for a nonempty array.
+          description: >-
+            The complete variant list in record order. An empty array clears the list.
+            The key may be omitted when the product owns no variants.
           items:
             type: object
             additionalProperties: false
@@ -1724,7 +1737,7 @@ components:
             variants:
               type: array
               maxItems: 256
-              description: The product's variants in snapshot order. Omitted when the product has no variants.
+              description: The product's variants in the order of the last applied import or push. Omitted when the product has no variants.
               items:
                 $ref: "#/components/schemas/ProductVariant"
             selected_variant:
@@ -1912,7 +1925,7 @@ components:
         release_id: { type: string, nullable: true, description: Release of the materialized snapshot. }
         product_count: { type: integer, format: int64 }
         edge_count: { type: integer, format: int64 }
-        variant_count: { type: integer, format: int64, minimum: 1, description: Stored variants. Omitted when zero. }
+        variant_count: { type: integer, format: int64, minimum: 1, description: Variants owned by products of the store; ownerless variants are not counted. Omitted when zero. }
         imported_at: { type: string, format: date-time, nullable: true }
         materialized_activation_seq: { type: integer, format: int64, nullable: true, description: Activation sequence stamped by the last successful import. }
         pushed_at: { type: string, format: date-time, nullable: true, description: Time of the last applied product mutation. }

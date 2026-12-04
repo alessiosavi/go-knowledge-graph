@@ -1744,7 +1744,8 @@ and all other store metadata.
 The private JSON report records the requested and previous counts, digest,
 override, rejection details, unmapped keys, conflicts and parse status counts
 by feature. Rejection and unmapped-key details are each capped at 1,000.
-`variant_count` is present when the snapshot has variants.
+`variant_count` (variants owned by the store's products) is present when the
+snapshot has variants.
 It also records `text_count` (distinct texts), `text_edge_count` (links from
 products to texts), `text_bytes`, `texts_skipped` (empty or bare numeric or
 measurement values), `texts_skipped_key` (keys over 256 bytes) and
@@ -1800,29 +1801,48 @@ Use the complete A1 record from the normalizer, including the store and its
 full `product_id`. The ID must start with the store and a colon followed by
 a non-empty suffix. The push envelope allows 128 KiB and the embedded
 record uses the same row and projection limits as a snapshot import.
-A push replaces the product properties, released observations and attribute
-texts (`HAS_TEXT` edges) for that ID and deletes texts no product uses any
-more. A remove deletes that product, its variants, its edges and its now-unused texts. A push
+A push replaces the product properties, released observations and projected
+texts for that ID and deletes texts no product uses any more.
+A remove deletes that product, its variants, its edges and its now-unused texts. A push
 never marks a store's text projection complete (`text_version`); only an import
 does. Remove any legacy `store:` IDs
 by omitting them from a full import.
 
-Use a snapshot import to write variants. A push with a nonempty `variants`
-array is rejected. A push targeting a live variant of another product or a
-product that owns variants returns `variant_conflict`. These refusals leave
-the store sequence unchanged. To remove an owner and its variants, use the
-owner's product ID.
+Include a `variants` array to replace the entire list in the supplied order.
+Send `"variants": []` to remove every variant. You can omit `variants` when the
+product owns none. If you include the key, its value must be an array of at
+most 256 variants.
+
+The event returns `variant_conflict` and leaves the graph and store sequence
+unchanged in any of these cases.
+
+- The record's product ID is a live variant of another product.
+- A variant ID is the ID of another product. A product can use its own ID for one of its variants.
+- A variant ID is owned by another product.
+- The record omits `variants` and the target product owns variants.
+
+To move a variant, first push the old owner's complete list without that
+variant or remove the old owner. Then push the new owner's complete list with
+the variant. To move a self-variant whose ID is also the old owner's product
+ID, remove the old product before pushing the new owner. A snapshot import can
+move a variant in one transaction. Omit the old product from the snapshot when
+moving its self-variant. If the ID no longer identifies a product or variant,
+manuals that refer to it stay unresolved until a product claims it again.
 
 Use one increasing positive int64 sequence for all imports, pushes and
 removals in each store. Each line commits in its own transaction in file order.
 Processing stops at the first error. Earlier successes stay committed.
+Pushes and imports share a write fence across stores, so concurrent writes
+to different stores can also contend.
 After any release activation, re-import **every store** at a higher sequence
 before pushing or removing products. The activation sequence is global. A
 wiped store also needs a new import before pushing or removing products.
-Each push recounts the store's products, variants, edges and bytes inside its
-transaction, bounded by the 10,000-product and 60,000-edge caps, and updates
-the text ledger by delta, bounded by the 200,000 text-edge and 64 MiB text
-budgets.
+Each push recounts the store's products, owned variants, edges and property
+bytes inside its transaction. The per-store caps are 10,000 products, 50,000
+owned variants, 60,000 feature edges, and 64 MiB of properties. The push
+also updates the text ledger subject to the 200,000 text-edge and 64 MiB text
+budgets. An applied push invalidates the snapshot digest. Reapply the same
+snapshot as a full import at a higher sequence to restore its data.
 
 | Exit | Status | Meaning |
 | --- | --- | --- |
@@ -1830,10 +1850,10 @@ budgets.
 | 0 | `duplicate` | The sequence, operation and product ID match the latest event. The original write stays in place. |
 | 5 | `stale`, `seq_conflict` | The sequence is at or below the wipe floor, below the watermark, or already belongs to a different event. The error includes `seen_seq`. |
 | 5 | `release_changed`, `release_not_materialized`, `store_not_bound`, `store_cap` | Check the active release and binding, materialize the store, or reduce its size as indicated. `store_cap` also covers the text budgets (200,000 text edges, 64 MiB of text per store). |
-| 5 | `retry` | A concurrent writer held a fence. Retry the same event after that write finishes. |
+| 5 | `retry` | A concurrent writer held a fence. Resend the same event at the same sequence after that write finishes. Reconcile any subsequent sequence refusal using `seen_seq`. |
 | 5 | `reimport_required` | A product is missing its projected byte count. Re-import the store at a sequence above its `seen_seq`. |
-| 5 | `variant_conflict` | The ID targets a live variant of another product or an owner with variants. Use a snapshot import. |
-| 1 | `invalid_record` | The push record includes variants. Use a snapshot import. |
+| 5 | `variant_conflict` | The product or variant IDs conflict, or the record omits variants for an owner. The error identifies the cause. |
+| 1 | `invalid_record` | Older releases used this status for a record with a nonempty variants array. |
 | 1 | `unknown_outcome` | The write timed out or its commit could not be confirmed. |
 | 1 | Other errors | Input validation, including an invalid `seq` in a push JSONL line, or file or graph errors. |
 | 2 | Usage error | Check the required arguments and use a positive int64 for `products remove -seq`. |
@@ -1871,14 +1891,14 @@ the CLI.
 | 200 | `created`, `updated`, `deleted`, `absent` | The event applied and advanced the watermark, including removal of an already absent product. |
 | 200 | `duplicate` | The sequence, operation and product ID match the latest event. |
 | 400 | `invalid_request` | Correct the request, record, source ID or sequence. |
-| 400 | `invalid_record` | The PUT record includes variants. Use a snapshot import. |
+| 400 | `invalid_record` | Older releases used this status for a record with a nonempty variants array. |
 | 401 / 403 | Edge authentication / origin guard | Supply Basic credentials and send from the same origin or from a command-line client. |
 | 404 | `store_error` | The store reported a missing resource. |
 | 409 | `stale`, `seq_conflict` | The sequence is below the watermark, at or below the wipe floor, or belongs to a different event. The response includes `seen_seq`. |
 | 409 | `release_changed`, `release_not_materialized`, `store_not_bound`, `store_cap` | Check the active release and binding, materialize the store, or reduce its size as indicated. |
-| 409 | `retry` | A concurrent writer held a fence. Retry the same event after that write finishes. |
+| 409 | `retry` | A concurrent writer held a fence. Resend the same event at the same sequence after that write finishes. Reconcile any subsequent sequence refusal using `seen_seq`. |
 | 409 | `reimport_required` | A product is missing its projected byte count. Re-import the store above its `seen_seq`. |
-| 409 | `variant_conflict` | The ID targets a live variant of another product or an owner with variants. Use a snapshot import. |
+| 409 | `variant_conflict` | The product or variant IDs conflict, or the record omits variants for an owner. The error identifies the cause. |
 | 413 | `body_too_large` | The body exceeds the cap. The edge can return its own 413 response. |
 | 500 | `store_error` | The store reported an unexpected failure. |
 | 503 | `unknown_outcome` | The write timed out or its commit could not be confirmed. |
@@ -1896,7 +1916,7 @@ After a release activation, `release_not_materialized` (HTTP 409, CLI exit 5)
 takes precedence over `duplicate`. Re-import at a higher sequence and
 reconcile by reading the current product. `GET /v1/products/stores` shows
 `seen_seq`, `materialized_activation_seq`, `pushed_at`, and `variant_count`
-when present. To correct an
+(variants owned by the store's products) when present. To correct an
 applied push, send the corrected record or a full snapshot at a higher sequence.
 
 ### Product rollout runbook (P8)
@@ -1913,6 +1933,11 @@ release remapping and narrowing, and maintenance output on a mixed graph.
 It prints the measurement JSON with one-store and three-store import timings
 and memory measurements. Set `GKG_PRODUCTS_RUNBOOK_OUT` to a directory to
 retain `measurements.json`.
+
+After a variant SKU update, verify that a known passage still appears in
+product detail with `with_mentions=true`. The global 200,000-value mention
+index limit includes variant SKUs across all stores. A response with
+`mentions_error: index_too_large` indicates that the index exceeded that limit.
 
 ### Read products and features
 
@@ -1933,7 +1958,7 @@ the prefix.
 
 All three ID forms also accept a variant ID. REST and MCP resolve it to the
 owner, with `selected_variant` set to the variant's store-prefixed source ID.
-Product detail includes `variants` in snapshot order. Each entry has
+Product detail includes `variants` in the order of the last applied import or push. Each entry has
 `product_id`, `title`, `option`, `sku`, and `link`. An exact product ID takes
 precedence over a variant with the same ID. Agent `get_product` may trim
 variant details and omit `selected_variant` to retain the first page. It
@@ -2053,7 +2078,10 @@ fields above and `list_features` with empty arguments. Large `find_products`
 pages are available in `structuredContent`.
 
 Semantic search in `query` mode can return the owner from a variant's SKU,
-option or title. Variant evidence uses `key: "variant"` and `checked: false`.
+option or title. Evidence from a variant text alone uses `key: "variant"` and
+`checked: false`. When the same text also comes from the owner's `variant`
+attribute, search reports the attribute evidence and sets `checked: true`
+if the attribute key is released.
 Product detail shows these values under `variants` and keeps
 `with_texts` limited to attribute texts. Exact `catalogue_code` feature-value
 search uses released attribute observations.

@@ -76,6 +76,7 @@ func (d productPrepareDriver) NewSession(context.Context, neo4j.SessionConfig) n
 
 type productPrepareSession struct {
 	neo4j.Session
+	tx     neo4j.ExplicitTransaction
 	err    error
 	budget time.Duration
 	config neo4j.TransactionConfig
@@ -88,7 +89,7 @@ func (s *productPrepareSession) BeginTransaction(ctx context.Context, opts ...fu
 	for _, opt := range opts {
 		opt(&s.config)
 	}
-	return nil, s.err
+	return s.tx, s.err
 }
 
 func (*productPrepareSession) Close(context.Context) error { return nil }
@@ -571,15 +572,19 @@ func TestProductPushImportConcurrency(t *testing.T) {
 			ctx := t.Context()
 			one := pushRecord(pushOne, "original 1", "null", `{"scalar":"A1"}`)
 			two := pushRecord(pushTwo, "original 2", "null", `{"list":"A1 / B2"}`)
-			pushed := pushRecord(pushOne, "pushed", "null", `{"scalar":"C3"}`)
-			imported := pushRecord(pushOne, "imported", "null", `{"scalar":"D4"}`)
+			pushed := recordWithVariants(pushRecord(pushOne, "pushed", "null", `{"scalar":"C3"}`), pushVariant(variantMember, "KIT-PUSH"))
+			imported := recordWithVariants(pushRecord(pushOne, "imported", "null", `{"scalar":"D4"}`), pushVariant(variantMember, "KIT-IMPORT"))
 			f.snapshot(pushA, 1, "imported", one, two)
 			cursor := f.cursor()
-			assertVisible := func(title string, seq int64, oldCursorValid bool) {
+			assertVisible := func(title, sku string, seq int64, oldCursorValid bool) {
 				t.Helper()
 				got, err := f.other.GetProduct(ctx, ProductLookup{Store: pushStore, ProductID: pushOne})
 				if err != nil || got.Title != title || len(got.Features) != 1 {
 					t.Fatalf("visible product at seq %d = %+v, %v, want %s", seq, got, err, title)
+				}
+				if sku == "" && len(got.Variants) != 0 ||
+					sku != "" && (len(got.Variants) != 1 || got.Variants[0].ProductID != variantMember || got.Variants[0].SKU != sku) {
+					t.Fatalf("visible variants at seq %d = %+v, want SKU %q", seq, got.Variants, sku)
 				}
 				_, err = f.other.FindProducts(ctx, cursor)
 				if (oldCursorValid && err != nil) || (!oldCursorValid && !errors.Is(err, ErrProductCursor)) {
@@ -610,7 +615,7 @@ func TestProductPushImportConcurrency(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					t.Fatal("import did not reach pre-commit barrier")
 				}
-				assertVisible("original 1", 1, true)
+				assertVisible("original 1", "", 1, true)
 				f.watermark(int64(1), int64(1), nil, nil, nil, nil)
 				start := time.Now()
 				_, err := f.other.PushProduct(ctx, 3, []byte(pushed))
@@ -624,45 +629,27 @@ func TestProductPushImportConcurrency(t *testing.T) {
 				if err := <-done; err != nil {
 					t.Fatal(err)
 				}
-				assertVisible("imported", 2, false)
+				assertVisible("imported", "KIT-IMPORT", 2, false)
 				f.watermark(int64(2), int64(2), nil, nil, nil, nil)
 				f.put(3, pushed, "updated")
 				f.put(3, pushed, "duplicate")
 				f.watermark(int64(3), int64(2), nil, "put", pushOne, int64(3))
-				assertVisible("pushed", 3, false)
-				f.put(4, one, "updated")
+				assertVisible("pushed", "KIT-PUSH", 3, false)
+				f.put(4, recordWithVariants(one), "updated")
 				_, err = f.other.PushProduct(ctx, 3, []byte(pushed))
 				seen := int64(4)
 				assertProductMutationError(t, err, "stale", &seen)
-				assertVisible("original 1", 4, false)
+				assertVisible("original 1", "", 4, false)
 				return
 			}
 
-			record, err := productobs.ParseImportRecord([]byte(pushed))
-			if err != nil {
-				t.Fatal(err)
-			}
-			prepared, err := f.store.prepareProductEvent(ctx, productEvent{store: pushStore, productID: pushOne, op: "put", seq: 2}, &record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			session := f.store.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
-			defer session.Close(context.Background())
-			tx, err := session.BeginTransaction(ctx, neo4j.WithTxTimeout(productPushTimeout))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Close(context.Background())
-			result, err := txApplyProductEvent(ctx, tx, prepared)
-			if err != nil || result.Status != "updated" {
-				t.Fatalf("staged push: %+v, %v", result, err)
-			}
+			tx := f.stageVariantPush(2, pushOne, pushed)
 			// The actual push transaction body has returned, and commit is
 			// withheld until the import on the separate driver has returned.
-			assertVisible("original 1", 1, true)
+			assertVisible("original 1", "", 1, true)
 			f.watermark(int64(1), int64(1), nil, nil, nil, nil)
 			start := time.Now()
-			_, err = f.importRows(f.other, pushA, 3, nil, imported, two)
+			_, err := f.importRows(f.other, pushA, 3, nil, imported, two)
 			elapsed := time.Since(start)
 			if !IsTransientWriteError(err) || errors.Is(err, ErrProductData) ||
 				!strings.Contains(err.Error(), expectedConflict) || elapsed >= 5*time.Second {
@@ -672,12 +659,71 @@ func TestProductPushImportConcurrency(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			assertVisible("pushed", 2, false)
+			assertVisible("pushed", "KIT-PUSH", 2, false)
 			f.watermark(int64(2), int64(1), nil, "put", pushOne, int64(2))
 			f.put(2, pushed, "duplicate")
 			f.snapshot(pushA, 3, "imported", imported, two)
 			f.watermark(int64(3), int64(3), nil, nil, nil, nil)
-			assertVisible("imported", 3, false)
+			assertVisible("imported", "KIT-IMPORT", 3, false)
+		})
+	}
+}
+
+func (f pushFixture) stageVariantPush(seq int64, owner, raw string) neo4j.ExplicitTransaction {
+	f.t.Helper()
+	ctx := f.t.Context()
+	record, err := productobs.ParseImportRecord([]byte(raw))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	event, err := f.store.prepareProductEvent(ctx, productEvent{store: pushStore, productID: owner, op: "put", seq: seq}, &record)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	session := f.store.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
+	f.t.Cleanup(func() { _ = session.Close(context.Background()) })
+	tx, err := session.BeginTransaction(ctx, neo4j.WithTxTimeout(productPushTimeout))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = tx.Close(context.Background()) })
+	result, err := txApplyProductEvent(ctx, tx, event)
+	if err != nil || result.Status != "updated" {
+		f.t.Fatalf("staged push: %+v, %v", result, err)
+	}
+	return tx
+}
+
+func TestProductPushVariantConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		seq          int64
+	}{
+		{"equal_seq", "seq_conflict", 3},
+		{"lower_seq", "stale", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPushFixture(t)
+			one, two := pageLinkRecord(pushOne, ""), pageLinkRecord(pushTwo, "")
+			f.snapshot(pushA, 1, "imported", one, two)
+			winner := recordWithVariants(one, pushVariant(variantMember, "KIT-WIN"))
+			loser := recordWithVariants(two, pushVariant(variantMember, "KIT-LOSE"))
+			tx := f.stageVariantPush(3, pushOne, winner)
+			_, err := f.other.PushProduct(t.Context(), tc.seq, []byte(loser))
+			assertProductMutationError(t, err, "retry", nil)
+			f.watermark(int64(1), int64(1), nil, nil, nil, nil)
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			before := f.variantPushState()
+			_, err = f.other.PushProduct(t.Context(), tc.seq, []byte(loser))
+			seen := int64(3)
+			assertProductMutationError(t, err, tc.status, &seen)
+			detail, err := f.store.GetProduct(t.Context(), ProductLookup{ProductID: variantMember})
+			if err != nil || detail.ProductID != pushOne || len(detail.Variants) != 1 || detail.Variants[0].SKU != "KIT-WIN" ||
+				!reflect.DeepEqual(f.variantPushState(), before) {
+				t.Fatalf("resend changed the winning variant: %+v, %v", detail, err)
+			}
 		})
 	}
 }
@@ -724,3 +770,41 @@ RETURN q.id, q.title, collect(DISTINCT f.id) AS shared ORDER BY size(shared) DES
 		}
 	}
 }
+
+func TestProductPushVariantConstraintClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		wantConflict  bool
+	}{
+		{"statement", "Unable to set property due to unique constraint violation on :ProductVariant(id)", true},
+		{"other_label", "Unable to set property due to unique constraint violation on :Product(id)", false},
+		{"other_property", "Unable to set property due to unique constraint violation on :ProductVariant(owner)", false},
+		{"existence", "Unable to set property due to existence constraint violation on :ProductVariant(id)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fmt.Errorf("create product variants: %w", &neo4j.Neo4jError{Msg: tc.message})
+			session := &productPrepareSession{tx: productStatementErrorTx{err: err}}
+			store := &Store{driver: productPrepareDriver{session: session}}
+			_, got := store.writeProductEvent(t.Context(), preparedProductEvent{})
+			if tc.wantConflict {
+				assertProductMutationError(t, got, "variant_conflict", nil)
+				if !errors.Is(got, err) {
+					t.Fatalf("write error = %v, want it to wrap %v", got, err)
+				}
+			} else if got != err {
+				t.Fatalf("write error = %v, want the original error %v", got, err)
+			}
+		})
+	}
+}
+
+type productStatementErrorTx struct {
+	neo4j.ExplicitTransaction
+	err error
+}
+
+func (tx productStatementErrorTx) Run(context.Context, string, map[string]any) (neo4j.Result, error) {
+	return nil, tx.err
+}
+
+func (productStatementErrorTx) Close(context.Context) error { return nil }

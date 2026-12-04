@@ -255,18 +255,8 @@ func txReplaceProducts(ctx context.Context, tx neo4j.ExplicitTransaction, params
 			return fmt.Errorf("create snapshot products: %w", err)
 		}
 	}
-	for start := 0; start < len(batch.variants); start += 512 {
-		rows := batch.variants[start:min(start+512, len(batch.variants))]
-		created, err := txRows(ctx, tx, `UNWIND $rows AS props
-MATCH (p:Product {id:props.owner})
-CREATE (p)-[:HAS_VARIANT]->(v:ProductVariant) SET v=props
-RETURN count(v) AS created`, map[string]any{"rows": rows})
-		if err != nil {
-			return fmt.Errorf("create snapshot variants: %w", err)
-		}
-		if len(created) != 1 || getInt(created[0], "created") != len(rows) {
-			return fmt.Errorf("missing product when creating snapshot variants")
-		}
+	if err := txCreateProductVariants(ctx, tx, batch.variants); err != nil {
+		return err
 	}
 	if err := txCreateProductEdges(ctx, tx, batch.edges); err != nil {
 		return err
@@ -275,6 +265,23 @@ RETURN count(v) AS created`, map[string]any{"rows": rows})
 MATCH (s:ProductStore {store:$store})
 SET s.snapshot_seq=$seq, s.snapshot_digest=$digest, s.release_id=$release,
     s.product_count=$products, s.edge_count=$edges, s.imported_at=$at`, params)
+}
+
+func txCreateProductVariants(ctx context.Context, tx neo4j.ManagedTransaction, variants []map[string]any) error {
+	for start := 0; start < len(variants); start += 512 {
+		rows := variants[start:min(start+512, len(variants))]
+		created, err := txRows(ctx, tx, `UNWIND $rows AS props
+MATCH (p:Product {id:props.owner})
+CREATE (p)-[:HAS_VARIANT]->(v:ProductVariant) SET v=props
+RETURN count(v) AS created`, map[string]any{"rows": rows})
+		if err != nil {
+			return fmt.Errorf("create product variants: %w", err)
+		}
+		if len(created) != 1 || getInt(created[0], "created") != len(rows) {
+			return fmt.Errorf("missing product when creating product variants")
+		}
+	}
+	return nil
 }
 
 func txCreateProductEdges(ctx context.Context, tx neo4j.ManagedTransaction, edges []map[string]any) error {
