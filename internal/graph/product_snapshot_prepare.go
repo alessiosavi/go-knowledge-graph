@@ -100,23 +100,20 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 			return report.RejectionError()
 		}
 		productIDs[id] = true
-		for position, variant := range record.Variants {
+		variants, variantBytes := productVariantRows(record, id)
+		for position, variant := range variants {
 			if len(batch.variants) == maxProductStoreVariants {
 				return rejectVariantStoreCap(report, line, "snapshot exceeds 50,000 variants")
 			}
-			variantID := productobs.ProductID(record.Store, variant.ID)
+			variantID := variant["id"].(string)
 			if batch.variantOwners[variantID] != "" || (productIDs[variantID] && variantID != id) {
 				report.Reject(line, fmt.Errorf("variants[%d].id conflicts with another product or variant", position))
 				return report.RejectionError()
 			}
 			batch.variantOwners[variantID] = id
-			variantProps := map[string]any{
-				"id": variantID, "store": record.Store, "variant_id": variant.ID, "owner": id,
-				"position": int64(position), "title": variant.Title, "option": variant.Option, "sku": variant.SKU, "link": variant.Link,
-			}
-			batch.variants = append(batch.variants, variantProps)
-			propBytes += productPropertyBytes(variantProps)
+			batch.variants = append(batch.variants, variant)
 		}
+		propBytes += variantBytes
 		report.VariantCount = len(batch.variants)
 		report.PropertyBytes += propBytes
 		for sourceKey := range record.Attributes {
@@ -213,6 +210,20 @@ func productRecordProperties(record productobs.Record, domain string) map[string
 		props["product_type"] = *record.ProductType
 	}
 	return props
+}
+
+func productVariantRows(record productobs.Record, owner string) ([]map[string]any, int) {
+	rows := make([]map[string]any, 0, len(record.Variants))
+	var bytes int
+	for position, variant := range record.Variants {
+		props := map[string]any{
+			"id": productobs.ProductID(record.Store, variant.ID), "store": record.Store, "variant_id": variant.ID, "owner": owner,
+			"position": int64(position), "title": variant.Title, "option": variant.Option, "sku": variant.SKU, "link": variant.Link,
+		}
+		rows = append(rows, props)
+		bytes += productPropertyBytes(props)
+	}
+	return rows, bytes
 }
 
 func productProjectedEdge(record productobs.Record, obs productobs.Observation, registry *productobs.Registry,

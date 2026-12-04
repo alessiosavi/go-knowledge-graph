@@ -179,12 +179,10 @@ func TestProductVariantDeletesAndRefusalsR3(t *testing.T) {
 		RETURN s.seen_seq, s.product_count, s.variant_count,
 		EXISTS { MATCH (:Product {id:$owner})-[:HAS_VARIANT]->(:ProductVariant) }`, params)
 	}
+	f.put(2, root, "updated")
 	before := state()
-	if _, err := f.store.PushProduct(ctx, 2, []byte(root)); err == nil || !strings.Contains(err.Error(), "variants") {
-		t.Errorf("push with variants: %v", err)
-	}
 	for _, record := range []string{plain, pageLinkRecord(variantMember, "")} {
-		_, err := f.store.PushProduct(ctx, 2, []byte(record))
+		_, err := f.store.PushProduct(ctx, 3, []byte(record))
 		var mutation *ProductMutationError
 		if !errors.As(err, &mutation) || mutation.Status != "variant_conflict" {
 			t.Errorf("variant-free push: %v, want variant_conflict", err)
@@ -203,13 +201,16 @@ func TestProductVariantDeletesAndRefusalsR3(t *testing.T) {
 			t.Errorf("variants remain: %v", rows)
 		}
 	}
-	orphan(params["owner"].(string))
-	f.remove(2, pushOne, "deleted")
+	f.put(3, recordWithVariants(plain), "updated")
 	assertEmpty()
-	if got := state(); !reflect.DeepEqual(got, [][]any{{int64(2), int64(0), int64(0), false}}) {
+	f.put(4, root, "updated")
+	orphan(params["owner"].(string))
+	f.remove(5, pushOne, "deleted")
+	assertEmpty()
+	if got := state(); !reflect.DeepEqual(got, [][]any{{int64(5), int64(0), int64(0), false}}) {
 		t.Errorf("remove tally = %v", got)
 	}
-	f.snapshot(pushA, 3, "imported", root)
+	f.snapshot(pushA, 6, "imported", root)
 	orphan("removed-owner")
 	if err := f.store.DeleteProductStore(ctx, pushStore); err != nil {
 		t.Fatal(err)

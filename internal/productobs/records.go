@@ -16,6 +16,7 @@ type Record struct {
 	ProductType                                                 *string
 	Attributes                                                  map[string]string
 	Variants                                                    []Variant
+	VariantsPresent                                             bool
 }
 
 type Variant struct {
@@ -143,6 +144,7 @@ func parseRecordWithCaps(raw []byte, capped bool) (Record, error) {
 		return record, fmt.Errorf("page_specs: %w", err)
 	}
 	if rawVariants := obj["variants"]; rawVariants != nil {
+		record.VariantsPresent = true
 		record.Variants, err = parseVariants(rawVariants, record.Store)
 		if err != nil {
 			return record, err

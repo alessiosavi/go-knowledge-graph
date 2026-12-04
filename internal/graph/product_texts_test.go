@@ -44,7 +44,7 @@ func (f pushFixture) textWriteState() [][][]any {
 		f.query(`MATCH (p:Product {store:$store}) RETURN id(p), properties(p) ORDER BY p.id`, params),
 		f.query(`MATCH (p:Product {store:$store})-[e:HAS_FEATURE]->(n) RETURN p.id, n.key, properties(e) ORDER BY p.id,n.key,e.source_key`, params),
 		f.query(`MATCH (n:ProductText {store:$store}) RETURN id(n), properties(n) ORDER BY n.id`, params),
-		f.query(`MATCH (p:Product {store:$store})-[e:HAS_TEXT]->(n) RETURN p.id, n.id, properties(e), id(e) ORDER BY p.id,e.key`, params),
+		f.query(`MATCH (p:Product {store:$store})-[e:HAS_TEXT]->(n) RETURN p.id, n.id, properties(e), id(e) ORDER BY p.id,e.key,e.variant_position,id(e)`, params),
 	}
 }
 

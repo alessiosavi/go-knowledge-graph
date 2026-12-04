@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
@@ -50,6 +51,8 @@ type preparedProductEvent struct {
 	release, domain string
 	activation      int64
 	props           map[string]any
+	variants        []map[string]any
+	variantsPresent bool
 	edges           []map[string]any
 	texts           productTextProjection
 }
@@ -64,9 +67,6 @@ func (s *Store) PushProduct(ctx context.Context, seq int64, rawRecord []byte) (P
 	record, err := productobs.ParseImportRecord(rawRecord)
 	if err != nil {
 		return ProductMutationResult{}, argerr.Wrap(err)
-	}
-	if len(record.Variants) > 0 {
-		return ProductMutationResult{}, &ProductMutationError{Status: "invalid_record", cause: errors.New("push does not support variants; use a snapshot import")}
 	}
 	store, err := productobs.ProductStoreFromID(record.ProductID)
 	if err != nil {
@@ -145,7 +145,9 @@ RETURN m.value AS release, m.activation_seq AS activation_seq`, nil)
 	}
 	prepared.props = productRecordProperties(*record, prepared.domain)
 	id := prepared.props["id"].(string)
-	propBytes := productPropertyBytes(prepared.props)
+	variants, variantBytes := productVariantRows(*record, id)
+	prepared.variants, prepared.variantsPresent = variants, record.VariantsPresent
+	propBytes := productPropertyBytes(prepared.props) + variantBytes
 	for _, obs := range observations {
 		edge, bytes := productProjectedEdge(*record, obs, registry, prepared.release, manifest.RegistryRev, id)
 		propBytes += bytes
@@ -186,9 +188,12 @@ func (s *Store) writeProductEvent(ctx context.Context, event preparedProductEven
 
 func productEventWriteError(ctx context.Context, err error) error {
 	var eventErr *ProductMutationError
+	var dbErr *neo4j.Neo4jError
 	switch {
 	case errors.As(err, &eventErr):
 		return err
+	case errors.As(err, &dbErr) && strings.Contains(dbErr.Msg, "unique constraint violation on :ProductVariant(id)"):
+		return &ProductMutationError{Status: "variant_conflict", cause: err}
 	case IsTransientWriteError(err):
 		return &ProductMutationError{Status: "retry", cause: err}
 	case IsQueryTimeout(ctx, readError(ctx, err)):
@@ -239,13 +244,19 @@ RETURN s.domain AS domain, s.materialized_activation_seq AS materialized, seen, 
 		result.Status = status
 		return result, nil
 	}
+	params["domain"] = getString(store, "domain")
+	if event.op == "put" {
+		result.Status, err = txUpsertPushedProduct(ctx, tx, params, event)
+		if err != nil {
+			return ProductMutationResult{}, err
+		}
+	}
 	previous, err := txPreviousProductTexts(ctx, tx, id)
 	if err != nil {
 		return ProductMutationResult{}, err
 	}
-	params["domain"] = getString(store, "domain")
 	if event.op == "put" {
-		result.Status, err = txUpsertPushedProduct(ctx, tx, params, event)
+		err = txReplacePushedVariantsAndEdges(ctx, tx, params, event)
 	} else {
 		result.Status, err = txRemovePushedProduct(ctx, tx, params)
 	}
@@ -293,19 +304,16 @@ func productEventOrder(store *neo4j.Record, event preparedProductEvent) (string,
 }
 
 func txUpsertPushedProduct(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) (string, error) {
-	conflicts, err := txRows(ctx, tx, `
-RETURN EXISTS { MATCH (:Product {id:$id})-[:HAS_VARIANT]->(:ProductVariant) }
-    OR EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:$id}) WHERE p.id <> $id } AS conflict`, params)
-	if err != nil {
+	params["variant_rows"] = event.variants
+	if err := txCheckPushedVariants(ctx, tx, params, event); err != nil {
 		return "", err
 	}
-	if getBool(conflicts[0], "conflict") {
-		return "", &ProductMutationError{Status: "variant_conflict", cause: errors.New("product ID is a live variant or owns variants; use a snapshot import")}
-	}
-	// An older binary may have deleted the owner without deleting its variant.
+	// Reclaim only orphans that would be replaced. A later snapshot cleans up the rest.
 	if err := txRun(ctx, tx, `
-MATCH (v:ProductVariant {id:$id, store:$store})
+UNWIND [$id] + [variant IN $variant_rows | variant.id] AS variantID
+MATCH (v:ProductVariant {id:variantID, store:$store})
 WHERE NOT EXISTS { MATCH (:Product)-[:HAS_VARIANT]->(v) }
+WITH DISTINCT v
 DETACH DELETE v`, params); err != nil {
 		return "", err
 	}
@@ -322,16 +330,65 @@ RETURN existed`, params)
 	if len(rows) != 1 {
 		return "", errors.New("expected one product after upsert")
 	}
-	if err := txRun(ctx, tx, `MATCH (:Product {id:$id})-[e:HAS_FEATURE|HAS_TEXT]->() DELETE e`, params); err != nil {
-		return "", err
-	}
-	if err := txCreateProductEdges(ctx, tx, event.edges); err != nil {
-		return "", err
-	}
 	if getBool(rows[0], "existed") {
 		return "updated", nil
 	}
 	return "created", nil
+}
+
+func txCheckPushedVariants(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) error {
+	rows, err := txRows(ctx, tx, `
+OPTIONAL MATCH (:Product {id:$id})-[:HAS_VARIANT]->(v:ProductVariant)
+RETURN count(DISTINCT v) AS owned,
+    EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:$id}) WHERE p.id <> $id } AS alias`, params)
+	if err != nil {
+		return err
+	}
+	if getBool(rows[0], "alias") {
+		return &ProductMutationError{Status: "variant_conflict", cause: errors.New("product_id is a live variant of another product")}
+	}
+	if !event.variantsPresent {
+		if owned := getInt(rows[0], "owned"); owned != 0 {
+			return &ProductMutationError{Status: "variant_conflict", cause: fmt.Errorf(
+				"record omits variants; the product owns %d; send them, or [] to remove them", owned)}
+		}
+	}
+	if len(event.variants) == 0 {
+		return nil
+	}
+
+	rows, err = txRows(ctx, tx, `
+UNWIND $variant_rows AS variant
+WITH variant.position AS position, variant.id AS variantID
+WHERE variantID <> $id
+WITH position,
+    EXISTS { MATCH (:Product {id:variantID}) } AS productConflict,
+    EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:variantID}) WHERE p.id <> $id } AS variantConflict
+WHERE productConflict OR variantConflict
+RETURN position, productConflict ORDER BY position LIMIT 1`, params)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	msg := "belongs to another product"
+	if getBool(rows[0], "productConflict") {
+		msg = "equals another product's ID"
+	}
+	return &ProductMutationError{Status: "variant_conflict", cause: fmt.Errorf("variants[%d].id %s", getInt(rows[0], "position"), msg)}
+}
+
+func txReplacePushedVariantsAndEdges(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) error {
+	if event.variantsPresent {
+		if err := txRun(ctx, tx, `MATCH (:Product {id:$id})-[:HAS_VARIANT]->(v:ProductVariant) DETACH DELETE v`, params); err != nil {
+			return err
+		}
+		if err := txCreateProductVariants(ctx, tx, event.variants); err != nil {
+			return err
+		}
+	}
+	if err := txRun(ctx, tx, `MATCH (:Product {id:$id})-[e:HAS_FEATURE|HAS_TEXT]->() DELETE e`, params); err != nil {
+		return err
+	}
+	return txCreateProductEdges(ctx, tx, event.edges)
 }
 
 func txRemovePushedProduct(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any) (string, error) {
@@ -357,8 +414,8 @@ MATCH (p:Product {store:$store})
 OPTIONAL MATCH (p)-[e:HAS_FEATURE]->()
 WITH p, count(e) AS edges
 WITH count(p) AS products, sum(edges) AS edges, sum(p.prop_bytes) AS bytes, count(p.prop_bytes) AS tracked
-OPTIONAL MATCH (v:ProductVariant {store:$store})
-RETURN products, edges, bytes, tracked, count(v) AS variants`, params)
+OPTIONAL MATCH (:Product {store:$store})-[:HAS_VARIANT]->(v:ProductVariant)
+RETURN products, edges, bytes, tracked, count(DISTINCT v) AS variants`, params)
 	if err != nil {
 		return err
 	}

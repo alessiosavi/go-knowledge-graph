@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	productsPushUsage   = "usage: gkg products push FILE.jsonl"
+	productsPushUsage = "usage: gkg products push FILE.jsonl\n" +
+		"Include variants to replace the full list. Use [] to clear it."
 	productsRemoveUsage = "usage: gkg products remove -product P -seq N"
 )
 
