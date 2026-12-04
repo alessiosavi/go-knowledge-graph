@@ -239,9 +239,7 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 			for i, store := range token.stores {
 				names[i] = store.Store
 			}
-			observations, err = txLoadMentionIdentifiers(ctx, tx, map[string]any{
-				"stores": names, "release": token.release,
-			}, codeLimit)
+			observations, err = txLoadMentionIdentifiers(ctx, tx, names, token.release, codeLimit)
 			if errors.Is(err, ErrProductMentionIndexTooLarge) {
 				index.codeErr = err
 			} else if err != nil {

@@ -66,12 +66,14 @@ MATCH (n:ProductText {vec_id:node.vec_id})
 WHERE n.store IN $stores
 MATCH (p:Product)-[e:HAS_TEXT]->(n)
 WHERE p.store = n.store AND ($domain = '' OR p.domain = $domain) AND NOT p.id IN $excluded
-WITH p, e, n, score ORDER BY score DESC, e.key, n.vec_id
+WITH p, e, n, score ORDER BY e.variant_position IS NOT NULL, e.variant_position
+WITH p, n, e.key AS key, max(score) AS score, collect(e)[0] AS edge
+ORDER BY score DESC, key, n.vec_id
 WITH p, max(score) AS score,
-     collect({edge:e, node:n, similarity:score})[0..3] AS matched
+     collect({edge:edge, node:n, similarity:score})[0..3] AS matched
 ORDER BY score DESC, p.id LIMIT $limit
 RETURN properties(p) AS product, score,
-       [m IN matched | {key:m.edge.key, text:m.node.text, truncated:m.edge.truncated,
+       [m IN matched | {key:m.edge.key, text:m.node.text, truncated:m.edge.truncated, variant_position:m.edge.variant_position,
                         similarity:m.similarity, text_id:m.node.vec_id}] AS matched
 ORDER BY score DESC, p.id`
 
@@ -280,7 +282,7 @@ func readProductText(props map[string]any, released map[string]bool) ProductText
 	key := productProp[string](props, "key")
 	return ProductText{
 		Key: key, Text: productProp[string](props, "text"),
-		TextTruncated: productProp[bool](props, "truncated"), Checked: released[key],
+		TextTruncated: productProp[bool](props, "truncated"), Checked: props["variant_position"] == nil && released[key],
 	}
 }
 

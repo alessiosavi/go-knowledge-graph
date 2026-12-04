@@ -1704,7 +1704,8 @@ The `title`, `brand`, `category`, `subcategory`, `product_type` and `link`
 fields allow up to 4 KiB each. The `product_id` allows up to 1 KiB.
 Property bytes include names and stored values, including folded values.
 The text projection has two separate per-store budgets of 200,000 text edges
-and 64 MiB for distinct texts plus the raw source keys on their edges.
+and 64 MiB for distinct texts plus the source keys on their edges. Both
+budgets include attribute and variant texts.
 
 An A1 record may include `variants`, an ordered array of up to 256 objects.
 Each object has exactly the five string fields shown below. The `id` starts
@@ -1753,6 +1754,12 @@ a text backfill or repair on an unchanged snapshot, or `unchanged` when the
 text version and ledger already match. The stdout summary includes
 `text_action` and `text_count`.
 
+Snapshot import and `-texts-only` materialize each variant's searchable text
+as `variant: <sku> | <option> | <title>`, skipping empty components. Putting
+the SKU first preserves it within the text byte limit. Stores with existing
+version 1 attribute texts remain searchable. Use `-texts-only` on an
+unchanged snapshot to add missing variant texts without replacing products.
+
 Exit codes are 0 for success, 1 for runtime failure, 2 for incorrect usage
 and 5 for data rejection, including stale or incomplete snapshots.
 Imports serialize on the active release pointer, including imports for different
@@ -1767,7 +1774,7 @@ for a JSON report or to approve a shrink.
 
 `products delete-store` is an owner-only operation. Run it with graph write
 credentials only when wiping a store is intended. It removes all products,
-their variants and edges, and the store's attribute texts (`ProductText`
+their variants and edges, and the store's searchable texts (`ProductText`
 nodes). It retains the binding, sets `wiped_seq` to `seen_seq` and resets the
 product, variant and edge counts and the text ledger (`text_count`,
 `text_edge_count`, `text_bytes`) to zero. It clears `text_version`,
@@ -2045,6 +2052,12 @@ A bare `product_id` requires `store`. Call `find_products` with the search
 fields above and `list_features` with empty arguments. Large `find_products`
 pages are available in `structuredContent`.
 
+Semantic search in `query` mode can return the owner from a variant's SKU,
+option or title. Variant evidence uses `key: "variant"` and `checked: false`.
+Product detail shows these values under `variants` and keeps
+`with_texts` limited to attribute texts. Exact `catalogue_code` feature-value
+search uses released attribute observations.
+
 #### Catalogue passages for a product
 
 Set `with_mentions=true` on either product GET route or in the MCP
@@ -2061,24 +2074,28 @@ curl -s 'http://localhost:8080/v1/products?store=example.test&product_id=example
 The optional `domain` filters both associated pages and catalogue passages.
 An empty domain includes all domains. Passage evidence comes from done
 documents. The matcher uses the full stored chunk and globally unambiguous
-`catalogue_code` and `product_reference` keys from all bound stores. It reads
-product detail, the key index, and chunk text in successive snapshots. A
+`catalogue_code`, `product_reference`, and `variant_sku` keys from all bound
+stores. It reads product detail, the key index, and chunk text in successive snapshots. A
 committed change between those reads can show earlier product features
 alongside passage matches for the same product ID using newer keys.
 
 A successful enrichment returns `mentions` (possibly `[]`), `mentions_total`
 (the number of matching chunks among checked candidates), `mentions_keys`
-(the number of keys emitted into the query), and `mentions_partial`. Entries
-contain `doc_id`, `chunk_id`, `seq`, `doc_title`, `doc_source`, `domain`,
+(the number of keys emitted across the search batches), and `mentions_partial`.
+Entries contain `doc_id`, `chunk_id`, `seq`, `doc_title`, `doc_source`, `domain`,
 `excerpt`, and `matched`, with `document_date` and `document_date_source` for
 the owning document. Chunks sort by document source, document ID, then
 chunk sequence. The excerpt is UTF-8, fits within 300 bytes, and contains the
 start of the first match for this product. `matched` contains up to eight
 distinct `{feature, value}` entries sorted by feature and folded value.
 
-`mentions_partial` reports candidate saturation, a byte or query budget
-limit, or a skipped clause. Searches can miss a separator inside a stored
-letter run (`151L-Z` for `151LZ` or `A-B12345` for `AB12345`), whitespace
+Enrichment runs one query for up to 64 keys when the owner has no indexed
+variant SKU. With indexed variant SKUs, enrichment uses bounded queries of
+up to 64 keys and merges duplicate chunks by their best score. It checks up
+to 200 candidate chunks within a 2 MiB text budget. `mentions_partial`
+reports candidate saturation, a byte limit, or a limit on queryable evidence.
+Searches can miss a
+separator inside a stored letter run (`151L-Z` for `151LZ` or `A-B12345` for `AB12345`), whitespace
 inside a stored run (`TC 2SL` for `TC2SL`), NFKC-only forms such as fullwidth
 characters, case-mapping differences such as `ß` and `İ`, and tokens of
 40 bytes or more, even when `mentions_partial` is false. Use
@@ -2116,8 +2133,10 @@ gkg products mentions-scan -doc DOC_ID -doc ANOTHER_ID -out pairs.jsonl
 gkg products mentions-scan -domain dental -source-prefix catalogues/ -out pairs.jsonl -summary scan.json
 ```
 
-The scan reads chunks of done documents and active `catalogue_code` and
-`product_reference` observations from every bound product store. A domain
+The scan reads chunks of done documents along with active `catalogue_code`,
+`product_reference`, and `variant_sku` identifiers from every bound product
+store. Variant SKUs belong to the owning product. If an owner's SKU also
+appears as its own `catalogue_code`, the pair carries both sources. A domain
 selector takes a domain slug and can narrow documents with a literal source
 prefix. When the selection contains no documents, the command writes an empty
 pairs file and prints a warning to stderr. A requested summary still records
@@ -2167,7 +2186,8 @@ the bound stores, document chunks and live identifier digest again after
 reading. Changed state, a stored chunk hash that differs from the hash of
 its text, or a timeout makes the gate fail. The command reports matching pair
 and entry recall for the frozen documents, losses by partial status,
-extras, entry strata, error and partial rates, and cold and warm timings.
+extras, entry strata including `variant_sku`, error and partial rates, and
+cold and warm timings. The live identifier digest includes variant SKUs.
 PASS requires zero enrichment errors and zero extras, at least 99% recall
 for pairs and entries and for each entry stratum with at least 20 entries,
 a partial rate of at most 10%, and end-to-end p95 at most 500 ms. Exit

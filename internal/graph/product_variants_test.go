@@ -253,9 +253,11 @@ func TestProductVariantStoreCapsR6(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, field string
 		variants, perRow    int
+		storeCap            bool
 	}{
-		{"count", "50,000 variants", "", 50001, 256},
-		{"bytes", "64 MiB", strings.Repeat("x", 1024), 17000, 15},
+		{"count", "50,000 variants", "", 50001, 256, true},
+		// The property budget is rejected the same way with or without variants.
+		{"bytes", "64 MiB", strings.Repeat("x", 1024), 17000, 15, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rows []string
@@ -269,8 +271,9 @@ func TestProductVariantStoreCapsR6(t *testing.T) {
 			}
 			_, err := f.importRows(f.store, pushA, 1, nil, rows...)
 			var mutation *ProductMutationError
-			if !errors.As(err, &mutation) || mutation.Status != "store_cap" || !strings.Contains(err.Error(), tc.reason) {
-				t.Errorf("cap error = %v, want store_cap with %s", err, tc.reason)
+			storeCap := errors.As(err, &mutation) && mutation.Status == "store_cap"
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || storeCap != tc.storeCap || !errors.Is(err, ErrProductData) {
+				t.Errorf("cap error = %v, want %s (store_cap %v, product data rejection)", err, tc.reason, tc.storeCap)
 			}
 		})
 	}

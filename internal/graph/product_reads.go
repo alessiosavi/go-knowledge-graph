@@ -206,7 +206,7 @@ func txReadProductVariants(ctx context.Context, tx neo4j.ManagedTransaction, own
 
 const getProductTextsMatch = `
 MATCH (p:Product {id:$id})-[e:HAS_TEXT]->(n:ProductText)
-WHERE n.store = p.store AND ($all OR e.key IN $keys)`
+WHERE n.store = p.store AND e.variant_position IS NULL AND ($all OR e.key IN $keys)`
 
 func txReadProductTexts(ctx context.Context, tx neo4j.ManagedTransaction, p ProductDetail, keys []string) (*ProductTextFields, error) {
 	const maxTexts, maxBytes = 64, 32 << 10

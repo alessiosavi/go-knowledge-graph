@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxProductTextKeyBytes = 256
+	MaxProductTextKeyBytes = 256
 	maxProductTextBytes    = 2048
 )
 
@@ -31,11 +31,12 @@ func productMeasurePattern() *regexp.Regexp {
 		`(?: *[-–x×/] *` + number + `)? *(?:` + strings.Join(units, "|") + `)?\.?$`)
 }
 
-// ProductText is the text of one attribute and its raw source key.
+// ProductText is one projected text and its source key.
 type ProductText struct {
-	Key       string
-	Text      string
-	Truncated bool
+	Key             string
+	Text            string
+	Truncated       bool
+	VariantPosition *int // Zero-based position. Nil denotes an attribute.
 }
 
 // ProductTextStats counts attributes skipped for their value or key length,
@@ -46,13 +47,13 @@ type ProductTextStats struct {
 	Truncated     int
 }
 
-// ProductTexts projects eligible attributes in raw-key order. Each attribute
-// retains its own entry even when its text is identical to another attribute's.
+// ProductTexts projects eligible attributes in raw-key order, then variant
+// texts in record order. Each source retains its own entry.
 func ProductTexts(record Record) ([]ProductText, ProductTextStats) {
-	texts := make([]ProductText, 0, min(len(record.Attributes), MaxImportAttributes))
+	texts := make([]ProductText, 0, min(len(record.Attributes), MaxImportAttributes)+len(record.Variants))
 	var stats ProductTextStats
 	for _, key := range slices.Sorted(maps.Keys(record.Attributes)) {
-		if len(key) > maxProductTextKeyBytes {
+		if len(key) > MaxProductTextKeyBytes {
 			stats.SkippedKeys++
 			continue
 		}
@@ -66,21 +67,38 @@ func ProductTexts(record Record) ([]ProductText, ProductTextStats) {
 		}
 
 		prefix := strings.ReplaceAll(key, "_", " ") + ": "
-		limit := maxProductTextBytes - len(prefix)
-		truncated := len(value) > limit
-		if truncated {
-			stats.Truncated++
-			for limit > 0 && !utf8.RuneStart(value[limit]) {
-				limit--
-			}
-			value = value[:limit]
-		}
-		texts = append(texts, ProductText{Key: key, Text: prefix + value, Truncated: truncated})
+		texts = append(texts, stats.projectText(key, prefix, value))
 		if len(texts) == MaxImportAttributes {
 			break
 		}
 	}
+	for position, variant := range record.Variants {
+		parts := make([]string, 0, 3)
+		for _, part := range []string{variant.SKU, variant.Option, variant.Title} {
+			if nonempty(part) {
+				parts = append(parts, part)
+			}
+		}
+		if len(parts) != 0 {
+			text := stats.projectText("variant", "variant: ", strings.Join(parts, " | "))
+			text.VariantPosition = &position
+			texts = append(texts, text)
+		}
+	}
 	return texts, stats
+}
+
+func (s *ProductTextStats) projectText(key, prefix, value string) ProductText {
+	limit := maxProductTextBytes - len(prefix)
+	truncated := len(value) > limit
+	if truncated {
+		s.Truncated++
+		for limit > 0 && !utf8.RuneStart(value[limit]) {
+			limit--
+		}
+		value = value[:limit]
+	}
+	return ProductText{Key: key, Text: prefix + value, Truncated: truncated}
 }
 
 // ProductTextID returns the first 32 hex digits of the SHA-256 of the
