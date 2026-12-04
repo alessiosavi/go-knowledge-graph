@@ -134,3 +134,41 @@ func TestProductTextIDs(t *testing.T) {
 		t.Errorf("ProductTextVecID(%q) = %q, want %q", text, got, want)
 	}
 }
+
+func TestProductVariantTextProjectionX1(t *testing.T) {
+	sku := strings.Repeat("S", 1024)
+	record := Record{
+		Attributes: map[string]string{"variant": "cotton", "z": "linen"},
+		Variants: []Variant{
+			{SKU: "12345", Option: "Small", Title: "Implant"},
+			{Title: "Title only"},
+			{Link: "https://example.test/variant"},
+			{SKU: sku, Option: strings.Repeat("界", 341), Title: "Trimmed"},
+			{SKU: "12345", Option: "Small", Title: "Implant"},
+		},
+	}
+	plain := record
+	plain.Variants = nil
+	wantPlain := []ProductText{{Key: "variant", Text: "variant: cotton"}, {Key: "z", Text: "z: linen"}}
+	if got, stats := ProductTexts(plain); !slices.Equal(got, wantPlain) || stats != (ProductTextStats{}) {
+		t.Fatalf("legacy projection = %#v, %+v", got, stats)
+	}
+	got, stats := ProductTexts(record)
+	if len(got) != 6 || !slices.Equal(got[:2], wantPlain) || stats.Truncated != 1 {
+		t.Fatalf("projection count=%d, stats=%+v", len(got), stats)
+	}
+	if got[2].Text != "variant: 12345 | Small | Implant" || got[3].Text != "variant: Title only" ||
+		got[5].Text != got[2].Text || got[5].Key == got[2].Key {
+		t.Fatalf("variant text contents or identity = %#v, %#v, %#v", got[2], got[3], got[5])
+	}
+	if long := got[4]; !long.Truncated || !utf8.ValidString(long.Text) || len(long.Text) != maxProductTextBytes-1 ||
+		!strings.HasPrefix(long.Text, "variant: "+sku+" | ") {
+		t.Fatal("truncated text lost SKU bytes or broke UTF-8")
+	}
+	// Attribute keys are arbitrary JSON strings. Even copying the projection's
+	// source key into the input cannot produce an attribute text with that key.
+	plain.Attributes[got[2].Key] = "attribute with the same spelling"
+	if texts, stats := ProductTexts(plain); !slices.Equal(texts, wantPlain) || stats.SkippedKeys != 1 {
+		t.Fatalf("attribute can take a synthetic source key: %#v, %+v", texts, stats)
+	}
+}

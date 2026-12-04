@@ -457,6 +457,7 @@ type productParityReport struct {
 func measureProductMentionParity(ctx context.Context, st parityReadStore, summary parityPinnedSummary, oracle parityOracle) (productParityReport, error) {
 	report := productParityReport{Status: "FAIL", Failures: []string{}, Errors: make(map[string]string), Strata: map[string]*parityRecall{
 		"separator_or_multi_token": {}, "product_reference": {}, "catalogue_code": {}, "multi_key_product": {},
+		graph.ProductMentionVariantSKU: {},
 	}}
 	selection := graph.ProductMentionSelection{DocumentIDs: make([]string, len(summary.Documents))}
 	for i, doc := range summary.Documents {

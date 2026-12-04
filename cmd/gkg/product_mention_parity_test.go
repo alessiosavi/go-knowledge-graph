@@ -232,3 +232,88 @@ func (s *parityDriftStore) GetProductWithMentions(ctx context.Context, lookup gr
 	}
 	return out, stats, err
 }
+
+func TestProductVariantMentionScanParityX4X6(t *testing.T) {
+	st, _, query := productTestDB(t)
+	ctx := t.Context()
+	t.Cleanup(func() {
+		query(`MATCH (n) WHERE n.store='variant-parity.test' OR n.id='variant-parity-release'
+			OR (n:GkgMeta AND n.id='product_release' AND n.value='variant-parity-release') DETACH DELETE n`, nil)
+	})
+	query(`CREATE (:GkgMeta {id:'product_release',value:'variant-parity-release',activation_seq:1}),
+		(:ProductStore {store:'variant-parity.test',domain:'variant-parity',release_id:'variant-parity-release',product_count:1}),
+		(p:Product {id:'variant-parity-owner',product_id:'variant-parity.test:owner',store:'variant-parity.test',domain:'variant-parity'})
+		WITH p UNWIND range(1,256) AS position
+		CREATE (p)-[:HAS_VARIANT]->(:ProductVariant {id:'variant-parity-' + toString(position),
+			store:p.store, owner:p.id, position:position-1, sku:'VS' + substring('00000' + toString(position), size(toString(position)))})`, nil)
+	doc, err := st.UpsertDocument(ctx, graph.DocumentInput{
+		Source: "variant-parity/catalogue", Domain: "variant-parity", Title: "Catalogue", Kind: "text", Hash: "variant-parity-catalogue",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := st.DeleteDocument(context.Background(), doc.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	texts := []string{"VS00065", "VS00001 and VS00256"}
+	chunks := make([]graph.Chunk, len(texts))
+	for i, text := range texts {
+		chunks[i] = graph.Chunk{Seq: i, Text: text, Hash: productFixtureDigest(text)}
+	}
+	if err := st.PutChunks(ctx, doc.ID, chunks); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus(ctx, doc.ID, graph.StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	selection := graph.ProductMentionSelection{DocumentIDs: []string{doc.ID}}
+	if err := st.ReadProductMentions(ctx, selection, func(input graph.ProductMentionInput) error {
+		if len(input.Identifiers) != 1 || input.Identifiers[0].Feature != "variant_sku" ||
+			len(input.Identifiers[0].ItemsFold) != 256 || parityIndexDigest(input.Identifiers) == parityIndexDigest(nil) {
+			t.Errorf("expected one observation with 256 indexed variant SKUs, got %d observations", len(input.Identifiers))
+		}
+		return nil
+	}, func(graph.Chunk) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("X6_late_key_detail", func(t *testing.T) {
+		out, read, err := st.GetProductWithMentions(ctx, graph.ProductLookup{ID: "variant-parity-owner", Domain: "variant-parity"})
+		if err != nil || out.ProductMentionFields == nil || out.MentionsTotal != 2 || out.MentionsKeys != 256 ||
+			out.MentionsPartial || read.DroppedKeys != 0 || !slices.Equal(out.Mentions[0].Matched, []graph.ProductMentionFieldMatch{{Feature: "variant_sku", Value: "VS00065"}}) ||
+			len(out.Mentions[1].Entries) != 2 {
+			t.Fatalf("detail = %+v, read = %+v, error = %v", out.ProductMentionFields, read, err)
+		}
+	})
+	t.Run("X4_and_X6_scan_and_parity", func(t *testing.T) {
+		dir := t.TempDir()
+		pairsPath, summaryPath := filepath.Join(dir, "pairs.jsonl"), filepath.Join(dir, "summary.json")
+		productCLI(t, 0, "", "products", "mentions-scan", "-doc", doc.ID, "-out", pairsPath, "-summary", summaryPath)
+		read := func(path string) []byte {
+			t.Helper()
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return content
+		}
+		pairs := read(pairsPath)
+		var late productMentionPair
+		first, _, _ := bytes.Cut(pairs, []byte("\n"))
+		if err := json.Unmarshal(first, &late); err != nil || late.ID != "variant-parity-owner" ||
+			len(late.Matches) != 1 || late.Matches[0].Feature != "variant_sku" || late.Matches[0].Key != "VS00065" {
+			t.Fatalf("late-key scan pair = %+v, %v", late, err)
+		}
+		output := productCLI(t, 0, `"status": "PASS"`, "products", "mentions-parity", "-summary", summaryPath, "-pairs", pairsPath,
+			"-summary-sha256", productFixtureDigest(string(read(summaryPath))), "-pairs-sha256", productFixtureDigest(string(pairs)))
+		var report productParityReport
+		if err := json.Unmarshal([]byte(output), &report); err != nil {
+			t.Fatal(err)
+		}
+		if stratum := report.Strata["variant_sku"]; stratum == nil || stratum.Expected != 3 || stratum.Found != 3 || report.Pairs.Found != 2 {
+			t.Fatalf("pairs = %+v, variant_sku = %+v", report.Pairs, stratum)
+		}
+	})
+}

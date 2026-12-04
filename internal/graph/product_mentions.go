@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
@@ -154,15 +155,25 @@ func readMentionStore(row *neo4j.Record) ProductMentionStore {
 
 const mentionFeatureIDs = `['catalogue_code', 'product_reference']`
 
+const ProductMentionVariantSKU = "variant_sku"
+
 const boundMentionIdentifiers = `
 UNWIND ` + mentionFeatureIDs + ` AS feature
 MATCH (f:FeatureRev {id:feature})<-[e:HAS_FEATURE]-(p:Product)
 WHERE e.release_id=$release AND p.store IN $stores`
 
-func txLoadMentionIdentifiers(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, limit int) ([]ProductIdentifierObservation, error) {
+const mentionVariantIdentifiers = `
+UNWIND $stores AS store
+MATCH (v:ProductVariant {store:store})<-[:HAS_VARIANT]-(p:Product)
+WHERE p.store=store AND v.sku <> ''
+RETURN p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS domain, p.title AS title,
+       '` + ProductMentionVariantSKU + `' AS feature, v.sku AS value_fold, null AS items_fold`
+
+func txLoadMentionIdentifiers(ctx context.Context, tx neo4j.ManagedTransaction, stores []string, release string, limit int) ([]ProductIdentifierObservation, error) {
 	result, err := tx.Run(ctx, boundMentionIdentifiers+`
 RETURN p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS domain, p.title AS title,
-       feature, e.value_fold AS value_fold, e.items_fold AS items_fold`, params)
+       feature, e.value_fold AS value_fold, e.items_fold AS items_fold
+UNION ALL`+mentionVariantIdentifiers, map[string]any{"stores": stores, "release": release})
 	if err != nil {
 		return nil, err
 	}
@@ -191,6 +202,12 @@ RETURN p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS dom
 				return nil, err
 			}
 			return nil, ErrProductMentionIndexTooLarge
+		}
+		if feature == ProductMentionVariantSKU {
+			value = productobs.Fold("code", value)
+			if value == "" {
+				continue
+			}
 		}
 		// Group only after charging the raw row. This preserves per-feature
 		// dedupe without collecting unbounded lists inside Memgraph.
@@ -240,6 +257,34 @@ ORDER BY p.id, f.id, e.value_fold, e.items_fold`, map[string]any{"store": store,
 			observation.ValueFold = &value
 		}
 		observations = append(observations, observation)
+	}
+	if err := result.Err(); err != nil {
+		return nil, err
+	}
+	return txMentionVariantSKUs(ctx, tx, store, observations)
+}
+
+func txMentionVariantSKUs(ctx context.Context, tx neo4j.ManagedTransaction, store string,
+	observations []ProductIdentifierObservation) ([]ProductIdentifierObservation, error) {
+	result, err := tx.Run(ctx, mentionVariantIdentifiers+` ORDER BY p.id, v.position, v.id`, map[string]any{"stores": []string{store}})
+	if err != nil {
+		return nil, err
+	}
+	var group *ProductIdentifierObservation
+	for result.Next(ctx) {
+		row := result.Record()
+		sku := productobs.Fold("code", getString(row, "value_fold"))
+		if sku == "" {
+			continue
+		}
+		id := getString(row, "id")
+		if group == nil || group.Product.ID != id {
+			observations = append(observations, ProductIdentifierObservation{
+				Product: readProductLinkRow(row), Feature: ProductMentionVariantSKU,
+			})
+			group = &observations[len(observations)-1]
+		}
+		group.ItemsFold = append(group.ItemsFold, sku)
 	}
 	return observations, result.Err()
 }

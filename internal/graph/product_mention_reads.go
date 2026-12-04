@@ -127,9 +127,9 @@ func (s *Store) GetProductWithMentions(ctx context.Context, lookup ProductLookup
 	query := index.buildMentionQuery(out.ID, lookup.Domain)
 	read.DroppedKeys = query.droppedKeys
 	fields := &ProductMentionFields{Mentions: []ProductChunkMention{}, MentionsKeys: query.keys, MentionsPartial: query.partial}
-	if query.text != "" {
+	if len(query.batches) != 0 {
 		var candidates mentionCandidates
-		candidates, err = s.productMentionCandidates(ctx, query.text, lookup.Domain)
+		candidates, err = s.productMentionCandidates(ctx, query.batches, lookup.Domain)
 		if err == nil {
 			read.RawSaturated, read.EligibleSaturated = candidates.rawSaturated, candidates.eligibleSaturated
 			fields.MentionsPartial = fields.MentionsPartial || candidates.rawSaturated || candidates.eligibleSaturated || candidates.byteLimited
@@ -160,7 +160,7 @@ func (index *ProductMentionIndex) KeyedProducts() map[string]int {
 }
 
 type mentionQuery struct {
-	text        string
+	batches     []string
 	keys        int
 	partial     bool
 	droppedKeys int
@@ -180,24 +180,27 @@ func (index *ProductMentionIndex) buildMentionQuery(productID, scope string) men
 	}
 	slices.Sort(keys)
 	var out mentionQuery
-	prefix, suffix, terms := "", "", 0
+	prefix, suffix, scopeTerms := "", "", 0
 	if scope != "" {
-		prefix, suffix, terms = `data.domain_tok:"`+domain.DomainToken(scope)+`" AND (`, ")", 1
+		prefix, suffix, scopeTerms = `data.domain_tok:"`+domain.DomainToken(scope)+`" AND (`, ")", 1
 	}
+	for start := 0; start < len(keys); {
+		clauses, consumed := index.mentionQueryBatch(keys[start:min(start+mentionKeyLimit, len(keys))], len(prefix)+len(suffix), scopeTerms, &out)
+		if len(clauses) != 0 {
+			out.batches = append(out.batches, prefix+strings.Join(clauses, " OR ")+suffix)
+		}
+		start += consumed
+	}
+	out.droppedKeys = len(keys) - out.keys
+	return out
+}
+
+func (index *ProductMentionIndex) mentionQueryBatch(keys []string, queryBytes, terms int, out *mentionQuery) ([]string, int) {
 	const or = " OR "
-	queryBytes := len(prefix) + len(suffix)
 	var emitted []string
 	seen := make(map[string]bool)
 	for i, key := range keys {
-		if i == mentionKeyLimit {
-			out.partial = true
-			break
-		}
 		clauses, dropped := mentionKeyClauses(key, index.keys[key].evidence)
-		out.partial = out.partial || dropped
-		if len(clauses) == 0 {
-			continue
-		}
 		nextBytes, nextTerms := queryBytes, terms
 		var added []string
 		for _, clause := range clauses {
@@ -211,12 +214,17 @@ func (index *ProductMentionIndex) buildMentionQuery(productID, scope string) men
 			nextTerms += clause.terms
 			added = append(added, clause.text)
 		}
-		if len(added) == 0 {
+		if nextBytes > mentionQueryBytes || nextTerms > mentionTermLimit {
+			// Retry the key in the next batch unless it cannot fit on its own.
+			if len(emitted) > 0 {
+				return emitted, i
+			}
+			out.partial = true
 			continue
 		}
-		if nextBytes > mentionQueryBytes || nextTerms > mentionTermLimit {
-			out.partial = true
-			break
+		out.partial = out.partial || dropped
+		if len(added) == 0 {
+			continue
 		}
 		out.keys++
 		queryBytes, terms = nextBytes, nextTerms
@@ -225,11 +233,7 @@ func (index *ProductMentionIndex) buildMentionQuery(productID, scope string) men
 		}
 		emitted = append(emitted, added...)
 	}
-	out.droppedKeys = len(keys) - out.keys
-	if len(emitted) != 0 {
-		out.text = prefix + strings.Join(emitted, or) + suffix
-	}
-	return out
+	return emitted, len(keys)
 }
 
 func mentionKeyClauses(key string, evidence []ProductMentionEvidence) ([]mentionClause, bool) {
@@ -278,6 +282,7 @@ func mentionTerm(term string) string { return `data.text:"` + term + `"` }
 type mentionCandidate struct {
 	ProductChunkMention
 	chars int
+	score float64
 	text  string
 }
 
@@ -300,38 +305,63 @@ WITH DISTINCT raw_n, d, CASE WHEN d IS NULL THEN null ELSE node END AS ch,
      CASE WHEN d IS NULL THEN null ELSE score END AS score
 ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, score DESC, ch.id
 LIMIT %d
-RETURN raw_n, ch.id AS id, ch.seq AS seq, size(ch.text) AS chars, d.id AS doc_id,
+RETURN raw_n, score, ch.id AS id, ch.seq AS seq, size(ch.text) AS chars, d.id AS doc_id,
        d.title AS doc_title, d.source AS doc_source, d.domain AS domain, `+documentDateColumns("d"), mentionRawLimit, mentionEligibleLimit+1)
 
-func (s *Store) productMentionCandidates(ctx context.Context, query, scope string) (out mentionCandidates, err error) {
+func (s *Store) productMentionCandidates(ctx context.Context, queries []string, scope string) (out mentionCandidates, err error) {
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		rows, err := txRows(ctx, tx, mentionCandidateQuery, map[string]any{"q": query, "domain": scope})
-		if err != nil {
-			return err
-		}
-		var eligible []mentionCandidate
-		for _, row := range rows {
-			out.rawSaturated = getInt(row, "raw_n") >= mentionRawLimit
-			if id := getString(row, "id"); id != "" {
-				date, origin := recordDocumentDate(row)
-				eligible = append(eligible, mentionCandidate{
-					ProductChunkMention: ProductChunkMention{
-						ChunkID: id, Seq: getInt(row, "seq"), DocID: getString(row, "doc_id"),
-						DocTitle: getString(row, "doc_title"), DocSource: getString(row, "doc_source"), Domain: getString(row, "domain"),
-						DocumentDate: date, DocumentDateSource: origin,
-					},
-					chars: getInt(row, "chars"),
-				})
+		out = mentionCandidates{}
+		for _, query := range queries {
+			rows, err := txRows(ctx, tx, mentionCandidateQuery, map[string]any{"q": query, "domain": scope})
+			if err != nil {
+				return err
 			}
+			out.merge(rows)
 		}
-		if len(eligible) > mentionEligibleLimit {
-			out.eligibleSaturated = true
-			eligible = eligible[:mentionEligibleLimit]
-		}
-		out.rows, out.byteLimited = selectMentionCandidates(eligible)
+		out.rows, out.byteLimited = selectMentionCandidates(out.rows)
 		return txFetchMentionText(ctx, tx, out.rows)
 	})
 	return out, err
+}
+
+func (out *mentionCandidates) merge(rows []*neo4j.Record) {
+	for _, row := range rows {
+		out.rawSaturated = out.rawSaturated || getInt(row, "raw_n") >= mentionRawLimit
+		id := getString(row, "id")
+		if id == "" {
+			continue
+		}
+		date, origin := recordDocumentDate(row)
+		out.rows = append(out.rows, mentionCandidate{
+			ProductChunkMention: ProductChunkMention{
+				ChunkID: id, Seq: getInt(row, "seq"), DocID: getString(row, "doc_id"),
+				DocTitle: getString(row, "doc_title"), DocSource: getString(row, "doc_source"), Domain: getString(row, "domain"),
+				DocumentDate: date, DocumentDateSource: origin,
+			},
+			chars: getInt(row, "chars"), score: getFloat(row, "score"),
+		})
+	}
+	// Keep each chunk's best score across batches and apply the eligible cap
+	// to the merged list before fetching any full chunk text.
+	slices.SortFunc(out.rows, func(a, b mentionCandidate) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.ChunkID, b.ChunkID))
+	})
+	seen := make(map[string]bool, min(mentionEligibleLimit, len(out.rows)))
+	n := 0
+	for _, row := range out.rows {
+		if seen[row.ChunkID] {
+			continue
+		}
+		if n == mentionEligibleLimit {
+			out.eligibleSaturated = true
+			break
+		}
+		seen[row.ChunkID] = true
+		out.rows[n] = row
+		n++
+	}
+	clear(out.rows[n:])
+	out.rows = out.rows[:n]
 }
 
 func selectMentionCandidates(rows []mentionCandidate) ([]mentionCandidate, bool) {

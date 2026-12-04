@@ -1753,8 +1753,8 @@ components:
       type: object
       required: [key, text, text_truncated, checked]
       properties:
-        key: { type: string, description: Exact source attribute key. }
-        text: { type: string, description: Stored attribute text limited to 2048 UTF-8 bytes. }
+        key: { type: string, description: Exact source attribute key or reserved variant key in semantic search evidence. }
+        text: { type: string, description: Stored text limited to 2048 UTF-8 bytes. }
         text_truncated: { type: boolean, description: The original text exceeded the storage limit. }
         checked: { type: boolean, description: The store and source key are in the active release. }
     ProductDetailWithOptionalMentions:
@@ -1778,13 +1778,13 @@ components:
             mentions_keys:
               type: integer
               minimum: 0
-              maximum: 64
-              description: Globally unambiguous product keys emitted into the search query.
+              description: Globally unambiguous product keys emitted across the bounded search queries.
             mentions_partial:
               type: boolean
               description: >-
-                A candidate, byte, key, term, or query bound was reached, or a clause was dropped for a non-ASCII
-                term or a token of 40 bytes or more. Candidate retrieval can miss a separator inside a stored
+                Candidate retrieval reached a result or byte limit, a key exceeded a query's term or byte budget,
+                or a clause was dropped for a non-ASCII term or a token of 40 bytes or more.
+                Candidate retrieval can miss a separator inside a stored
                 letter run (151L-Z for 151LZ, A-B12345 for AB12345), whitespace inside a stored run
                 (TC 2SL for TC2SL), NFKC-only forms such as fullwidth characters, case-mapping differences
                 such as ß and İ, and tokens of 40 bytes or more, even when this field is false.
@@ -1819,7 +1819,7 @@ components:
             type: object
             required: [feature, value]
             properties:
-              feature: { type: string, enum: [catalogue_code, product_reference] }
+              feature: { type: string, enum: [catalogue_code, product_reference, variant_sku] }
               value: { type: string }
     ProductPage:
       type: object
@@ -2049,7 +2049,7 @@ components:
         - type: object
           required: [excerpt_cut, similarity, text_id]
           properties:
-            text: { type: string, maxLength: 200, description: Excerpt of the stored attribute text. }
+            text: { type: string, maxLength: 200, description: Excerpt of the stored attribute or variant text. }
             excerpt_cut: { type: boolean, description: The excerpt is shorter than the stored text. }
             similarity: { type: number, description: Cosine similarity computed as one minus distance. }
             text_id: { type: string, description: Vector identifier of the matched text. }

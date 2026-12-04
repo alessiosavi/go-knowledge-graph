@@ -42,7 +42,7 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			i := &ProductMentionIndex{keys: map[string]productMentionKey{tc.key: {product: &Product{ID: "p"}, evidence: []ProductMentionEvidence{{ValueFold: tc.value}}}}}
 			got := i.buildMentionQuery("p", tc.domain)
-			if got.text != tc.want || got.partial != tc.partial || (got.keys == 0) != (tc.want == "") {
+			if strings.Join(got.batches, "\n") != tc.want || got.partial != tc.partial || (got.keys == 0) != (tc.want == "") {
 				t.Fatalf("query = %+v, want %q partial=%v", got, tc.want, tc.partial)
 			}
 		})
@@ -53,7 +53,8 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			i.keys[fmt.Sprintf("AB%05d", n)] = productMentionKey{product: &Product{ID: "p"}}
 		}
 		got := i.buildMentionQuery("p", "")
-		if got.keys != 64 || !got.partial || strings.Contains(got.text, "AB00064") {
+		if got.keys != 65 || got.partial || len(got.batches) != 2 || strings.Contains(got.batches[0], "AB00064") ||
+			got.batches[1] != `data.text:"AB00064"` {
 			t.Fatal(got)
 		}
 	})
@@ -78,8 +79,9 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			i.keys[key] = productMentionKey{product: p, evidence: []ProductMentionEvidence{{ValueFold: fmt.Sprintf("A B C D E F G %05d", n)}}}
 		}
 		got := i.buildMentionQuery("p", "")
-		if got.keys != 56 || !got.partial || strings.Count(got.text, "data.text:") != 504 {
-			t.Fatalf("keys=%d partial=%v terms=%d", got.keys, got.partial, strings.Count(got.text, "data.text:"))
+		if got.keys != 64 || got.partial || len(got.batches) != 2 || strings.Count(got.batches[0], "data.text:") != 504 ||
+			strings.Count(got.batches[1], "data.text:") != 72 {
+			t.Fatalf("keys=%d partial=%v batches=%d", got.keys, got.partial, len(got.batches))
 		}
 	})
 	t.Run("byte cap", func(t *testing.T) {
@@ -90,8 +92,13 @@ func TestProductMentionQueryBuilder(t *testing.T) {
 			i.keys[key] = productMentionKey{product: p, evidence: []ProductMentionEvidence{{ValueFold: fmt.Sprintf("%s-%s-%s-%s-%s-%05d", strings.Repeat("A", 38), strings.Repeat("B", 38), strings.Repeat("C", 38), strings.Repeat("D", 38), strings.Repeat("E", 38), n)}}}
 		}
 		got := i.buildMentionQuery("p", "reads")
-		if got.keys >= 64 || !got.partial || len(got.text) > 16<<10 || strings.Count(got.text, "data.text:") >= 512 {
-			t.Fatalf("keys=%d partial=%v bytes=%d", got.keys, got.partial, len(got.text))
+		if got.keys != 64 || got.partial || len(got.batches) != 2 {
+			t.Fatalf("keys=%d partial=%v batches=%d", got.keys, got.partial, len(got.batches))
+		}
+		for _, batch := range got.batches {
+			if len(batch) > 16<<10 || strings.Count(batch, "data.text:") >= 512 {
+				t.Fatalf("oversized batch: bytes=%d", len(batch))
+			}
 		}
 	})
 }
@@ -224,6 +231,14 @@ func TestProductMentionCandidateMemgraph(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want[:200]) {
 		t.Fatal("score ties did not use chunk ID before the cap")
+	}
+	const batchScope = "mention-batch-cap"
+	seed("batch-a", batchScope, StatusDone, fill(110, "AB12345"))
+	seed("batch-b", batchScope, StatusDone, fill(110, "ZX98765"))
+	merged, err := readStore.productMentionCandidates(t.Context(), []string{mentionTerm("AB12345"), mentionTerm("ZX98765")}, batchScope)
+	if err != nil || len(merged.rows) != mentionEligibleLimit || !merged.eligibleSaturated || merged.rawSaturated || merged.byteLimited {
+		t.Fatalf("merged candidates=%d, eligible=%v, raw=%v, bytes=%v, error=%v",
+			len(merged.rows), merged.eligibleSaturated, merged.rawSaturated, merged.byteLimited, err)
 	}
 	maxChars := (2 << 20) / 4
 	exact := "big12345!" + strings.Repeat("界", maxChars-len("big12345!"))
