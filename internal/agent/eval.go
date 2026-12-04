@@ -82,6 +82,14 @@ type EvalEvidence struct {
 	Error     bool            `json:"error"`
 }
 
+// EvalNamedProducts captures detected spans and the catalogue block sent in answer mode.
+type EvalNamedProducts struct {
+	Names      []string `json:"names"`
+	Shown      int      `json:"shown"`
+	BlockBytes int      `json:"block_bytes"`
+	Block      string   `json:"block"`
+}
+
 // EvalObservation collects data for one eval request. Read it after the request finishes.
 type EvalObservation struct {
 	Evidence              []EvalEvidence
@@ -91,6 +99,7 @@ type EvalObservation struct {
 	Steps                 int
 	Err                   error
 	AnswerText            string // Final reply before citation markers are removed, for answer mode only.
+	NamedProducts         *EvalNamedProducts
 }
 
 type evalObservationKey struct{}

@@ -26,7 +26,8 @@ const (
 	productViaPage = "page"
 )
 
-// ProductLinkIndex is the immutable catalogue snapshot shared by product reads.
+// ProductLinkIndex is the catalogue snapshot shared by product reads. The
+// name index is built once on demand from the immutable search rows.
 type ProductLinkIndex struct {
 	code    *ProductMentionIndex
 	codeErr error
@@ -42,6 +43,7 @@ type ProductLinkIndex struct {
 
 	searchRows []searchableProduct
 	searchOff  bool
+	names      productNameIndex
 }
 
 // MentionIndex returns the code leg independently of the document legs.
@@ -66,9 +68,14 @@ func (index *ProductLinkIndex) ProductDisplaysCapped() bool {
 // WithProductDisplaysCappedForTest simulates a display cap without changing the
 // cached snapshot or the availability of its other legs.
 func (index *ProductLinkIndex) WithProductDisplaysCappedForTest() *ProductLinkIndex {
-	capped := *index
-	capped.products, capped.productsOff = nil, true
-	return &capped
+	// Copy only immutable fields. The test view can initialize its own names.
+	return &ProductLinkIndex{
+		code: index.code, codeErr: index.codeErr,
+		urlOwners: index.urlOwners, urlOff: index.urlOff,
+		pageOwners: index.pageOwners, pageOff: index.pageOff, pageAmbiguous: index.pageAmbiguous,
+		productsOff: true,
+		searchRows:  index.searchRows, searchOff: index.searchOff,
+	}
 }
 
 // InferredDocumentProducts contains owner IDs for the document's source and

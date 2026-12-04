@@ -72,6 +72,8 @@ type evalAgentStructuredAnswer struct {
 	PreCleaningReply string               `json:"pre_cleaning_reply"`
 	VisibleEvidence  []agent.EvalEvidence `json:"visible_evidence"`
 	MS               int64                `json:"ms"`
+
+	NamedProducts *agent.EvalNamedProducts `json:"named_products,omitempty"`
 }
 
 type evalAgentSSE struct {
@@ -339,6 +341,7 @@ func evalAgentAnswerRow(ctx context.Context, server *agent.Server, q evalAgentQu
 	return evalAgentStructuredAnswer{
 		evalAgentMetadata: metadata, Route: evalAnswerRoute, HTTPStatus: w.status,
 		Response: w.Bytes(), PreCleaningReply: observation.AnswerText, VisibleEvidence: evidence, MS: ms,
+		NamedProducts: observation.NamedProducts,
 	}, nil
 }
 

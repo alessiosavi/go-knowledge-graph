@@ -22,6 +22,15 @@ type answerTestStore struct {
 	found     graph.ProductSearchResult
 	index     *graph.ProductMentionIndex
 	readChunk func(string) (graph.Chunk, error)
+
+	matchNames func(context.Context, string, string) (graph.ProductNameMatches, error)
+}
+
+func (s *answerTestStore) MatchProductNames(ctx context.Context, text, domain string) (graph.ProductNameMatches, error) {
+	if s.matchNames == nil {
+		return nil, nil
+	}
+	return s.matchNames(ctx, text, domain)
 }
 
 func (s *answerTestStore) DocumentsInWindow(_ context.Context, _ graph.Status, scope graph.Scope, limit int, _ graph.DateWindow) ([]graph.Document, error) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -768,6 +769,38 @@ func TestAgentSearchProductsYAMLAndEnv(t *testing.T) {
 	cfg, err = config.Load(p)
 	if err != nil || cfg.Agent.SearchProducts != 5 {
 		t.Fatalf("env search_products=%d err=%v, want 5", cfg.Agent.SearchProducts, err)
+	}
+}
+
+func TestAgentAnswerNamedProductsConfig(t *testing.T) {
+	const key = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
+	// An unset flag should exercise the default regardless of the parent environment.
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil || cfg.Agent.AnswerNamedProducts {
+		t.Fatalf("default flag=%t error=%v", cfg.Agent.AnswerNamedProducts, err)
+	}
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("agent:\n  answer_named_products: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load(p)
+	if err != nil || !cfg.Agent.AnswerNamedProducts {
+		t.Fatalf("YAML flag=%t error=%v", cfg.Agent.AnswerNamedProducts, err)
+	}
+	for _, value := range []bool{false, true} {
+		t.Setenv(key, strconv.FormatBool(value))
+		cfg, err := config.Load(p)
+		if err != nil || cfg.Agent.AnswerNamedProducts != value {
+			t.Fatalf("environment flag=%t error=%v, want %t", cfg.Agent.AnswerNamedProducts, err, value)
+		}
+	}
+	t.Setenv(key, "invalid")
+	if _, err := config.Load(p); err == nil || !strings.Contains(err.Error(), key) {
+		t.Fatalf("invalid environment flag: %v", err)
 	}
 }
 

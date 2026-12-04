@@ -140,6 +140,7 @@ type graphStore interface {
 	RunReadQuery(context.Context, string, map[string]any, int) (graph.QueryResult, error)
 	TraverseOpts(context.Context, string, string, string, int, int, graph.ViewOptions) (graph.Subgraph, error)
 	SearchProductLinks(context.Context, string, string, int) ([]graph.Product, error)
+	MatchProductNames(context.Context, string, string) (graph.ProductNameMatches, error)
 	GetProduct(context.Context, graph.ProductLookup) (graph.ProductDetail, error)
 	GetProductWithMentions(context.Context, graph.ProductLookup) (graph.ProductDetailWithMentions, graph.ProductMentionRead, error)
 	FindProductsBudget(context.Context, graph.ProductSearchRequest, int) (graph.ProductSearchResult, error)
@@ -328,13 +329,21 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		msgs = []chatMessage{{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))}}
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
-		prompt := withProductSearchRule(answerSystemPrompt(ctx), s.cfg.ProductText.Search, answerSearchQuerySource)
+		evidenceRules, querySource := answerEvidenceRules, answerSearchQuerySource
+		finalPrompt = answerFinalPrompt
+		var catalogue, systemRule string
+		if s.cfg.Agent.AnswerNamedProducts {
+			evidenceRules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
+			finalPrompt = answerNamedProductsFinalPrompt
+			systemRule = answerNamedProductsSystemRule
+			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
+		}
+		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules)+systemRule, s.cfg.ProductText.Search, querySource)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
-		userMsg.Content = answerUserContent(ask.Question, answer.conversation)
+		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
 			return !answerToolAllowed(def.Function.Name)
 		})
-		finalPrompt = answerFinalPrompt
 	}
 	msgs = append(msgs, userMsg)
 	steps := 0

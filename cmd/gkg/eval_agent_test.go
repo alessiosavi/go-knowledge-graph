@@ -343,6 +343,64 @@ Question context`
 	}
 }
 
+func TestEvalAgentAnswerNamedProductsRow(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
+				agentEvalReply(w, "The fixture lamp is available.")
+			})
+			q := agentEvalQuestion("named", false)
+			q["domain"], q["question"] = evalAnswerTestDomain, "Do you have the Fixture Lamp?"
+			delete(q, "sse")
+			f := newAgentEvalFixture(t, srv, q)
+			seedEvalAnswerDomain(t)
+			t.Setenv("GKG_AGENT_ANSWER_NAMED_PRODUCTS", strconv.FormatBool(enabled))
+			const product = "shop.example:eval-named-lamp"
+			migrationQuery(t, `CREATE (:Product:EvalAnswerFixture {id:$id, domain:$domain, store:'shop.example', product_id:$product, title:'Fixture Lamp'})`,
+				map[string]any{"id": productobs.ProductID("shop.example", product), "domain": evalAnswerTestDomain, "product": product})
+			f.dispatch(t, 0, "--route", "answer")
+			row := agentEvalRows(t, f, 1)[0]
+			value, present := row["named_products"]
+			if present != enabled || row["http_status"] != float64(200) || len(script.sent()) != 1 {
+				t.Fatalf("enabled=%t, row=%v, requests=%d", enabled, row, len(script.sent()))
+			}
+			if enabled {
+				observation := value.(map[string]any)
+				block := observation["block"].(string)
+				message := script.sent()[0].Messages[1].Content
+				if !reflect.DeepEqual(observation["names"], []any{"fixture lamp"}) || observation["shown"] != float64(1) ||
+					observation["block_bytes"] != float64(len(block)) || message != block+"\n\nNew question:\n"+q["question"].(string) ||
+					!strings.Contains(block, product) {
+					t.Fatalf("named_products=%v, message=%q", observation, message)
+				}
+			}
+		})
+	}
+}
+
+func TestEvalAgentAnswerNamedProductsRowJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data *agent.EvalNamedProducts
+		want string
+	}{
+		{name: "off"},
+		{name: "on", data: &agent.EvalNamedProducts{Names: []string{"fixture lamp"}, Shown: 1, BlockBytes: 4, Block: "lamp"},
+			want: `{"names":["fixture lamp"],"shown":1,"block_bytes":4,"block":"lamp"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(evalAgentStructuredAnswer{NamedProducts: tc.data})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var row map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &row); err != nil || string(row["named_products"]) != tc.want {
+				t.Fatalf("named_products=%s, error=%v, want %s", row["named_products"], err, tc.want)
+			}
+		})
+	}
+}
+
 func TestEvalAgentAnswerDisabledFailsFast(t *testing.T) {
 	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
 		http.Error(w, "unexpected provider send", http.StatusBadRequest)

@@ -31,47 +31,63 @@ const answerRetrievalRules = "- When the shopper names or points to specific pro
 	"- " + answerSelectionTrigger + ", open up to 5 of the best-matching product hits with get_product in the same turn before answering, and mark only products you opened.\n"
 
 const answerQuestionHeading = "New question:"
-const answerSearchQuerySource = `the shopper's current question (everything after the first line that is exactly "` + answerQuestionHeading + `" when conversation context is present, otherwise the whole message)`
+const answerQuestionBoundary = `everything after the first line that is exactly "` + answerQuestionHeading + `"`
+const answerNamedProductsPreambles = "conversation context or a catalogue lookup block"
+const answerSearchQuerySource = `the shopper's current question (` + answerQuestionBoundary + ` when conversation context is present, otherwise the whole message)`
+const answerNamedProductsSearchQuerySource = `the shopper's current question (` + answerQuestionBoundary + ` when ` + answerNamedProductsPreambles + ` is present, otherwise the whole message)`
 
-const answerEvidenceRules = `- Do not say a product lacks a feature unless what you read says so.
-- When the user message contains conversation context, everything after the first line that is exactly "` + answerQuestionHeading + `" is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".
+const answerEvidenceBeforeBoundary = `- Do not say a product lacks a feature unless what you read says so.
+- When the user message contains `
+const answerEvidenceAfterBoundary = ` is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".
 - Answer in the language of the shopper's current question.
 `
+const answerEvidenceRules = answerEvidenceBeforeBoundary + "conversation context, " + answerQuestionBoundary + answerEvidenceAfterBoundary
+const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNamedProductsPreambles + ", " + answerQuestionBoundary + answerEvidenceAfterBoundary
 
-const answerFinalPrompt = finalPromptOpening + answerMarkerRule + "\n" + "- " + answerMarkerExample + "\n" +
-	answerEvidenceRules + "- If a point asked was not in the evidence you read, say it could not be verified."
+const answerFinalPromptPrefix = finalPromptOpening + answerMarkerRule + "\n" + "- " + answerMarkerExample + "\n"
+const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
+const answerFinalPrompt = answerFinalPromptPrefix + answerEvidenceRules + answerFinalPromptSuffix
+const answerNamedProductsFinalPrompt = answerFinalPromptPrefix + answerNamedProductsEvidenceRules + answerFinalPromptSuffix
 
-func answerSystemPrompt(ctx context.Context) string {
+func answerSystemPrompt(ctx context.Context, evidenceRules string) string {
 	return promptOpening + "- " + answerMarkerRule + "\n" + "- " + answerMarkerExample + "\n" +
 		promptBeforeProductExample + answerProductExample + promptAfterProductExample +
-		answerRetrievalRules + answerEvidenceRules +
+		answerRetrievalRules + evidenceRules +
 		"- When the question names a period, pass since/until to search and list_documents." +
 		domainPromptSuffix(ctx)
 }
 
-func answerUserContent(question string, conversation *AnswerContext) string {
-	if conversation == nil || len(conversation.ProductIDs) == 0 && len(conversation.History) == 0 {
+func answerUserContent(question string, conversation *AnswerContext, catalogue string) string {
+	hasConversation := conversation != nil && (len(conversation.ProductIDs) > 0 || len(conversation.History) > 0)
+	if !hasConversation && catalogue == "" {
 		return question
 	}
 	var content strings.Builder
-	content.WriteString("Conversation context (same shop, for reference only).")
-	if len(conversation.ProductIDs) > 0 {
-		content.WriteString("\nProducts on screen:")
-		for _, id := range conversation.ProductIDs {
-			content.WriteByte('\n')
-			content.WriteString(quoteAnswerContext(id))
+	if hasConversation {
+		content.WriteString("Conversation context (same shop, for reference only).")
+		if len(conversation.ProductIDs) > 0 {
+			content.WriteString("\nProducts on screen:")
+			for _, id := range conversation.ProductIDs {
+				content.WriteByte('\n')
+				content.WriteString(quoteAnswerContext(id))
+			}
 		}
-	}
-	if len(conversation.History) > 0 {
-		content.WriteString("\nConversation so far:")
-		for _, turn := range conversation.History {
-			content.WriteByte('\n')
-			content.WriteString(turn.Role)
-			content.WriteString(": ")
-			content.WriteString(quoteAnswerContext(turn.Text))
+		if len(conversation.History) > 0 {
+			content.WriteString("\nConversation so far:")
+			for _, turn := range conversation.History {
+				content.WriteByte('\n')
+				content.WriteString(turn.Role)
+				content.WriteString(": ")
+				content.WriteString(quoteAnswerContext(turn.Text))
+			}
 		}
+		content.WriteString("\n\n")
 	}
-	content.WriteString("\n\n" + answerQuestionHeading + "\n")
+	if catalogue != "" {
+		content.WriteString(catalogue)
+		content.WriteString("\n\n")
+	}
+	content.WriteString(answerQuestionHeading + "\n")
 	content.WriteString(question)
 	return content.String()
 }
