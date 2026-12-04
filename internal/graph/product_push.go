@@ -302,6 +302,13 @@ RETURN EXISTS { MATCH (:Product {id:$id})-[:HAS_VARIANT]->(:ProductVariant) }
 	if getBool(conflicts[0], "conflict") {
 		return "", &ProductMutationError{Status: "variant_conflict", cause: errors.New("product ID is a live variant or owns variants; use a snapshot import")}
 	}
+	// An older binary may have deleted the owner without deleting its variant.
+	if err := txRun(ctx, tx, `
+MATCH (v:ProductVariant {id:$id, store:$store})
+WHERE NOT EXISTS { MATCH (:Product)-[:HAS_VARIANT]->(v) }
+DETACH DELETE v`, params); err != nil {
+		return "", err
+	}
 	params["props"] = event.props
 	rows, err := txRows(ctx, tx, `
 OPTIONAL MATCH (previous:Product {id:$id})

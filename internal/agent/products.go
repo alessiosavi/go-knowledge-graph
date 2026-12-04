@@ -33,6 +33,8 @@ type productDetailOut struct {
 	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
 	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
 	VariantsTruncated int `json:"variants_truncated,omitempty"`
+
+	selectedVariant string
 }
 
 type productFeatureOut struct {
@@ -128,7 +130,7 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,
-			VariantsTruncated:         variantCount - variants,
+			selectedVariant:           detail.SelectedVariant,
 		}
 		out.Variants = detail.Variants[:variants]
 		if !selected {
@@ -148,24 +150,13 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		}
 		return out
 	})
-	if errors.Is(err, errProductToolBudget) && out.VariantsTruncated > 0 {
-		// The omission count alone may overflow a result that already fills
-		// the budget. Keep the owner identity and passage evidence.
-		fields := []*string{&out.Link, &out.Subcategory, &out.Category, &out.Brand, &out.Title}
-		if len(out.Pages) > 0 {
-			out.Pages = slices.Clone(out.Pages)
-			fields = append(fields, &out.Pages[0].Title, &out.Pages[0].Source)
-		}
-		for _, field := range fields {
-			if *field == "" {
-				continue
-			}
-			*field = ""
-			wire, marshalErr := json.Marshal(out)
-			if marshalErr != nil || len(wire) <= agentResultBudget {
-				return out, marshalErr
-			}
-		}
+	if err != nil || len(out.Variants) == variantCount {
+		return out, err
+	}
+	out.VariantsTruncated = variantCount - len(out.Variants)
+	wire, err := json.Marshal(out)
+	if len(wire) > agentResultBudget {
+		out.VariantsTruncated = 0
 	}
 	return out, err
 }

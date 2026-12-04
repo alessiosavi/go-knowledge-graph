@@ -1929,8 +1929,8 @@ owner, with `selected_variant` set to the variant's store-prefixed source ID.
 Product detail includes `variants` in snapshot order. Each entry has
 `product_id`, `title`, `option`, `sku`, and `link`. An exact product ID takes
 precedence over a variant with the same ID. Agent `get_product` may trim
-variant details to fit its result budget, reports the number trimmed as
-`variants_truncated`, and may omit `selected_variant` to retain the first page.
+variant details and omit `selected_variant` to retain the first page. It
+reports the number trimmed as `variants_truncated` when the count fits.
 An answer can accept variant IDs in `context.product_ids` and returns the
 owner's product card when the lookup supplies evidence for the answer.
 

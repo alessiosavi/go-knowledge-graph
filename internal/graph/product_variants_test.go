@@ -222,6 +222,32 @@ func TestProductVariantDeletesAndRefusalsR3(t *testing.T) {
 	assertEmpty()
 }
 
+func TestProductPushReclaimsOrphanVariantID(t *testing.T) {
+	f := newPushFixture(t)
+	root := recordWithVariants(pageLinkRecord(pushOne, ""), variantRecord(variantMember))
+	f.snapshot(pushA, 1, "imported", root)
+	params := map[string]any{
+		"store": pushStore, "owner": productobs.ProductID(pushStore, pushOne), "member": productobs.ProductID(pushStore, variantMember),
+	}
+	// Simulate an older binary removing a product without deleting its variants.
+	f.query(`MATCH (p:Product {id:$owner}) DETACH DELETE p`, params)
+	variantCount := func() any {
+		return f.query(`MATCH (v:ProductVariant {id:$member}) RETURN count(v)`, params)[0][0]
+	}
+	if got := variantCount(); got != int64(1) {
+		t.Fatalf("legacy delete left %v variants, want one orphan", got)
+	}
+	f.put(2, pageLinkRecord(variantMember, ""), "created")
+	if got := variantCount(); got != int64(0) {
+		t.Errorf("PUT left %v variants with the target ID, want zero", got)
+	}
+	tally := f.query(`MATCH (s:ProductStore {store:$store}), (p:Product {id:$member})
+		RETURN s.seen_seq, s.product_count, s.variant_count, s.edge_count, s.prop_bytes = p.prop_bytes`, params)
+	if want := [][]any{{int64(2), int64(1), int64(0), int64(0), true}}; !reflect.DeepEqual(tally, want) {
+		t.Errorf("PUT tally = %v, want %v", tally, want)
+	}
+}
+
 func TestProductVariantStoreCapsR6(t *testing.T) {
 	f := newPushFixture(t)
 	for _, tc := range []struct {

@@ -121,7 +121,7 @@ func (s *seenIndex) addLink(chunkID string, link Link) {
 	s.links[chunkID] = append(s.links[chunkID], link)
 }
 
-// record indexes only typed entries in a result sent to the model after fitting.
+// record indexes typed entries after fitting and the verified variant that resolved a product lookup.
 func (s *seenIndex) record(tool string, result any) {
 	switch out := result.(type) {
 	case searchOut:
@@ -168,7 +168,7 @@ func (s *seenIndex) record(tool string, result any) {
 				s.products[productobs.ProductID(out.Store, id)] = out.ProductID
 			}
 		}
-		addVariant(out.SelectedVariant)
+		addVariant(out.selectedVariant)
 		for _, variant := range out.Variants {
 			addVariant(variant.ProductID)
 		}

@@ -157,22 +157,53 @@ func TestVariantProductBudgetR5(t *testing.T) {
 	}
 }
 
-func TestVariantBudgetPreservesFirstPageAtLimit(t *testing.T) {
-	legacy := graph.ProductDetailWithMentions{ProductDetail: graph.ProductDetail{
-		Product:  graph.Product{ID: "owner", Store: "kit.test", ProductID: "kit.test:root", Title: strings.Repeat("<", 4096)},
-		Features: []graph.ProductEvidence{}, Pages: []graph.ProductPage{{ID: "manual", ChunkIDs: []string{"passage"}}},
+func TestVariantBudgetPreservesEvidenceAtLimit(t *testing.T) {
+	const member = "kit.test:member"
+	detail := graph.ProductDetailWithMentions{ProductDetail: graph.ProductDetail{
+		Product: graph.Product{
+			ID: "owner", Store: "kit.test", ProductID: "kit.test:root", Title: strings.Repeat("<", 4096), Link: "https://kit.test/root",
+		},
+		Features: []graph.ProductEvidence{},
+		Pages: []graph.ProductPage{{
+			ID: "manual", Title: "Implant manual", Source: "manual.txt", ChunkIDs: []string{"passage"},
+		}},
 	}}
-	room := agentResultBudget - len(answerJSON(t, legacy))
-	legacy.Brand = strings.Repeat("<", room/6) + strings.Repeat("x", room%6)
+	room := agentResultBudget - len(answerJSON(t, detail))
+	detail.Brand = strings.Repeat("<", room/6) + strings.Repeat("x", room%6)
 	const args = `{"id":"owner","with_mentions":false}`
-	if got := len(getProductWire(t, agentMentionStore{detail: legacy}, args)); got != agentResultBudget {
+	baseline := getProductWire(t, agentMentionStore{detail: detail}, args)
+	if got := len(baseline); got != agentResultBudget {
 		t.Fatalf("fixture without variants has %d bytes, want %d", got, agentResultBudget)
 	}
-	legacy.Variants = []graph.ProductVariant{{ProductID: "kit.test:member"}}
-	result := getProductWire(t, agentMentionStore{detail: legacy}, args)
-	var got productDetailOut
-	if err := json.Unmarshal(result, &got); err != nil || len(result) > agentResultBudget || got.VariantsTruncated != 1 ||
-		len(got.Pages) != 1 || !slices.Equal(got.Pages[0].ChunkIDs, []string{"passage"}) {
-		t.Fatalf("result = %d bytes, %d pages, %d variants truncated, %v", len(result), len(got.Pages), got.VariantsTruncated, err)
-	}
+	detail.Variants = []graph.ProductVariant{{ProductID: member}}
+	t.Run("preserve_owner_and_page", func(t *testing.T) {
+		wire := getProductWire(t, agentMentionStore{detail: detail}, args)
+		if !slices.Equal(wire, baseline) {
+			var got productDetailOut
+			if err := json.Unmarshal(wire, &got); err != nil {
+				t.Fatal(err)
+			}
+			t.Fatalf("adding a variant changed the fitted result: link %q, brand bytes %d, title bytes %d, pages %+v, variants_truncated %d",
+				got.Link, len(got.Brand), len(got.Title), got.Pages, got.VariantsTruncated)
+		}
+	})
+	t.Run("cite_trimmed_variant", func(t *testing.T) {
+		detail.SelectedVariant = member
+		s := &Server{store: agentMentionStore{detail: detail}}
+		result, err := s.toolGetProduct(t.Context(), json.RawMessage(`{"product_id":"kit.test:member","with_mentions":false}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire productDetailOut
+		if err := json.Unmarshal([]byte(answerJSON(t, result)), &wire); err != nil || wire.SelectedVariant != "" || len(wire.Variants) != 0 {
+			t.Fatalf("expected both wire variant fields to be trimmed: selected %q, variants %v, err %v", wire.SelectedVariant, wire.Variants, err)
+		}
+		seen := newSeenIndex()
+		seen.record("get_product", result)
+		cards := graph.ProductCards{Cards: map[string]graph.ProductCard{detail.ProductID: {Product: detail.Product}}}
+		out := buildAnswer(answerRun{Text: "Use the kit [[" + member + "]].", Seen: seen}, cards, nil, "catalog")
+		if len(out.Products) != 1 || out.Products[0].ProductID != detail.ProductID || out.Dropped != (answerDropped{}) {
+			t.Fatalf("variant citation: %d cards, dropped %+v, want one owner card and no drops", len(out.Products), out.Dropped)
+		}
+	})
 }
