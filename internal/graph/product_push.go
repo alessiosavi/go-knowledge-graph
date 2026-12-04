@@ -304,17 +304,21 @@ func productEventOrder(store *neo4j.Record, event preparedProductEvent) (string,
 }
 
 func txUpsertPushedProduct(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) (string, error) {
-	params["variant_rows"] = event.variants
-	if err := txCheckPushedVariants(ctx, tx, params, event); err != nil {
+	id := params["id"].(string)
+	variantIDs := make([]string, len(event.variants))
+	for i, variant := range event.variants {
+		variantIDs[i] = variant["id"].(string)
+	}
+	if err := txCheckPushedVariants(ctx, tx, id, variantIDs, event.variantsPresent); err != nil {
 		return "", err
 	}
 	// Reclaim only orphans that would be replaced. A later snapshot cleans up the rest.
 	if err := txRun(ctx, tx, `
-UNWIND [$id] + [variant IN $variant_rows | variant.id] AS variantID
+UNWIND [$id] + $variant_ids AS variantID
 MATCH (v:ProductVariant {id:variantID, store:$store})
 WHERE NOT EXISTS { MATCH (:Product)-[:HAS_VARIANT]->(v) }
 WITH DISTINCT v
-DETACH DELETE v`, params); err != nil {
+DETACH DELETE v`, map[string]any{"id": id, "store": event.store, "variant_ids": variantIDs}); err != nil {
 		return "", err
 	}
 	params["props"] = event.props
@@ -336,36 +340,36 @@ RETURN existed`, params)
 	return "created", nil
 }
 
-func txCheckPushedVariants(ctx context.Context, tx neo4j.ManagedTransaction, params map[string]any, event preparedProductEvent) error {
+func txCheckPushedVariants(ctx context.Context, tx neo4j.ManagedTransaction, id string, variantIDs []string, variantsPresent bool) error {
 	rows, err := txRows(ctx, tx, `
 OPTIONAL MATCH (:Product {id:$id})-[:HAS_VARIANT]->(v:ProductVariant)
 RETURN count(DISTINCT v) AS owned,
-    EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:$id}) WHERE p.id <> $id } AS alias`, params)
+    EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:$id}) WHERE p.id <> $id } AS alias`, map[string]any{"id": id})
 	if err != nil {
 		return err
 	}
 	if getBool(rows[0], "alias") {
 		return &ProductMutationError{Status: "variant_conflict", cause: errors.New("product_id is a live variant of another product")}
 	}
-	if !event.variantsPresent {
+	if !variantsPresent {
 		if owned := getInt(rows[0], "owned"); owned != 0 {
 			return &ProductMutationError{Status: "variant_conflict", cause: fmt.Errorf(
 				"record omits variants; the product owns %d; send them, or [] to remove them", owned)}
 		}
 	}
-	if len(event.variants) == 0 {
+	if len(variantIDs) == 0 {
 		return nil
 	}
 
 	rows, err = txRows(ctx, tx, `
-UNWIND $variant_rows AS variant
-WITH variant.position AS position, variant.id AS variantID
+UNWIND range(0, size($variant_ids) - 1) AS position
+WITH position, $variant_ids[position] AS variantID
 WHERE variantID <> $id
 WITH position,
     EXISTS { MATCH (:Product {id:variantID}) } AS productConflict,
     EXISTS { MATCH (p:Product)-[:HAS_VARIANT]->(:ProductVariant {id:variantID}) WHERE p.id <> $id } AS variantConflict
 WHERE productConflict OR variantConflict
-RETURN position, productConflict ORDER BY position LIMIT 1`, params)
+RETURN position, productConflict ORDER BY position LIMIT 1`, map[string]any{"id": id, "variant_ids": variantIDs})
 	if err != nil || len(rows) == 0 {
 		return err
 	}

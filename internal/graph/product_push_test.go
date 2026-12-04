@@ -76,6 +76,7 @@ func (d productPrepareDriver) NewSession(context.Context, neo4j.SessionConfig) n
 
 type productPrepareSession struct {
 	neo4j.Session
+	tx     neo4j.ExplicitTransaction
 	err    error
 	budget time.Duration
 	config neo4j.TransactionConfig
@@ -88,7 +89,7 @@ func (s *productPrepareSession) BeginTransaction(ctx context.Context, opts ...fu
 	for _, opt := range opts {
 		opt(&s.config)
 	}
-	return nil, s.err
+	return s.tx, s.err
 }
 
 func (*productPrepareSession) Close(context.Context) error { return nil }
@@ -776,18 +777,34 @@ func TestProductPushVariantConstraintClassification(t *testing.T) {
 		wantConflict  bool
 	}{
 		{"statement", "Unable to set property due to unique constraint violation on :ProductVariant(id)", true},
-		{"other_label", "Unable to commit due to unique constraint violation on :Product(id)", false},
-		{"other_property", "Unable to commit due to unique constraint violation on :ProductVariant(owner)", false},
-		{"existence", "Unable to commit due to existence constraint violation on :ProductVariant(id)", false},
+		{"other_label", "Unable to set property due to unique constraint violation on :Product(id)", false},
+		{"other_property", "Unable to set property due to unique constraint violation on :ProductVariant(owner)", false},
+		{"existence", "Unable to set property due to existence constraint violation on :ProductVariant(id)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := fmt.Errorf("create product variants: %w", &neo4j.Neo4jError{Msg: tc.message})
-			got := productEventWriteError(t.Context(), err)
+			session := &productPrepareSession{tx: productStatementErrorTx{err: err}}
+			store := &Store{driver: productPrepareDriver{session: session}}
+			_, got := store.writeProductEvent(t.Context(), preparedProductEvent{})
 			if tc.wantConflict {
 				assertProductMutationError(t, got, "variant_conflict", nil)
+				if !errors.Is(got, err) {
+					t.Fatalf("write error = %v, want it to wrap %v", got, err)
+				}
 			} else if got != err {
 				t.Fatalf("write error = %v, want the original error %v", got, err)
 			}
 		})
 	}
 }
+
+type productStatementErrorTx struct {
+	neo4j.ExplicitTransaction
+	err error
+}
+
+func (tx productStatementErrorTx) Run(context.Context, string, map[string]any) (neo4j.Result, error) {
+	return nil, tx.err
+}
+
+func (productStatementErrorTx) Close(context.Context) error { return nil }

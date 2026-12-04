@@ -785,6 +785,8 @@ paths:
         Omitting variants for a product that owns variants returns variant_conflict.
         A product can list its own ID as a variant.
         To move a variant, first release it from the old owner, then send the new owner's complete list.
+        To move a self-variant whose ID is also the old owner's product ID, delete the old product first.
+        A snapshot import can move a self-variant in one transaction if the snapshot omits the old product.
       requestBody:
         required: true
         content:

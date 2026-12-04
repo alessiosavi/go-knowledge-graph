@@ -1822,9 +1822,11 @@ unchanged in any of these cases.
 
 To move a variant, first push the old owner's complete list without that
 variant or remove the old owner. Then push the new owner's complete list with
-the variant. A snapshot import can move it in one transaction. Clearing an
-alias or interrupting the two-event move leaves manuals that refer to that
-alias unresolved until a product claims it again.
+the variant. To move a self-variant whose ID is also the old owner's product
+ID, remove the old product before pushing the new owner. A snapshot import can
+move a variant in one transaction. Omit the old product from the snapshot when
+moving its self-variant. If the ID no longer identifies a product or variant,
+manuals that refer to it stay unresolved until a product claims it again.
 
 Use one increasing positive int64 sequence for all imports, pushes and
 removals in each store. Each line commits in its own transaction in file order.

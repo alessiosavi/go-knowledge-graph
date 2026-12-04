@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
 func pushVariant(id, sku string) string {
@@ -213,6 +214,52 @@ func TestProductPushVariantConflictsAndRegroup(t *testing.T) {
 	f.assertVariantManual(manual, "")
 	f.put(3, recordWithVariants(one, variantRecord(variantMember)), "updated")
 	f.assertVariantManual(manual, pushOne)
+
+	f.put(4, recordWithVariants(two, variantRecord(pushTwo)), "updated")
+	selfManual := addProductLinkDocument(t, f.store, DocumentInput{Kind: "text", Source: "self-variant-regroup-manual",
+		Domain: pushDomain, ProductRefs: []string{pushTwo}}, StatusDone)
+	f.assertVariantManual(selfManual, pushTwo)
+	f.put(5, recordWithVariants(two), "updated")
+	moveSelf := recordWithVariants(one, variantRecord(variantMember), variantRecord(pushTwo))
+	before = f.variantPushState()
+	_, err := f.store.PushProduct(t.Context(), 6, []byte(moveSelf))
+	assertProductMutationError(t, err, "variant_conflict", nil)
+	if !strings.Contains(err.Error(), "variants[1].id equals another product's ID") {
+		t.Fatalf("self-variant conflict after clearing the owner: %v", err)
+	}
+	if after := f.variantPushState(); !reflect.DeepEqual(after, before) {
+		t.Fatal("self-variant conflict changed stored data or sequence")
+	}
+	f.assertVariantManual(selfManual, pushTwo)
+	f.remove(6, pushTwo, "deleted")
+	f.assertVariantManual(selfManual, "")
+	f.put(7, moveSelf, "updated")
+	f.assertVariantManual(selfManual, pushOne)
+}
+
+func TestProductPushSendsFullVariantRowsOnlyToWriter(t *testing.T) {
+	f := newPushFixture(t)
+	plain := pageLinkRecord(pushOne, "")
+	f.snapshot(pushA, 1, "imported", plain)
+	queries := CaptureReadQueries(f.store, func() {
+		f.put(2, recordWithVariants(plain, variantRecord(variantMember)), "updated")
+	})
+	var statements int
+	for _, query := range queries {
+		for _, value := range query.Params {
+			rows, ok := value.([]map[string]any)
+			if !ok || len(rows) == 0 || rows[0]["variant_id"] != variantMember {
+				continue
+			}
+			statements++
+			if !strings.Contains(query.Query, "CREATE (p)-[:HAS_VARIANT]->(v:ProductVariant)") {
+				t.Errorf("full variant rows sent to a different statement: %s", query.Query)
+			}
+		}
+	}
+	if statements != 1 {
+		t.Errorf("full variant rows sent to %d statements, want 1", statements)
+	}
 }
 
 func TestProductPushVariantOrphanReclaimAndConstraint(t *testing.T) {
@@ -236,6 +283,10 @@ RETURN v.store,p.product_id`, params)
 	before := f.variantPushState()
 	_, err := f.store.PushProduct(t.Context(), 2, []byte(record))
 	assertProductMutationError(t, err, "variant_conflict", nil)
+	var dbErr *neo4j.Neo4jError
+	if !errors.As(err, &dbErr) || !strings.Contains(dbErr.Msg, "Unable to commit due to unique constraint violation on :ProductVariant(id)") {
+		t.Fatalf("error = %v, want a wrapped ProductVariant.id uniqueness violation at commit", err)
+	}
 	if got := f.variantPushState(); !reflect.DeepEqual(got, before) {
 		t.Fatal("uniqueness refusal changed the graph or watermark")
 	}
