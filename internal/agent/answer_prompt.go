@@ -49,29 +49,37 @@ func answerSystemPrompt(ctx context.Context) string {
 		domainPromptSuffix(ctx)
 }
 
-func answerUserContent(question string, conversation *AnswerContext) string {
-	if conversation == nil || len(conversation.ProductIDs) == 0 && len(conversation.History) == 0 {
+func answerUserContent(question string, conversation *AnswerContext, catalogue string) string {
+	hasConversation := conversation != nil && (len(conversation.ProductIDs) > 0 || len(conversation.History) > 0)
+	if !hasConversation && catalogue == "" {
 		return question
 	}
 	var content strings.Builder
-	content.WriteString("Conversation context (same shop, for reference only).")
-	if len(conversation.ProductIDs) > 0 {
-		content.WriteString("\nProducts on screen:")
-		for _, id := range conversation.ProductIDs {
-			content.WriteByte('\n')
-			content.WriteString(quoteAnswerContext(id))
+	if hasConversation {
+		content.WriteString("Conversation context (same shop, for reference only).")
+		if len(conversation.ProductIDs) > 0 {
+			content.WriteString("\nProducts on screen:")
+			for _, id := range conversation.ProductIDs {
+				content.WriteByte('\n')
+				content.WriteString(quoteAnswerContext(id))
+			}
 		}
-	}
-	if len(conversation.History) > 0 {
-		content.WriteString("\nConversation so far:")
-		for _, turn := range conversation.History {
-			content.WriteByte('\n')
-			content.WriteString(turn.Role)
-			content.WriteString(": ")
-			content.WriteString(quoteAnswerContext(turn.Text))
+		if len(conversation.History) > 0 {
+			content.WriteString("\nConversation so far:")
+			for _, turn := range conversation.History {
+				content.WriteByte('\n')
+				content.WriteString(turn.Role)
+				content.WriteString(": ")
+				content.WriteString(quoteAnswerContext(turn.Text))
+			}
 		}
+		content.WriteString("\n\n")
 	}
-	content.WriteString("\n\n" + answerQuestionHeading + "\n")
+	if catalogue != "" {
+		content.WriteString(catalogue)
+		content.WriteString("\n\n")
+	}
+	content.WriteString(answerQuestionHeading + "\n")
 	content.WriteString(question)
 	return content.String()
 }

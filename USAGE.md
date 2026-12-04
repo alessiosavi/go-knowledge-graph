@@ -601,6 +601,13 @@ must be bound to the domain. History text can use up to 1,000 characters
 per turn and 4 KiB total. The caller must provide history from the same
 domain. Each request reads its own evidence.
 
+With `GKG_AGENT_ANSWER_NAMED_PRODUCTS=true`, the agent starts with catalogue
+candidates from stores bound to the request domain when a phrase of two to five
+words in the current question starts a product title. For a named product line,
+the agent is prompted to open and cite one fitting example and offer to show
+others. Single-word names, exact codes and references found only in the
+conversation history continue to use normal retrieval.
+
 The response uses contract `gkg-answer/1`. Treat `summary` as unverified
 model text. `products` contains cards for products the answer cites, including
 matches and products the shopper asked about. Fit is unverified. When the
@@ -670,6 +677,7 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.max_tokens`, `agent.max_tokens` | `GKG_JUDGE_MAX_TOKENS`, `GKG_AGENT_MAX_TOKENS` | Omitted by default. The agent limit applies to each provider turn. |
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
+| `agent.answer_named_products` | `GKG_AGENT_ANSWER_NAMED_PRODUCTS` | Adds title-prefix catalogue candidates to structured answers. Defaults to `false`. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a
 separate cache identity for GCP auth or non-default generation settings. The

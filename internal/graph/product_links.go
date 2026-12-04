@@ -42,6 +42,7 @@ type ProductLinkIndex struct {
 
 	searchRows []searchableProduct
 	searchOff  bool
+	names      *productNameIndex
 }
 
 // MentionIndex returns the code leg independently of the document legs.
@@ -190,6 +191,9 @@ func txLoadProductLinkOwners(ctx context.Context, tx neo4j.ManagedTransaction, s
 		// Owner buckets, search and the display budget use the store binding.
 		p := display
 		p.Domain = getString(row, "store_domain")
+		if index.names != nil {
+			index.names.add(p)
+		}
 		if !index.productsOff {
 			if productsBudget.add(p.linkRowBytes()) {
 				index.products[p.ID] = display
@@ -224,7 +228,8 @@ func txLoadProductLinkOwners(ctx context.Context, tx neo4j.ManagedTransaction, s
 				}
 			}
 		}
-		if index.urlOff && index.pageOff && index.productsOff && index.searchOff {
+		if index.urlOff && index.pageOff && index.productsOff && index.searchOff &&
+			(index.names == nil || index.names.sourceCapped) {
 			_, err := rows.Consume(ctx)
 			return err
 		}
