@@ -179,11 +179,7 @@ func prepareProductReplacement(ctx context.Context, input ProductSnapshotInput, 
 }
 
 func rejectProductPropertyCap(report *ProductImportReport, line int) error {
-	const reason = "replacement properties exceed 64 MiB"
-	if report.VariantCount > 0 {
-		return rejectVariantStoreCap(report, line, reason)
-	}
-	report.Reject(line, errors.New(reason))
+	report.Reject(line, errors.New("replacement properties exceed 64 MiB"))
 	return report.RejectionError()
 }
 
