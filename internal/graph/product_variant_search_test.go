@@ -122,9 +122,13 @@ func TestProductVariantDetailTextsX5(t *testing.T) {
 }
 
 func TestProductVariantTextSearchX2X7(t *testing.T) {
+	const release = "t2-variant-search"
 	const legacyStore = "t2-legacy.test"
 	const legacyText = "material: legacy porcelain"
-	const variantText = "variant: VRX271 | Small | Member"
+	const variantValue = "VRX271 | Small | Member"
+	const variantText = "variant: " + variantValue
+	const materialValue = "brushed ceramic"
+	const materialText = "material: " + materialValue
 	f := newPushFixture(t)
 	f.registry = strings.Replace(f.registry, `"scalar"`, `"variant"`, 1)
 	reg, err := f.store.ImportFeatureRegistry(t.Context(), []byte(f.registry))
@@ -132,11 +136,11 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.rev = reg.Rev
-	setTextReadRelease(f, "t2-variant-search", pushDomain, "variant", legacyStore)
+	setTextReadRelease(f, release, pushDomain, "variant", legacyStore)
 	if err := f.store.EnsureTextVecIndex(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	vecIDs := []string{productobs.ProductTextVecID(legacyText), productobs.ProductTextVecID(variantText)}
+	vecIDs := []string{productobs.ProductTextVecID(legacyText), productobs.ProductTextVecID(variantText), productobs.ProductTextVecID(materialText)}
 	defer f.query(`MATCH (v:TextVec) WHERE v.vec_id IN $ids SET v.embedding=null DELETE v`, map[string]any{"ids": vecIDs})
 	defer f.query("DROP VECTOR INDEX text_vec", nil)
 	defer f.query(`MATCH (n:ProductText {store:$store}) DETACH DELETE n`, map[string]any{"store": legacyStore})
@@ -146,15 +150,16 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 		"store": legacyStore, "domain": pushDomain, "vec": vecIDs[0], "text": legacyText,
 	})
 	variant := strings.Replace(variantRecord(variantMember), "KIT-S", "VRX271", 1)
-	f.snapshot("t2-variant-search", 1, "imported", recordWithVariants(pageLinkRecord(pushOne, ""), variant))
-	// Simulate different embeddings for the two texts. An unrelated text
-	// cannot pass the similarity floor for the variant query.
+	record := pushRecord(pushOne, "owner", "null", fmt.Sprintf(`{"material":%q}`, materialValue))
+	f.snapshot(release, 1, "imported", recordWithVariants(record, variant))
 	embed := func(text string) []float64 {
 		switch {
 		case strings.Contains(text, "VRX271"):
 			return t3Vector(1, 0)
 		case strings.Contains(text, "porcelain"):
 			return t3Vector(0, 1)
+		case text == materialText:
+			return t3Vector(4, 3)
 		default:
 			return t3Vector(-1, 0)
 		}
@@ -171,12 +176,12 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 		}
 	}
 	if len(batch) != len(vecIDs) {
-		t.Fatalf("expected both fixture texts pending for embedding, got %d", len(batch))
+		t.Fatalf("expected %d fixture texts pending for embedding, got %d", len(vecIDs), len(batch))
 	}
 	if err := f.store.WriteTextVecBatch(ctx, ProductTextSpace, now, batch); err != nil {
 		t.Fatal(err)
 	}
-	f.store.productTextFloor = .72
+	f.store.productTextFloor = .9
 	for _, tc := range []struct{ name, query, id, matched string }{
 		{"X2_legacy_v1_in_mixed_scope", "porcelain", "t2-legacy-product", legacyText},
 		{"X7_variant_only_query", "VRX271", productobs.ProductID(pushStore, pushOne), variantText},
@@ -192,4 +197,21 @@ func TestProductVariantTextSearchX2X7(t *testing.T) {
 			}
 		})
 	}
+	record = pushRecord(pushOne, "owner", "null", fmt.Sprintf(`{"material":%q,"variant":%q}`, materialValue, variantValue))
+	secondVariant := strings.Replace(variant, variantMember, pushStore+":other-member", 1)
+	f.snapshot(release, 2, "imported", recordWithVariants(record, variant, secondVariant))
+	f.store.productTextFloor = .72
+	t.Run("shared_text_uses_one_match_slot", func(t *testing.T) {
+		got, err := f.store.SearchProductTexts(t.Context(), embed(variantText), pushDomain, 10, nil)
+		if err != nil || got.Partial || len(got.Hits) != 1 || got.Hits[0].ID != productobs.ProductID(pushStore, pushOne) {
+			t.Fatalf("search = %+v, %v, want the product with full coverage", got, err)
+		}
+		matched := got.Hits[0].Matched
+		if len(matched) != 2 ||
+			matched[0].ProductText != (ProductText{Key: "variant", Text: variantText, Checked: true}) ||
+			matched[1].ProductText != (ProductText{Key: "material", Text: materialText}) ||
+			matched[0].Similarity <= matched[1].Similarity {
+			t.Fatalf("matched = %+v, want the checked variant attribute followed by the lower-scoring material", matched)
+		}
+	})
 }
