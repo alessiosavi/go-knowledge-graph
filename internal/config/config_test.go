@@ -695,7 +695,25 @@ func TestConverterEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestDisabledConverterIgnoresBudgetRelationships(t *testing.T) {
+	for _, tc := range []struct{ name, timeout, syncWait, document string }{
+		{name: "short HTTP timeout", timeout: "5"},
+		{name: "document exceeds sync wait", timeout: "30", syncWait: "10", document: "10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GKG_CONVERTER_MODE", "off")
+			t.Setenv("GKG_CONVERTER_TIMEOUT_S", tc.timeout)
+			t.Setenv("GKG_CONVERTER_SYNC_WAIT_S", tc.syncWait)
+			t.Setenv("GKG_CONVERTER_DOCUMENT_TIMEOUT_S", tc.document)
+			if _, err := config.Load(""); err != nil {
+				t.Fatalf("disabled converter prevented config load: %v", err)
+			}
+		})
+	}
+}
+
 func TestConverterDocumentTimeoutValidation(t *testing.T) {
+	t.Setenv("GKG_CONVERTER_MODE", "docling")
 	for _, tc := range []struct {
 		name, timeout, syncWait, document string
 		keys                              []string
@@ -707,6 +725,8 @@ func TestConverterDocumentTimeoutValidation(t *testing.T) {
 		{"document_above_sync_wait", "300", "280", "290", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
 		{"box_override", "1800", "1700", "1740", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
 		{"insufficient_margin", "90", "60", "56", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"derived_document_ties_sync_wait", "30", "1", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
+		{"derived_document_has_four_seconds_of_margin", "30", "5", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
 		{"negative_sync_wait", "90", "-1", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
 		{"sync_wait_equals_http_timeout", "0", "300", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
 		{"sync_wait_above_http_timeout", "90", "91", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
@@ -735,6 +755,7 @@ func TestConverterDocumentTimeoutConfig(t *testing.T) {
 		{name: "default", timeout: "300", wantSync: 280, wantDocument: 250},
 		{name: "short_http_timeout", timeout: "42", env: "0", wantSync: 22, wantDocument: 1},
 		{name: "sync_wait_floor", timeout: "25", wantSync: 10, wantDocument: 1},
+		{name: "minimum_sync_wait", timeout: "30", syncWait: "6", wantSync: 6, wantDocument: 1},
 		{name: "long_http_timeout", timeout: "1800", wantSync: 1780, wantDocument: 1602},
 		{name: "box_override", timeout: "1800", syncWait: "1700", wantSync: 1700, wantDocument: 1530},
 		{name: "yaml", timeout: "300", yaml: "  sync_wait_s: 200\n", wantSync: 200, wantDocument: 170},

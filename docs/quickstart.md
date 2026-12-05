@@ -619,16 +619,19 @@ returns HTTP 202 for a new submission queued for processing.
   request to docling. Unset or 0 uses 300 seconds.
 - `GKG_CONVERTER_SYNC_WAIT_S` (`converter.sync_wait_s`) tells gkg how long
   docling waits synchronously. Unset or 0 uses `max(10, HTTP timeout - 20)`
-  seconds. The wait must be at least 1 second and below the HTTP timeout.
+  seconds. With conversion enabled, the wait must be at least 6 seconds and
+  below the HTTP timeout.
   Compose gives `DOCLING_MAX_SYNC_WAIT` precedence and uses the same value
-  for gkg and docling. For separately managed docling, match its
-  `DOCLING_SERVE_MAX_SYNC_WAIT`.
+  for gkg and docling. When setting `GKG_ENV_FILE` directly, pass the same
+  file to `docker compose --env-file` to apply its sync wait to both services.
+  For separately managed docling, match its `DOCLING_SERVE_MAX_SYNC_WAIT`.
 - `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` (`converter.document_timeout_s`) sets the
   per-document processing budget. Unset or 0 uses
   `max(1, sync wait - max(30, sync wait / 10))` seconds with integer division.
-  An explicit budget must be at least 1 second and at least 5 seconds below
-  the sync wait. The default HTTP timeout, sync wait and document budget are
-  300, 280 and 250 seconds respectively.
+  With conversion enabled, the effective budget must be at least 1 second
+  and at least 5 seconds below the sync wait. In Compose, set it in gkg's
+  service env file (`GKG_ENV_FILE`, default `.env`). The default HTTP timeout,
+  sync wait and document budget are 300, 280 and 250 seconds respectively.
 
 Split slow scans and catalogues when ingest returns `400 conversion_timeout`.
 An upstream 504 or a deadline in gkg's converter client returns

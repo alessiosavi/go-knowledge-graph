@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,9 +19,42 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/docs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
 	"go.yaml.in/yaml/v4"
 )
+
+func TestOpenAPIIngestGatewayTimeout(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct{ Description string }
+		}
+	}
+	if err := yaml.Unmarshal(docs.OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	description := spec.Paths["/v1/ingest"]["post"].Responses["504"].Description
+	for _, tc := range []struct {
+		code string
+		err  error
+	}{
+		{"store_error", fmt.Errorf("%w: %w", ingest.ErrStore, context.DeadlineExceeded)},
+		{"converter_timeout", convert.ErrConverterTimeout},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			sub := &fakeSubmitter{err: tc.err}
+			rr := doJSON(t, apiHandler(t, config.Config{}, nil, sub), http.MethodPost, "/v1/ingest", `{"text":"hello"}`)
+			got := decode[errorBody](t, rr)
+			if rr.Code != http.StatusGatewayTimeout || got.Error != tc.code {
+				t.Fatalf("ingest response = HTTP %d %+v, want 504 %s", rr.Code, got, tc.code)
+			}
+			if !strings.Contains(description, "`"+got.Error+"`") {
+				t.Errorf("OpenAPI ingest 504 description does not document %s", got.Error)
+			}
+		})
+	}
+}
 
 func TestOpenAPIProductMutationBodyTooLarge(t *testing.T) {
 	type mediaType struct {

@@ -75,9 +75,9 @@ When conversion is off (including light mode), PDF text extraction uses
   `DOCLING_MAX_SYNC_WAIT` precedence and uses the same value for both services.
   `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is the processing budget
   (`max(1, sync wait - max(30, sync wait / 10))` with integer division when
-  unset or 0). All three settings are in seconds. The sync wait must be at
-  least 1 and below the HTTP timeout. An explicit processing budget must be at
-  least 1 and at least 5 below the sync wait.
+  unset or 0). All three settings are in seconds. With conversion enabled,
+  the sync wait must be at least 6 and below the HTTP timeout. The effective
+  processing budget must be at least 1 and at least 5 below the sync wait.
   Docling checks the budget between stages and may overrun briefly while a
   stage finishes. After `504 converter_timeout` with no `Retry-After`, the
   converter may still be processing the file. Retry once it is idle or split

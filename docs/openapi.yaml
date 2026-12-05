@@ -432,11 +432,11 @@ paths:
         `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait
         (`max(10, HTTP timeout - 20)` if unset or 0). Compose gives
         `DOCLING_MAX_SYNC_WAIT` precedence and uses the same wait for both
-        services. The effective wait must be at least 1 and below the HTTP
-        timeout. `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is the processing budget
-        (`max(1, sync wait - max(30, sync wait / 10))` with integer division if
-        unset or 0). An explicit budget must be at least 1 and at least 5 below
-        the sync wait.
+        services. With conversion enabled, the effective wait must be at least
+        6 and below the HTTP timeout. `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is the
+        processing budget (`max(1, sync wait - max(30, sync wait / 10))` with
+        integer division if unset or 0). With conversion enabled, the effective
+        budget must be at least 1 and at least 5 below the sync wait.
       requestBody:
         required: true
         content:
@@ -554,10 +554,11 @@ paths:
                 $ref: "#/components/schemas/Error"
         "504":
           description: |
-            The converter's synchronous wait or gkg's converter HTTP deadline
-            expired (`converter_timeout`). The converter may still be
-            processing the file. Retry once it is idle or split the file.
-            This response omits `Retry-After`.
+            - `store_error` means the store deadline expired.
+            - `converter_timeout` means the converter's synchronous wait or
+              gkg's converter HTTP deadline expired. The converter may still
+              be processing the file. Retry once it is idle or split the file.
+              This response omits `Retry-After`.
           content:
             application/json:
               schema:

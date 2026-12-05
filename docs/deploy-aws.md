@@ -88,12 +88,13 @@ providers as the local installation. Multiline dotenv values are unsupported.
 300 seconds. `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait. Unset
 or 0 uses `max(10, HTTP timeout - 20)` seconds. Compose gives
 `DOCLING_MAX_SYNC_WAIT` precedence and passes the same wait to both services.
-The effective sync wait must be at least 1 second and below the HTTP timeout.
+With conversion enabled, the effective sync wait must be at least 6 seconds
+and below the HTTP timeout.
 `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is docling's per-document processing budget.
 Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` seconds with
-integer division. An explicit budget must be at least 1 second and at least
-5 seconds below the sync wait. For example, an HTTP timeout of 1800 seconds
-derives a 1780-second sync wait and a 1602-second document budget.
+integer division. With conversion enabled, the effective budget must be at
+least 1 second and at least 5 seconds below the sync wait. An HTTP timeout of
+1800 seconds derives a 1780-second sync wait and a 1602-second document budget.
 
 `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in
 mixed agent searches (default 3, valid integers 1–20, at most half the requested

@@ -84,8 +84,10 @@ services:
       GKG_CONVERTER_URL: ${GKG_CONVERTER_URL:-http://docling:5001}
       GKG_CONVERTER_API_KEY: ${DOCLING_API_KEY:-}
       GKG_CONVERTER_TIMEOUT_S: ${GKG_CONVERTER_TIMEOUT_S:-300}
+      # For a custom GKG_ENV_FILE, pass it as --env-file too so Compose can
+      # interpolate the same sync wait for gkg and docling.
       GKG_CONVERTER_SYNC_WAIT_S: &converter-sync-wait "${DOCLING_MAX_SYNC_WAIT:-${GKG_CONVERTER_SYNC_WAIT_S:-}}"
-      GKG_CONVERTER_DOCUMENT_TIMEOUT_S: "${GKG_CONVERTER_DOCUMENT_TIMEOUT_S:-}"
+      # GKG_CONVERTER_DOCUMENT_TIMEOUT_S comes from gkg's env_file.
       GKG_JUDGE_MODE: ${GKG_JUDGE_MODE:-off}
       GKG_JUDGE_BASE_URL: ${GKG_JUDGE_BASE_URL:-https://api.openai.com/v1}
       GKG_JUDGE_API_KEY: ${GKG_JUDGE_API_KEY:-}

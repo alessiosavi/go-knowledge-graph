@@ -452,15 +452,18 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Converter.OCREngine) == "" {
 		return Config{}, errors.New("config: GKG_CONVERTER_OCR_ENGINE must not be empty")
 	}
-	syncWait := cfg.Converter.EffectiveSyncWaitS()
-	if syncWait < 1 || syncWait >= cfg.Converter.EffectiveTimeoutS() {
-		return Config{}, errors.New("config: effective GKG_CONVERTER_SYNC_WAIT_S must be at least 1 and less than effective GKG_CONVERTER_TIMEOUT_S")
+	if cfg.Converter.Mode == "docling" {
+		syncWait := cfg.Converter.EffectiveSyncWaitS()
+		if syncWait < 6 || syncWait >= cfg.Converter.EffectiveTimeoutS() {
+			return Config{}, errors.New("config: effective GKG_CONVERTER_SYNC_WAIT_S must be at least 6 seconds and less than effective GKG_CONVERTER_TIMEOUT_S")
+		}
+		documentTimeout := cfg.Converter.EffectiveDocumentTimeoutS()
+		if documentTimeout < 1 || documentTimeout > syncWait-5 {
+			return Config{}, errors.New("config: effective GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be at least 1 second and at least 5 seconds below effective GKG_CONVERTER_SYNC_WAIT_S")
+		}
+		cfg.Converter.SyncWaitS = syncWait
+		cfg.Converter.DocumentTimeoutS = documentTimeout
 	}
-	if seconds := cfg.Converter.DocumentTimeoutS; seconds != 0 && (seconds < 1 || seconds > syncWait-5) {
-		return Config{}, errors.New("config: GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be 0 (derived) or at least 1 and at least 5 seconds below effective GKG_CONVERTER_SYNC_WAIT_S")
-	}
-	cfg.Converter.SyncWaitS = syncWait
-	cfg.Converter.DocumentTimeoutS = cfg.Converter.EffectiveDocumentTimeoutS()
 	mp := cfg.Converter.MaxImageMP
 	if mp <= 0 || math.IsNaN(mp) || math.IsInf(mp, 0) || mp >= float64(math.MaxInt64)/1e6 {
 		return Config{}, errors.New("config: GKG_CONVERTER_MAX_IMAGE_MP must be positive, finite and fit an int64 pixel count")

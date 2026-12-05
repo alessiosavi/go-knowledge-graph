@@ -175,12 +175,16 @@ converter settings are in seconds.
 | Environment setting | YAML key under `converter` | Purpose and default |
 | --- | --- | --- |
 | `GKG_CONVERTER_TIMEOUT_S` | `timeout_s` | gkg's HTTP timeout to the converter. Unset or 0 uses 300. |
-| `GKG_CONVERTER_SYNC_WAIT_S` | `sync_wait_s` | Docling's synchronous wait. Unset or 0 uses `max(10, HTTP timeout - 20)`, normally 280. It must be at least 1 and below the HTTP timeout. |
-| `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` | `document_timeout_s` | Docling's processing budget for one document. Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` with integer division, normally 250. An explicit budget must be at least 1 and at least 5 below the sync wait. |
+| `GKG_CONVERTER_SYNC_WAIT_S` | `sync_wait_s` | Docling's synchronous wait. Unset or 0 uses `max(10, HTTP timeout - 20)`, normally 280. With conversion enabled it must be at least 6 and below the HTTP timeout. |
+| `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` | `document_timeout_s` | Docling's processing budget for one document. Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` with integer division, normally 250. With conversion enabled the effective budget must be at least 1 and at least 5 below the sync wait. |
 
-Compose configures both services with the same sync wait and gives
-`DOCLING_MAX_SYNC_WAIT` precedence. With a separately managed docling service,
-match `GKG_CONVERTER_SYNC_WAIT_S` to its `DOCLING_SERVE_MAX_SYNC_WAIT`.
+Compose gets the document budget from gkg's service env file (`GKG_ENV_FILE`,
+default `.env`). Compose interpolates the shared sync wait for both services
+and gives `DOCLING_MAX_SYNC_WAIT` precedence. If you set `GKG_ENV_FILE`
+directly, also pass that file to `docker compose --env-file` to apply its
+sync-wait setting to both services. `make up ENV_FILE=…` handles both inputs.
+With a separately managed docling service, match `GKG_CONVERTER_SYNC_WAIT_S`
+to its `DOCLING_SERVE_MAX_SYNC_WAIT`.
 
 - `converter_timeout` (HTTP 504) means the converter's synchronous wait or
   gkg's converter HTTP deadline expired. The file may still be processing.

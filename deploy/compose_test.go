@@ -501,6 +501,22 @@ func TestComposeConverterBudgets(t *testing.T) {
 	}
 }
 
+func TestComposeConverterBudgetsWithSeparateEnvFiles(t *testing.T) {
+	serviceFile := writeFixture(t, "GKG_CONVERTER_DOCUMENT_TIMEOUT_S=60", "GKG_CONVERTER_SYNC_WAIT_S=200")
+	t.Run("document budget from service file", func(t *testing.T) {
+		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key")
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
+	})
+	t.Run("sync wait supplied to interpolation", func(t *testing.T) {
+		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "GKG_CONVERTER_SYNC_WAIT_S=180")
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_SYNC_WAIT_S", "180")
+		wantEnv(t, model.Services["docling"], "DOCLING_SERVE_MAX_SYNC_WAIT", "180")
+	})
+}
+
 // The edge renders its bind-mounted config only at container start, and
 // compose does not compare mounted file contents. The Makefile's digest of
 // exactly those files labels the service, so a changed file recreates it.
