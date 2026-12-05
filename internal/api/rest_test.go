@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
@@ -649,6 +650,57 @@ func TestIngestErrorClassification(t *testing.T) {
 		if body := decode[errorBody](t, rr); body.Error != tc.kind {
 			t.Errorf("admission failure: error %q, want %q", body.Error, tc.kind)
 		}
+	}
+}
+
+func TestIngestConverterErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code, response, detail     string
+		upstreamStatus, wantStatus int
+	}{
+		{
+			code: "converter_timeout", response: "sync wait exceeded", detail: "Retry once it is idle or split the file",
+			upstreamStatus: http.StatusGatewayTimeout, wantStatus: http.StatusGatewayTimeout,
+		},
+		{
+			code: "conversion_timeout", detail: "split the file into smaller parts",
+			response:       `{"status":"partial_success","errors":[{"error_message":"document timeout exceeded","category":"timeout","page_no":1}]}`,
+			upstreamStatus: http.StatusOK, wantStatus: http.StatusBadRequest,
+		},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.upstreamStatus)
+				fmt.Fprint(w, tc.response)
+			}))
+			defer sidecar.Close()
+			cfg := config.Config{Converter: config.ConverterConfig{Mode: "docling", URL: sidecar.URL}}
+			pipe := ingest.NewPipeline(cfg, nil, nil, nil, ingest.DefaultLoader(nil, convert.New(cfg)))
+
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			file, err := mw.CreateFormFile("file", "scan.pdf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(file, "%PDF-1.4"); err != nil {
+				t.Fatal(err)
+			}
+			if err := mw.WriteField("force", "true"); err != nil {
+				t.Fatal(err)
+			}
+			if err := mw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			rr := do(t, apiHandler(t, cfg, nil, pipe), http.MethodPost, "/v1/ingest", &body,
+				map[string]string{"Content-Type": mw.FormDataContentType()})
+			got := decode[errorBody](t, rr)
+			if rr.Code != tc.wantStatus || len(rr.Header().Values("Retry-After")) != 0 ||
+				got.Error != tc.code || !strings.Contains(got.Detail, tc.detail) {
+				t.Errorf("status = %d, Retry-After = %q, body = %+v; want %d, no Retry-After, %q with %q",
+					rr.Code, rr.Header().Get("Retry-After"), got, tc.wantStatus, tc.code, tc.detail)
+			}
+		})
 	}
 }
 

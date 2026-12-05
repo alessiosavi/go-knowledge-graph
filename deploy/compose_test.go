@@ -446,13 +446,11 @@ func TestDoclingEntrypointSyncWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	docling := config.Services["docling"]
-	for key, want := range map[string]string{
-		"GKG_CONVERTER_TIMEOUT_S":     "${GKG_CONVERTER_TIMEOUT_S:-300}",
-		"DOCLING_SERVE_MAX_SYNC_WAIT": "${DOCLING_MAX_SYNC_WAIT:-}",
-	} {
-		if docling.Environment[key] != want {
-			t.Fatalf("docling %s = %q, want %q", key, docling.Environment[key], want)
-		}
+	if got := docling.Environment["GKG_CONVERTER_TIMEOUT_S"]; got != "${GKG_CONVERTER_TIMEOUT_S:-300}" {
+		t.Errorf("docling GKG_CONVERTER_TIMEOUT_S = %q, want the shared HTTP timeout", got)
+	}
+	if got := docling.Environment["DOCLING_SERVE_MAX_SYNC_WAIT"]; got == "" || got != config.Services["gkg"].Environment["GKG_CONVERTER_SYNC_WAIT_S"] {
+		t.Errorf("docling DOCLING_SERVE_MAX_SYNC_WAIT = %q, want the same expression as GKG_CONVERTER_SYNC_WAIT_S", got)
 	}
 	script := strings.ReplaceAll(docling.Entrypoint[2], "$$", "$")
 	bin := t.TempDir()
@@ -467,6 +465,7 @@ func TestDoclingEntrypointSyncWait(t *testing.T) {
 		{name: "leading zeros are decimal", budget: "0600", want: "580"},
 		{name: "non-numeric budget", budget: "30m", want: "280"},
 		{name: "zero budget uses default", budget: "000", want: "280"},
+		{name: "zero wait uses default", budget: "1800", wait: "0", want: "1780"},
 		{name: "tiny budget floors", budget: "15", want: "10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -481,6 +480,41 @@ func TestDoclingEntrypointSyncWait(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComposeConverterBudgets(t *testing.T) {
+	for _, tc := range []struct {
+		name, syncWait, doclingWait, want string
+	}{
+		{name: "derive"},
+		{name: "shared override", syncWait: "1500", want: "1500"},
+		{name: "docling override", syncWait: "1500", doclingWait: "1700", want: "1700"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := renderCompose(t, writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key",
+				"GKG_CONVERTER_TIMEOUT_S=1800", "GKG_CONVERTER_DOCUMENT_TIMEOUT_S=1200",
+				"GKG_CONVERTER_SYNC_WAIT_S="+tc.syncWait, "DOCLING_MAX_SYNC_WAIT="+tc.doclingWait))
+			wantEnv(t, model.Services["docling"], "DOCLING_SERVE_MAX_SYNC_WAIT", tc.want)
+			wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_SYNC_WAIT_S", tc.want)
+			wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "1200")
+		})
+	}
+}
+
+func TestComposeConverterBudgetsWithSeparateEnvFiles(t *testing.T) {
+	serviceFile := writeFixture(t, "GKG_CONVERTER_DOCUMENT_TIMEOUT_S=60", "GKG_CONVERTER_SYNC_WAIT_S=200")
+	t.Run("document budget from service file", func(t *testing.T) {
+		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key")
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
+	})
+	t.Run("sync wait supplied to interpolation", func(t *testing.T) {
+		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "GKG_CONVERTER_SYNC_WAIT_S=180")
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
+		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_SYNC_WAIT_S", "180")
+		wantEnv(t, model.Services["docling"], "DOCLING_SERVE_MAX_SYNC_WAIT", "180")
+	})
 }
 
 // The edge renders its bind-mounted config only at container start, and

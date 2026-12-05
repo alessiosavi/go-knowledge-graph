@@ -3,8 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -15,8 +18,10 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
+	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
@@ -925,6 +930,66 @@ func TestIngestToolAcceptsDomain(t *testing.T) {
 		if !res.IsError || !strings.Contains(toolErrorText(res), tc.message) {
 			t.Errorf("domain error %v: result=%+v, want %q", tc.err, res, tc.message)
 		}
+	}
+}
+
+type converterTestFetchGuard string
+
+func (g converterTestFetchGuard) CheckURL(_ context.Context, u *url.URL) error {
+	if u.String() != string(g) {
+		return fmt.Errorf("unexpected fetch of %s", u)
+	}
+	return nil
+}
+
+func TestIngestToolConverterErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code, response, guidance string
+		cause                    error
+		status                   int
+		clientError              bool
+	}{
+		{
+			code: "converter_timeout", cause: convert.ErrConverterTimeout, status: http.StatusGatewayTimeout,
+			response: "sync wait exceeded", guidance: "Retry once it is idle or split the file",
+		},
+		{
+			code: "conversion_timeout", cause: convert.ErrConversionTimeout, status: http.StatusOK, clientError: true,
+			response: `{"status":"partial_success","document":{"md_content":"partial"},"errors":[{"category":"timeout","page_no":1}]}`,
+			guidance: "split the file into smaller parts",
+		},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /scan.pdf", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/pdf")
+				fmt.Fprint(w, "%PDF-1.4")
+			})
+			mux.HandleFunc("POST /v1/convert/file", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.response)
+			})
+			sidecar := httptest.NewServer(mux)
+			t.Cleanup(sidecar.Close)
+
+			pdfURL := sidecar.URL + "/scan.pdf"
+			fetcher := &ingest.Fetcher{Guard: converterTestFetchGuard(pdfURL)}
+			cfg := config.Config{Converter: config.ConverterConfig{Mode: "docling", URL: sidecar.URL}}
+			pipe := ingest.NewPipeline(cfg, nil, nil, nil, ingest.DefaultLoader(fetcher, convert.New(cfg)))
+			srv := NewServer(cfg, nil, pipe)
+			_, _, err := srv.handleIngest(t.Context(), nil, ingestArgs{URL: pdfURL, Force: true})
+			if !errors.Is(err, tc.cause) {
+				t.Errorf("handleIngest error = %v, want %v", err, tc.cause)
+			}
+			var badInput argerr.Error
+			if got := errors.As(err, &badInput); got != tc.clientError {
+				t.Errorf("client error = %t, want %t (error: %v)", got, tc.clientError, err)
+			}
+			res := callTool(t, connectServer(t, srv), "ingest", map[string]any{"url": pdfURL, "force": true})
+			if msg := toolErrorText(res); !res.IsError || !strings.Contains(msg, tc.code) || !strings.Contains(msg, tc.guidance) {
+				t.Errorf("tool error = %q, want %q and %q", msg, tc.code, tc.guidance)
+			}
+		})
 	}
 }
 

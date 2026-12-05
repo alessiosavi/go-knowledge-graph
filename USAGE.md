@@ -168,6 +168,31 @@ value should cover the worst case: (retries + 1) ×
 `GKG_CONVERTER_TIMEOUT_S` for a converted body + a margin. With the defaults the
 fetch alone can take 4 × 30 + 7 = 127 seconds.
 
+When a submission needs conversion, it runs synchronously. A successful new
+REST submission enters the worker queue and returns HTTP 202. The three
+converter settings are in seconds.
+
+| Environment setting | YAML key under `converter` | Purpose and default |
+| --- | --- | --- |
+| `GKG_CONVERTER_TIMEOUT_S` | `timeout_s` | gkg's HTTP timeout to the converter. Unset or 0 uses 300. |
+| `GKG_CONVERTER_SYNC_WAIT_S` | `sync_wait_s` | Docling's synchronous wait. Unset or 0 uses `max(10, HTTP timeout - 20)`, normally 280. With conversion enabled it must be at least 6 and below the HTTP timeout. |
+| `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` | `document_timeout_s` | Docling's processing budget for one document. Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` with integer division, normally 250. With conversion enabled the effective budget must be at least 1 and at least 5 below the sync wait. |
+
+Compose gets the document budget from gkg's service env file (`GKG_ENV_FILE`,
+default `.env`). Compose interpolates the shared sync wait for both services
+and gives `DOCLING_MAX_SYNC_WAIT` precedence. If you set `GKG_ENV_FILE`
+directly, also pass that file to `docker compose --env-file` to apply its
+sync-wait setting to both services. `make up ENV_FILE=…` handles both inputs.
+With a separately managed docling service, match `GKG_CONVERTER_SYNC_WAIT_S`
+to its `DOCLING_SERVE_MAX_SYNC_WAIT`.
+
+- `converter_timeout` (HTTP 504) means the converter's synchronous wait or
+  gkg's converter HTTP deadline expired. The file may still be processing.
+  The response omits `Retry-After`. Retry once the converter is idle or split
+  the file.
+- `conversion_timeout` (HTTP 400) means the document exceeded its conversion
+  budget. Split the file into smaller parts and submit the parts separately.
+
 Sidecar inference runs one request at a time per process, using the available
 CPU threads. `GKG_EXTRACTOR_SIDECAR_TIMEOUT_S` defaults to 300 seconds per
 batch of up to eight chunks, including time queued behind other workers

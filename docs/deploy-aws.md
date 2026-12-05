@@ -75,13 +75,27 @@ source provider settings are copied as single-line dotenv assignments, including
 quotes and dollar signs; they are never sourced as shell code. The allowlist is
 `GKG_AGENT_*`, `GKG_EMBEDDER_*`, `GKG_EXTRACTOR_*`, `GKG_JUDGE_*`, `GKG_FURLS_*`,
 `GKG_DOMAIN_*`, `GKG_FACTS_*`, `GKG_INGEST_STOPLIST_FILE`,
-the converter limits `GKG_CONVERTER_TIMEOUT_S`, `GKG_CONVERTER_OCR_ENGINE`,
+the converter limits `GKG_CONVERTER_TIMEOUT_S`, `GKG_CONVERTER_SYNC_WAIT_S`,
+`GKG_CONVERTER_DOCUMENT_TIMEOUT_S`, `GKG_CONVERTER_OCR_ENGINE`,
 `GKG_CONVERTER_OCR_LANG`, `GKG_CONVERTER_IMAGES`, `GKG_CONVERTER_MAX_IMAGE_MP`,
 `GKG_CONVERTER_MAX_RESPONSE_MB` and `DOCLING_MAX_SYNC_WAIT` (never the converter
 URL, mode or key, which Compose wires for the box), and the repo's
 `EMBED_QUERY_FURL`, `EMBED_PRODUCT_FURL`, `EMBED_API_KEY` and
 `EMBED_BATCH_SIZE` settings. Agent and embedder are enabled; use the same
 providers as the local installation. Multiline dotenv values are unsupported.
+
+`GKG_CONVERTER_TIMEOUT_S` is gkg's HTTP timeout to docling. Unset or 0 uses
+300 seconds. `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait. Unset
+or 0 uses `max(10, HTTP timeout - 20)` seconds. Compose gives
+`DOCLING_MAX_SYNC_WAIT` precedence and passes the same wait to both services.
+With conversion enabled, the effective sync wait must be at least 6 seconds
+and below the HTTP timeout.
+`GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is docling's per-document processing budget.
+Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` seconds with
+integer division. With conversion enabled, the effective budget must be at
+least 1 second and at least 5 seconds below the sync wait. An HTTP timeout of
+1800 seconds derives a 1780-second sync wait and a 1602-second document budget.
+
 `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in
 mixed agent searches (default 3, valid integers 1–20, at most half the requested
 limit). The agent's whole-description search rule requires

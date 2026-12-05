@@ -81,7 +81,12 @@ type composeService struct {
 
 func renderCompose(t *testing.T, envFile string, files ...string) composeModel {
 	t.Helper()
-	env := append(minimalEnv(), "GKG_ENV_FILE="+envFile, "EDGE_WAF_ENV="+filepath.Join(t.TempDir(), "absent.env"))
+	return renderComposeWithServiceEnv(t, envFile, envFile, files...)
+}
+
+func renderComposeWithServiceEnv(t *testing.T, interpolationFile, serviceFile string, files ...string) composeModel {
+	t.Helper()
+	env := append(minimalEnv(), "GKG_ENV_FILE="+serviceFile, "EDGE_WAF_ENV="+filepath.Join(t.TempDir(), "absent.env"))
 	version := exec.Command("docker", "compose", "version")
 	version.Env = env
 	if err := version.Run(); err != nil {
@@ -90,7 +95,7 @@ func renderCompose(t *testing.T, envFile string, files ...string) composeModel {
 	if len(files) == 0 {
 		files = []string{"deploy/docker-compose.yml"}
 	}
-	args := []string{"compose", "--profile", "cert", "--env-file", envFile}
+	args := []string{"compose", "--profile", "cert", "--env-file", interpolationFile}
 	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), file))
 		if err != nil {
@@ -99,7 +104,7 @@ func renderCompose(t *testing.T, envFile string, files ...string) composeModel {
 		// The pre-change config hardcodes ../.env. Sanitize only that legacy
 		// reference in a temporary copy so RED never reads developer secrets.
 		if strings.Contains(string(data), "      - ../.env\n") {
-			data = []byte(strings.ReplaceAll(string(data), "      - ../.env\n", "      - "+envFile+"\n"))
+			data = []byte(strings.ReplaceAll(string(data), "      - ../.env\n", "      - "+serviceFile+"\n"))
 			file = filepath.Join(t.TempDir(), "baseline.yml")
 			if err := os.WriteFile(file, data, 0o600); err != nil {
 				t.Fatal("write isolated baseline config")

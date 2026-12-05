@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
@@ -247,6 +248,14 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ingest.ErrSpoolFull) {
 			w.Header().Set("Retry-After", "30")
 			writeError(w, http.StatusServiceUnavailable, "ingest_busy", "ingest spool is full; retry later")
+			return
+		}
+		if errors.Is(err, convert.ErrConverterTimeout) {
+			writeError(w, http.StatusGatewayTimeout, convert.ErrConverterTimeout.Error(), err.Error())
+			return
+		}
+		if errors.Is(err, convert.ErrConversionTimeout) {
+			writeError(w, http.StatusBadRequest, convert.ErrConversionTimeout.Error(), err.Error())
 			return
 		}
 		if errors.Is(err, ingest.ErrSpool) {

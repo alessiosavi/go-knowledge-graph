@@ -2,6 +2,7 @@ package convert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -41,6 +42,7 @@ func TestNewReturnsNilInterfaceWhenOff(t *testing.T) {
 
 func TestDoclingConvertShape(t *testing.T) {
 	var gotFilename, gotContentType, gotToFormats, gotKey, gotOCR, gotExport string
+	var gotTimeout string
 	var gotBody []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -78,6 +80,8 @@ func TestDoclingConvertShape(t *testing.T) {
 				t.Error("deprecated ocr_engine form field was sent")
 			case "image_export_mode":
 				gotExport = string(data)
+			case "document_timeout":
+				gotTimeout = string(data)
 			}
 		}
 		fmt.Fprint(w, `{"document":{"md_content":"# Converted\n\nbody"},"status":"success"}`)
@@ -104,6 +108,9 @@ func TestDoclingConvertShape(t *testing.T) {
 	if gotOCR != "tesseract" || gotExport != "placeholder" {
 		t.Errorf("ocr_preset=%q image_export_mode=%q, want tesseract and placeholder", gotOCR, gotExport)
 	}
+	if gotTimeout != "250" {
+		t.Errorf("document_timeout = %q, want 250", gotTimeout)
+	}
 	if gotKey != "dk" {
 		t.Errorf("X-Api-Key = %q, want the configured key", gotKey)
 	}
@@ -127,6 +134,27 @@ func TestDoclingAuthOptional(t *testing.T) {
 	}
 	if gotKey != "" {
 		t.Errorf("X-Api-Key = %q, want it omitted when unconfigured", gotKey)
+	}
+}
+
+func TestDoclingExplicitDocumentTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		if got := r.MultipartForm.Value["document_timeout"]; !slices.Equal(got, []string{"20"}) {
+			t.Errorf("document_timeout fields = %q, want [20]", got)
+		}
+		fmt.Fprint(w, `{"status":"success","document":{"md_content":"converted"}}`)
+	}))
+	defer ts.Close()
+
+	cfg := doclingConfig(ts.URL)
+	cfg.Converter.DocumentTimeoutS = 20
+	if _, err := New(cfg).Convert(t.Context(), []byte("%PDF-1.4"), "a.pdf", "application/pdf"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -190,6 +218,11 @@ func TestDoclingResponseErrors(t *testing.T) {
 			wantMD:   "partial md",
 		},
 		{
+			name:     "partial_success_non_timeout",
+			response: `{"status":"partial_success","document":{"md_content":"partial md"},"errors":[{"error_message":"page 3 skipped","category":"model","page_no":3}]}`,
+			wantMD:   "partial md",
+		},
+		{
 			name:      "failure_object_errors",
 			response:  `{"status":"failure","document":{"md_content":"incomplete md"},"errors":[{"component_type":"model","module_name":"ocr","message":"conversion failed at page 3"}]}`,
 			wantError: "conversion failed: conversion failed at page 3",
@@ -198,6 +231,11 @@ func TestDoclingResponseErrors(t *testing.T) {
 			name:      "string_errors",
 			response:  `{"status":"failure","document":{},"errors":["unsupported format: 7z"]}`,
 			wantError: "conversion failed: unsupported format: 7z",
+		},
+		{
+			name:      "current_error_message",
+			response:  `{"status":"failure","errors":[{"error_message":"unsupported page range","message":"legacy detail","category":"policy"}]}`,
+			wantError: "conversion failed: unsupported page range",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,6 +260,33 @@ func TestDoclingResponseErrors(t *testing.T) {
 	}
 }
 
+func TestDoclingDocumentTimeout(t *testing.T) {
+	for _, status := range []string{"partial_success", "failure"} {
+		t.Run(status, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"status":%q,"document":{"md_content":"partial md"},"errors":[
+					{"error_message":"page 1 skipped","category":"model","page_no":1},
+					{"error_message":"document timeout exceeded","category":"timeout","page_no":2},
+					{"error_message":"document timeout exceeded","category":"timeout","page_no":2},
+					{"error_message":"document timeout exceeded","category":"timeout","page_no":4},
+					{"error_message":"document timeout exceeded","category":"timeout"}
+				]}`, status)
+			}))
+			defer ts.Close()
+
+			md, err := New(doclingConfig(ts.URL)).Convert(t.Context(), []byte("%PDF-1.4"), "a.pdf", "application/pdf")
+			if md != "" || !errors.Is(err, ErrConversionTimeout) {
+				t.Fatalf("Convert = (%q, %v), want no markdown and a timeout error", md, err)
+			}
+			for _, detail := range []string{"250 s document budget", "pages reporting a timeout: 2", "split the file into smaller parts"} {
+				if !strings.Contains(err.Error(), detail) {
+					t.Errorf("error = %q, want %q", err, detail)
+				}
+			}
+		})
+	}
+}
+
 func TestDoclingEmptyMarkdownFails(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"document":{"md_content":"   "},"status":"success"}`)
@@ -241,11 +306,11 @@ func TestDoclingNon2xxCappedBody(t *testing.T) {
 	defer ts.Close()
 	c := New(doclingConfig(ts.URL))
 	_, err := c.Convert(context.Background(), []byte("%PDF-1.4"), "a.pdf", "application/pdf")
-	if err == nil || !strings.Contains(err.Error(), "504") {
-		t.Fatalf("err = %v, want the HTTP status surfaced", err)
+	if !errors.Is(err, ErrConverterTimeout) || !strings.Contains(err.Error(), "HTTP 504") {
+		t.Fatalf("err = %v, want ErrConverterTimeout and the HTTP status", err)
 	}
-	if strings.Contains(err.Error(), "TAIL") {
-		t.Errorf("err = %v, want the body capped at 4KB", err)
+	if !strings.HasSuffix(err.Error(), strings.Repeat("x", doclingErrorBodyCap)) || strings.Contains(err.Error(), "TAIL") {
+		t.Errorf("response detail must retain the first %d bytes of the body", doclingErrorBodyCap)
 	}
 }
 
@@ -264,28 +329,66 @@ func TestDoclingResponseCapExceeded(t *testing.T) {
 	}
 }
 
+func TestDoclingDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "context_deadline_waiting_for_headers"},
+		{name: "client_timeout_reading_success_body", status: http.StatusOK},
+		{name: "client_timeout_reading_error_body", status: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					w.(http.Flusher).Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			t.Cleanup(func() {
+				close(release)
+				ts.Close()
+			})
+			c := newDocling(doclingConfig(ts.URL).Converter)
+			ctx := t.Context()
+			if tc.status == 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 200*time.Millisecond)
+				defer cancel()
+			} else {
+				c.client.Timeout = 200 * time.Millisecond
+			}
+			md, err := c.Convert(ctx, []byte("%PDF-1.4"), "a.pdf", "application/pdf")
+			if md != "" || !errors.Is(err, ErrConverterTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Convert = (%q, %v), want ErrConverterTimeout wrapping a deadline error without markdown", md, err)
+			}
+			for _, detail := range []string{"converter_timeout", "may still be processing the file", "Retry once it is idle or split the file"} {
+				if !strings.Contains(err.Error(), detail) {
+					t.Errorf("err = %v, want %q", err, detail)
+				}
+			}
+			if strings.Contains(err.Error(), "127.0.0.1") {
+				t.Errorf("err = %v, want no endpoint value echoed", err)
+			}
+		})
+	}
+}
+
 func TestDoclingContextCancel(t *testing.T) {
-	// Consume the request body first: Go's server only starts its
-	// disconnect-watching background read once a body has been consumed;
-	// the release channel is the belt-and-braces unblock for cleanup.
-	release := make(chan struct{})
-	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(func() {
-		close(release)
-		ts.Close()
-	})
+	ts := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(ts.Close)
 	c := New(doclingConfig(ts.URL))
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	_, err := c.Convert(ctx, []byte("%PDF-1.4"), "a.pdf", "application/pdf")
-	if err == nil {
-		t.Fatal("want a context error")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrConverterTimeout) {
+		t.Fatalf("err = %v, want context.Canceled without ErrConverterTimeout", err)
 	}
 	if strings.Contains(err.Error(), "127.0.0.1") {
 		t.Errorf("err = %v, want no endpoint value echoed", err)

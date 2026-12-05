@@ -114,15 +114,44 @@ type ProductTextConfig struct {
 // ConverterConfig configures the optional high-quality document converter
 // (a docling-serve sidecar).
 type ConverterConfig struct {
-	Mode          string  `yaml:"mode"` // off | docling
-	URL           string  `yaml:"url"`
-	APIKey        string  `yaml:"api_key"`
-	TimeoutS      int     `yaml:"timeout_s"`
-	MaxResponseMB int     `yaml:"max_response_mb"`
-	Images        bool    `yaml:"images"`
-	OCREngine     string  `yaml:"ocr_engine"`
-	OCRLang       string  `yaml:"ocr_lang"` // comma-separated, engine codes (Tesseract: eng,ita); empty sends none
-	MaxImageMP    float64 `yaml:"max_image_mp"`
+	Mode             string  `yaml:"mode"` // off | docling
+	URL              string  `yaml:"url"`
+	APIKey           string  `yaml:"api_key"`
+	TimeoutS         int     `yaml:"timeout_s"`
+	SyncWaitS        int     `yaml:"sync_wait_s"`        // 0 derives from the request timeout
+	DocumentTimeoutS int     `yaml:"document_timeout_s"` // 0 derives from the sync wait
+	MaxResponseMB    int     `yaml:"max_response_mb"`
+	Images           bool    `yaml:"images"`
+	OCREngine        string  `yaml:"ocr_engine"`
+	OCRLang          string  `yaml:"ocr_lang"` // comma-separated, engine codes (Tesseract: eng,ita); empty sends none
+	MaxImageMP       float64 `yaml:"max_image_mp"`
+}
+
+const defaultConverterTimeoutS = 300
+
+// EffectiveTimeoutS is the HTTP request budget in seconds.
+func (c ConverterConfig) EffectiveTimeoutS() int {
+	if c.TimeoutS <= 0 {
+		return defaultConverterTimeoutS
+	}
+	return c.TimeoutS
+}
+
+// EffectiveSyncWaitS is the converter's synchronous wait in seconds.
+func (c ConverterConfig) EffectiveSyncWaitS() int {
+	if c.SyncWaitS != 0 {
+		return c.SyncWaitS
+	}
+	return max(10, c.EffectiveTimeoutS()-20)
+}
+
+// EffectiveDocumentTimeoutS is the conversion budget in seconds.
+func (c ConverterConfig) EffectiveDocumentTimeoutS() int {
+	if c.DocumentTimeoutS != 0 {
+		return c.DocumentTimeoutS
+	}
+	syncWait := c.EffectiveSyncWaitS()
+	return max(1, syncWait-max(30, syncWait/10))
 }
 
 // JudgeConfig configures the optional online verification judge.
@@ -299,7 +328,7 @@ func defaults() Config {
 		Converter: ConverterConfig{
 			Mode:          "docling",
 			URL:           "http://localhost:5001",
-			TimeoutS:      300,
+			TimeoutS:      defaultConverterTimeoutS,
 			MaxResponseMB: 32,
 			Images:        true,
 			OCREngine:     "tesseract",
@@ -423,6 +452,18 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Converter.OCREngine) == "" {
 		return Config{}, errors.New("config: GKG_CONVERTER_OCR_ENGINE must not be empty")
 	}
+	if cfg.Converter.Mode == "docling" {
+		syncWait := cfg.Converter.EffectiveSyncWaitS()
+		if syncWait < 6 || syncWait >= cfg.Converter.EffectiveTimeoutS() {
+			return Config{}, errors.New("config: effective GKG_CONVERTER_SYNC_WAIT_S must be at least 6 seconds and less than effective GKG_CONVERTER_TIMEOUT_S")
+		}
+		documentTimeout := cfg.Converter.EffectiveDocumentTimeoutS()
+		if documentTimeout < 1 || documentTimeout > syncWait-5 {
+			return Config{}, errors.New("config: effective GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be at least 1 second and at least 5 seconds below effective GKG_CONVERTER_SYNC_WAIT_S")
+		}
+		cfg.Converter.SyncWaitS = syncWait
+		cfg.Converter.DocumentTimeoutS = documentTimeout
+	}
 	mp := cfg.Converter.MaxImageMP
 	if mp <= 0 || math.IsNaN(mp) || math.IsInf(mp, 0) || mp >= float64(math.MaxInt64)/1e6 {
 		return Config{}, errors.New("config: GKG_CONVERTER_MAX_IMAGE_MP must be positive, finite and fit an int64 pixel count")
@@ -449,6 +490,11 @@ func Load(path string) (Config, error) {
 func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	return walkEnv(reflect.ValueOf(cfg).Elem(), "GKG", func(key string) (string, bool) {
 		val, ok := lookup(key)
+		switch key {
+		case "GKG_CONVERTER_SYNC_WAIT_S", "GKG_CONVERTER_DOCUMENT_TIMEOUT_S":
+			// Compose passes an empty value when the setting is unset.
+			return val, ok && val != ""
+		}
 		// The rollout and rollback settings spell this boolean on and off.
 		if key == "GKG_PRODUCT_TEXT_SEARCH" && (val == "on" || val == "off") {
 			val = strconv.FormatBool(val == "on")

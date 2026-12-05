@@ -390,8 +390,9 @@ paths:
       summary: Submit a document for ingestion
       description: |
         Accepts JSON (`url` or `text`), or a multipart form with a `file`
-        field. The submission is queued for the worker pool. If the client
-        disconnects while the queue is full, the server queues it in the
+        field. Any required conversion runs synchronously before the submission
+        is queued for the worker pool. If the client disconnects while the
+        queue is full, the server queues it in the
         background, or at its next start when that backlog is full or the
         server stops first (the document stays `received` meanwhile); poll
         `/v1/documents/{id}/status` until `done` or `failed`. Re-submitting
@@ -425,6 +426,17 @@ paths:
         meeting, documentation, mail, news, code and demo; custom names are
         accepted. Invalid or unknown presets fail before ingestion. The preset
         is stored with the document and reused after restart.
+
+        Converter settings are in seconds. `GKG_CONVERTER_TIMEOUT_S` is gkg's
+        HTTP timeout to the converter (300 if unset or 0).
+        `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait
+        (`max(10, HTTP timeout - 20)` if unset or 0). Compose gives
+        `DOCLING_MAX_SYNC_WAIT` precedence and uses the same wait for both
+        services. With conversion enabled, the effective wait must be at least
+        6 and below the HTTP timeout. `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is the
+        processing budget (`max(1, sync wait - max(30, sync wait / 10))` with
+        integer division if unset or 0). With conversion enabled, the effective
+        budget must be at least 1 and at least 5 below the sync wait.
       requestBody:
         required: true
         content:
@@ -463,7 +475,7 @@ paths:
                   description: Set to "true" to clear refs. Omit the products field when clearing.
       responses:
         "202":
-          description: queued for processing
+          description: Queued for processing after any required synchronous conversion.
           content:
             application/json:
               schema:
@@ -478,7 +490,9 @@ paths:
           description: |
             Rejected input. Codes include `invalid_request` for a non-string
             domain or bad document date, `unknown_domain`, `ambiguous_domain`,
-            `invalid_products`, and `products_unknown_store`.
+            `invalid_products`, and `products_unknown_store`. A document that
+            exceeds its converter budget returns `conversion_timeout`.
+            Split the file into smaller parts and submit them separately.
           content:
             application/json:
               schema:
@@ -529,7 +543,7 @@ paths:
             A failed domain lookup returns `store_error`.
           headers:
             Retry-After:
-              description: seconds to wait before retrying a spool or worker lock failure
+              description: Wait 30 seconds before retrying a full spool or worker lock.
               schema:
                 type: integer
                 minimum: 0
@@ -539,7 +553,16 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "504":
-          $ref: "#/components/responses/GatewayTimeout"
+          description: |
+            - `store_error` means the store deadline expired.
+            - `converter_timeout` means the converter's synchronous wait or
+              gkg's converter HTTP deadline expired. The converter may still
+              be processing the file. Retry once it is idle or split the file.
+              This response omits `Retry-After`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/domains:
     get:
       tags: [documents]

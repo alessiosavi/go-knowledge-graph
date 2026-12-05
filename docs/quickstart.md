@@ -612,15 +612,33 @@ the default `GKG_CONVERTER_URL` (`http://localhost:5001`) (compose defaults to
 `http://docling:5001`). Set `DOCLING_API_KEY` in `.env` to require the
 `X-Api-Key` header on the sidecar. A conversion failure fails the document
 with the converter's reason — there is no silent fallback.
-`GKG_CONVERTER_TIMEOUT_S` (default 300) bounds a conversion. docling's sync
-wait defaults to 20 s below it (`DOCLING_MAX_SYNC_WAIT` overrides), so a slow
-document fails within the client budget (the conversion task keeps running
-server-side), and the edge's ingest timeout defaults to it plus 90 s. Long PDFs
-on a small CPU box can need many minutes (a 100-page text PDF took more than
-10 minutes on 4 vCPUs); raise `GKG_CONVERTER_TIMEOUT_S` (for example to 1800)
-and the other two follow. The pinned
-docling-serve `v1.40.0` answers an exceeded sync wait with HTTP 504; gkg
-reports it as a load-stage failure. OCR uses the `ocr_preset` field
+Conversion runs inside the ingest request. Once conversion succeeds, REST
+returns HTTP 202 for a new submission queued for processing.
+
+- `GKG_CONVERTER_TIMEOUT_S` (`converter.timeout_s` in YAML) limits gkg's HTTP
+  request to docling. Unset or 0 uses 300 seconds.
+- `GKG_CONVERTER_SYNC_WAIT_S` (`converter.sync_wait_s`) tells gkg how long
+  docling waits synchronously. Unset or 0 uses `max(10, HTTP timeout - 20)`
+  seconds. With conversion enabled, the wait must be at least 6 seconds and
+  below the HTTP timeout.
+  Compose gives `DOCLING_MAX_SYNC_WAIT` precedence and uses the same value
+  for gkg and docling. When setting `GKG_ENV_FILE` directly, pass the same
+  file to `docker compose --env-file` to apply its sync wait to both services.
+  For separately managed docling, match its `DOCLING_SERVE_MAX_SYNC_WAIT`.
+- `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` (`converter.document_timeout_s`) sets the
+  per-document processing budget. Unset or 0 uses
+  `max(1, sync wait - max(30, sync wait / 10))` seconds with integer division.
+  With conversion enabled, the effective budget must be at least 1 second
+  and at least 5 seconds below the sync wait. In Compose, set it in gkg's
+  service env file (`GKG_ENV_FILE`, default `.env`). The default HTTP timeout,
+  sync wait and document budget are 300, 280 and 250 seconds respectively.
+
+Split slow scans and catalogues when ingest returns `400 conversion_timeout`.
+An upstream 504 or a deadline in gkg's converter client returns
+`504 converter_timeout` and omits `Retry-After`. The converter may still be
+processing the file. Retry once it is idle or split the file.
+
+OCR uses the `ocr_preset` field
 (`GKG_CONVERTER_OCR_ENGINE`, default `tesseract`) and one `ocr_lang` field per
 language (`GKG_CONVERTER_OCR_LANG`, default `eng`); conversion errors are
 reported with docling's error messages.
