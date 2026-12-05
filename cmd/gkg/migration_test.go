@@ -18,6 +18,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
+	"github.com/alessiosavi/go-knowledge-graph/internal/textclean"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
@@ -412,11 +413,12 @@ func TestIngestContentDuplicateOutputAndForce(t *testing.T) {
 			map[string]any{"store": store, "domain": domain})
 	})
 	// It has PDF magic but fails the native envelope check if the CLI
-	// decodes it. Seed the digest to exercise both the shortcut and force.
+	// decodes it. Seed the decoder key to exercise both the shortcut and force.
 	body := []byte("%PDF-1.4 seeded content")
+	keyInput := append(fmt.Appendf(nil, "native-pdf \"application/pdf\" \".pdf\"\x00%d\x00", textclean.Version), body...)
 	target, err := st.UpsertDocument(ctx, graph.DocumentInput{
 		Kind: "file", Source: source, Hash: "stored", Domain: domain,
-		ContentSHA256: fmt.Sprintf("%x", sha256.Sum256(body)), ProductRefs: []string{store + ":2", store + ":3"},
+		DecoderInputSHA256: fmt.Sprintf("%x", sha256.Sum256(keyInput)), ProductRefs: []string{store + ":2", store + ":3"},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,11 +25,11 @@
 
 ## Exact-content ingest deduplication
 
-- Cross-name deduplication requires identical binary decoder input bytes
-  and a domain resolved before conversion. Re-encoded copies, HTML,
-  Markdown and text follow normal ingest. Product page URLs in the resolved
-  domain keep their own source.
-- Legacy versions acquire a digest on a same-source binary re-push or a
+- Cross-name deduplication requires identical binary decoder input (format,
+  text cleaner version and decoder bytes) and a domain resolved before
+  conversion. Re-encoded copies, HTML, Markdown and text follow normal
+  ingest. Product page URLs in the resolved domain keep their own source.
+- Legacy versions acquire a decoder key on a same-source binary re-push or a
   force re-ingest. A first legacy re-push still converts the bytes.
 - The guarantee covers one server process. Concurrent standalone CLI
   processes against the same database have no shared admission lock.

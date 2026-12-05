@@ -60,7 +60,7 @@ type Document struct {
 
 	ProductRefs        []string
 	SpoolPayloadDigest string
-	ContentSHA256      string
+	DecoderInputSHA256 string
 }
 
 // Chunk is a piece of a document's cleaned text with absolute byte offsets.
@@ -106,7 +106,7 @@ type DocumentInput struct {
 	DocumentDate         string   // normalized caller date, empty when omitted
 	ProductRefs          []string // nil means omitted; an empty list clears refs
 	SpoolPayloadDigest   string
-	ContentSHA256        string
+	DecoderInputSHA256   string
 	productRefPin        string
 	productRefsValidated bool
 

@@ -399,12 +399,16 @@ paths:
         A new `document_date` on unchanged live content updates the date
         in place and still returns `noop: true`. Omit it to keep the date
         on an existing version.
-        A binary file or fetched binary URL with byte-identical content can
-        return a live document in the same resolved domain under a different
-        source. The domain must be explicit or pinned by validated product refs.
+        Unchanged binary decoder input for the same source is a no-op before
+        decoding when the version already has a decoder key. A binary file or
+        fetched binary URL with matching decoder input (format, text cleaner
+        version and decoder bytes) can return a live document in the same
+        resolved domain under a different source. The domain must be explicit
+        or pinned by validated product refs.
         A submitted or redirect URL that matches a product page keeps its own source.
         A cross-name match returns `duplicate_of` and leaves the target as stored.
-        `force` bypasses the content match.
+        `force` bypasses the decoder input match. Use it to reprocess the
+        original input after a converter or text cleaner upgrade.
         Changing or clearing refs on unchanged content requires `force`.
         Omit refs to keep them on retries or inherit them from the latest
         live completed version on new content. Newly supplied refs that

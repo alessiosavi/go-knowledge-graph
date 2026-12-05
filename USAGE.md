@@ -107,14 +107,15 @@ invalid byte run counts as one replacement. The `gkg_text_clean_total{step}`
 metric adds these counts on each admitted submission, including force
 resubmissions. Duplicate no-op submissions and reloads skip the increment.
 
-Existing documents keep their old chunks until you resubmit the original
-input under the same source identity. If the cleaned hash changes, gkg
-creates a new version and supersedes the old one when processing succeeds.
-Text submitted without a source gets its source identity from the content
-hash. To supersede an existing text version, pass the same explicit source
-on resubmission. Use a forced REST or MCP resubmission if the cleaned hash
-is unchanged and you want to reprocess the document. The admin rebuild uses
-stored chunks, so it cannot apply text cleaning to old content.
+For a binary document with a stored decoder key, an unchanged resubmission
+under the same source identity is a no-op before decoding. After a converter
+or text cleaner upgrade, resubmit the original input under that source with
+`force: true` (REST or MCP) or `gkg ingest -force` to reprocess it. If the
+cleaned hash changes, gkg creates a new version and supersedes the old one
+when processing succeeds. Use the admin rebuild to rerun extraction from
+stored chunks. Text submitted without a source gets its source identity from
+the content hash. To supersede an existing text version, resubmit with the
+same explicit source.
 
 A queued submission from before this change can still use its original
 spooled text if it matches the stored hash. Without a spool entry, a queued
@@ -183,16 +184,18 @@ Leave it empty for `general`. Rich formats (pdf, docx, …)
 convert through docling by default. Extraction uses the GLiNEREL sidecar
 by default; both services start with `make up`.
 
-An unchanged binary re-push under the same source skips conversion once the
-version has a digest. For a new source in an explicitly selected or
-product-ref-pinned domain, a byte-identical binary file or fetched binary URL
-returns the existing live document. This includes targets still processing. If
-that target fails, a later push can be ingested normally. Changed bytes under
-the same source follow the ordinary versioning rules. HTML, Markdown and text
-keep their existing ingest behavior. A binary URL keeps its own source if its
-stored source, submitted URL, or redirect destination matches a product page
-in the resolved domain. Auto detection without a product ref pin cannot
-deduplicate a new source.
+The graph stores `decoder_input_sha256` for binary files and fetched binary
+URLs. This key includes the decoder route, normalized content type, canonical
+filename extension, text cleaner version, and exact bytes passed to the
+decoder. PDFs identified by their bytes use the same PDF hints for uploads
+and fetched URLs. An unchanged key under the same source skips decoding.
+For a new source in an explicitly selected or product-ref-pinned domain,
+matching decoder input returns the existing live document, including targets
+still processing. If that target fails, a later push can be ingested normally.
+Changed decoder input under the same source follows the ordinary versioning
+rules. HTML, Markdown and text keep their existing ingest behavior. A binary
+URL keeps its own source if its stored source, submitted URL, or redirect
+destination matches a product page in the resolved domain.
 
 REST and MCP return `noop: true` and `duplicate_of` for a cross-name match.
 The target keeps its date, labels and product refs. If supplied refs differ,
@@ -201,9 +204,10 @@ clear sets `products_clear_ignored`. In the UI, **Already stored as** opens the 
 document. The CLI adds `duplicate_of=<source> (<id>)` and, when applicable,
 `products_not_applied=<comma list>`. The CLI escapes line breaks and control
 characters in that output. Use `gkg ingest -force …` or send
-`force: true` to re-ingest without the exact-content shortcut.
+`force: true` to bypass deduplication and reprocess the source, including
+after a converter or text cleaner upgrade.
 
-Documents stored before this feature acquire a digest after a same-source
+Documents stored before this feature acquire a decoder key after a same-source
 binary re-push or a force re-ingest. The first legacy re-push converts once.
 The concurrency guarantee applies to one server process. Standalone CLI
 processes that share a database can race each other.

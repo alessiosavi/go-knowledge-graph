@@ -90,7 +90,7 @@ func txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id strin
 	reuse := current != nil && current.status != StatusSuperseded
 	liveMatch := reuse && current.status != StatusFailed
 	if liveMatch && !in.Force {
-		if err := txApplyDocumentNoop(ctx, tx, in, id, current.refs, current.documentDate, current.contentSHA256); err != nil {
+		if err := txApplyDocumentNoop(ctx, tx, in, id, current.refs, current.documentDate, current.decoderInputSHA256); err != nil {
 			return UpsertResult{}, err
 		}
 		return UpsertResult{ID: id, Noop: true}, nil
@@ -147,7 +147,7 @@ func txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id strin
 		"status": string(StatusReceived), "preserve_version": liveMatch,
 		"domain": domain, "domain_tok": domainTokenOrNil(domain),
 		"now": now.Format(timeLayout), "text_clean": textCleanProperties(in),
-		"spool_digest": in.SpoolPayloadDigest, "content_sha256": in.ContentSHA256,
+		"spool_digest": in.SpoolPayloadDigest, "decoder_input_sha256": in.DecoderInputSHA256,
 		"document_date": in.DocumentDate,
 	}
 	if err := txRun(ctx, tx, `
@@ -162,7 +162,7 @@ SET d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $
     d.domain = CASE WHEN $domain <> '' THEN $domain ELSE d.domain END,
     d.domain_tok = CASE WHEN $domain <> '' THEN $domain_tok ELSE d.domain_tok END,
     d.spool_payload_digest = $spool_digest,
-    d.content_sha256 = CASE WHEN $content_sha256 <> '' THEN $content_sha256 ELSE null END,
+    d.decoder_input_sha256 = CASE WHEN $decoder_input_sha256 <> '' THEN $decoder_input_sha256 ELSE null END,
     d.redirect_url = CASE WHEN $redirect <> '' THEN $redirect ELSE null END
 SET d += $text_clean`, params); err != nil {
 		return UpsertResult{}, err
@@ -215,15 +215,15 @@ func txApplyDocumentNoop(ctx context.Context, tx neo4j.ManagedTransaction, in Do
 	if err := CheckProductRefsNoop(in.ProductRefs, refs); err != nil {
 		return err
 	}
-	if (in.DocumentDate == "" || in.DocumentDate == date) && (in.ContentSHA256 == "" || digest != "") {
+	if (in.DocumentDate == "" || in.DocumentDate == date) && (in.DecoderInputSHA256 == "" || digest != "") {
 		return nil
 	}
 	return txRun(ctx, tx, `
 MATCH (d:Document {id:$id})
 SET d.document_date = CASE WHEN $date <> '' THEN $date ELSE d.document_date END,
-    d.content_sha256 = CASE WHEN coalesce(d.content_sha256, '') = '' AND $digest <> ''
-                            THEN $digest ELSE d.content_sha256 END`,
-		map[string]any{"id": id, "date": in.DocumentDate, "digest": in.ContentSHA256})
+    d.decoder_input_sha256 = CASE WHEN coalesce(d.decoder_input_sha256, '') = '' AND $digest <> ''
+                            THEN $digest ELSE d.decoder_input_sha256 END`,
+		map[string]any{"id": id, "date": in.DocumentDate, "digest": in.DecoderInputSHA256})
 }
 
 func textCleanProperties(in DocumentInput) map[string]any {
@@ -243,11 +243,11 @@ func textCleanProperties(in DocumentInput) map[string]any {
 }
 
 type documentVersion struct {
-	status        Status
-	domain        string
-	refs          []string
-	documentDate  string
-	contentSHA256 string
+	status             Status
+	domain             string
+	refs               []string
+	documentDate       string
+	decoderInputSHA256 string
 }
 
 type documentVersions struct {
@@ -265,7 +265,7 @@ func txDocumentVersions(ctx context.Context, tx neo4j.ManagedTransaction, id, ki
 MATCH (d:Document {source_kind:$kind, source:$source})
 WHERE d.status <> 'superseded' OR d.id = $id
 RETURN d.id AS id, d.status AS status, d.domain AS domain, d.product_refs_raw AS refs,
-       d.document_date AS document_date, d.content_sha256 AS content_sha256, coalesce(d.version_at, d.created_at) AS version_at
+       d.document_date AS document_date, d.decoder_input_sha256 AS decoder_input_sha256, coalesce(d.version_at, d.created_at) AS version_at
 ORDER BY d.created_at DESC, d.id DESC`, map[string]any{"id": id, "kind": kind, "source": source})
 	if err != nil {
 		return documentVersions{}, err
@@ -276,9 +276,9 @@ ORDER BY d.created_at DESC, d.id DESC`, map[string]any{"id": id, "kind": kind, "
 		rowID := getString(row, "id")
 		v := documentVersion{
 			status: Status(getString(row, "status")), domain: getString(row, "domain"),
-			refs:          getStringSlice(row, "refs"),
-			documentDate:  getString(row, "document_date"),
-			contentSHA256: getString(row, "content_sha256"),
+			refs:               getStringSlice(row, "refs"),
+			documentDate:       getString(row, "document_date"),
+			decoderInputSHA256: getString(row, "decoder_input_sha256"),
 		}
 		at := getString(row, "version_at")
 		if rowID == id {
@@ -773,7 +773,7 @@ RETURN d.id AS id, d.source_kind AS source_kind, d.source AS source, d.final_url
        coalesce(d.title, '') AS title, coalesce(d.title_source, '') AS title_source,
        d.hash AS hash, d.status AS status, d.error AS error,
        coalesce(d.labels, '') AS labels, d.domain AS domain,
-       d.product_refs_raw AS product_refs_raw, d.spool_payload_digest AS spool_payload_digest, d.content_sha256 AS content_sha256,
+       d.product_refs_raw AS product_refs_raw, d.spool_payload_digest AS spool_payload_digest, d.decoder_input_sha256 AS decoder_input_sha256,
        d.created_at AS created_at, d.updated_at AS updated_at, d.supersedes AS supersedes,
        d.document_date AS raw_document_date, `+documentDateColumns("d"),
 		map[string]any{"id": id})
@@ -999,7 +999,7 @@ func recordToDocument(r *neo4j.Record) *Document {
 		RawDocumentDate:    getString(r, "raw_document_date"),
 		ProductRefs:        getStringSlice(r, "product_refs_raw"),
 		SpoolPayloadDigest: getString(r, "spool_payload_digest"),
-		ContentSHA256:      getString(r, "content_sha256"),
+		DecoderInputSHA256: getString(r, "decoder_input_sha256"),
 	}
 	doc.DocumentDate, doc.DocumentDateSource = recordDocumentDate(r)
 	return doc

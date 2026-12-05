@@ -39,8 +39,8 @@ type Loaded struct {
 	TitleSource string `json:",omitempty"`
 	Hash        string
 
-	contentSHA256 string
-	redirectURL   string
+	decoderInputSHA256 string
+	redirectURL        string
 
 	// StructuredBytes is the length of the structured tail in Text.
 	StructuredBytes int `json:",omitempty"`
@@ -473,7 +473,7 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 	if res, err := p.admissionNoop(ctx, in, doc); res.Noop || err != nil {
 		return res, err
 	}
-	if in.ContentSHA256 != "" && !in.Force && (in.Domain != "" || len(in.ProductRefs) != 0) {
+	if in.DecoderInputSHA256 != "" && !in.Force && (in.Domain != "" || len(in.ProductRefs) != 0) {
 		matched, err := p.store.LookupDocumentContent(ctx, in, false)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: %w", ErrStore, err)

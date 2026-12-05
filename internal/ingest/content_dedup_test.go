@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/textclean"
 )
 
 type dedupConverter struct {
@@ -43,6 +45,19 @@ func (c *dedupConverter) Convert(ctx context.Context, body []byte, _, _ string) 
 	return "A manual with an original paragraph.", nil
 }
 
+type formatConversion struct {
+	filename, contentType, body string
+}
+
+type formatConverter struct {
+	calls []formatConversion
+}
+
+func (c *formatConverter) Convert(_ context.Context, body []byte, filename, contentType string) (string, error) {
+	c.calls = append(c.calls, formatConversion{filename, contentType, string(body)})
+	return fmt.Sprintf("A document parsed as %s with content type %s.", path.Ext(filename), contentType), nil
+}
+
 type dedupTransport map[string]string
 
 func (rt dedupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -55,7 +70,11 @@ func (rt dedupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.StatusCode = 302
 		resp.Header.Set("Location", target)
 	} else {
-		resp.Header.Set("Content-Type", "text/plain")
+		contentType := req.URL.Query().Get("type")
+		if contentType == "" {
+			contentType = "text/plain"
+		}
+		resp.Header.Set("Content-Type", contentType)
 	}
 	return resp, nil
 }
@@ -98,14 +117,19 @@ func contentDocument(t *testing.T, env pipelineEnv, id string) *graph.Document {
 	return doc
 }
 
-func contentDigest(t *testing.T, env pipelineEnv, id string) string {
+func decoderKeyForDocument(t *testing.T, env pipelineEnv, id string) string {
 	t.Helper()
-	rows, err := env.st.RunReadQuery(t.Context(), `MATCH (d:Document {id:$id}) RETURN coalesce(d.content_sha256,'') AS digest`,
+	rows, err := env.st.RunReadQuery(t.Context(), `MATCH (d:Document {id:$id}) RETURN coalesce(d.decoder_input_sha256,'') AS digest`,
 		map[string]any{"id": id}, 1)
 	if err != nil || len(rows.Rows) != 1 {
 		t.Fatalf("digest for %s: %+v, %v", id, rows, err)
 	}
 	return rows.Rows[0]["digest"].(string)
+}
+
+func pdfDecoderInputKey(route string, body []byte) string {
+	input := append(fmt.Appendf(nil, "%s \"application/pdf\" \".pdf\"\x00%d\x00", route, textclean.Version), body...)
+	return fmt.Sprintf("%x", sha256.Sum256(input))
 }
 
 func assertConverterCalls(t *testing.T, c *dedupConverter, want int32) {
@@ -165,20 +189,85 @@ func TestContentDedupFileAndURL(t *testing.T) {
 	for _, order := range []string{"file-first", "url-first"} {
 		t.Run(order, func(t *testing.T) {
 			file := dedupInput(t, "pdf")
-			rt := dedupTransport{"/pdf": string(file.Bytes)}
-			conv := &dedupConverter{}
+			file.Source += ".pdf"
+			file.Bytes = append([]byte{0xef, 0xbb, 0xbf}, file.Bytes...)
+			rt := dedupTransport{"/download.txt": string(file.Bytes)}
+			conv := &formatConverter{}
 			env := contentDedupEnv(t, 0, rt, conv)
-			web := ingest.Input{Source: "partc-refs-dedup-url", URL: "https://example.test/pdf", Domain: file.Domain}
+			web := ingest.Input{Source: "partc-refs-dedup-url", URL: "https://example.test/download.txt", Domain: file.Domain}
+			fileCall := formatConversion{file.Source, "application/pdf", string(file.Bytes)}
+			webCall := formatConversion{"download.pdf", "application/pdf", string(file.Bytes)}
 			first, second := file, web
+			wantFirst, wantSecond := fileCall, webCall
 			if order == "url-first" {
 				first, second = second, first
+				wantFirst, wantSecond = wantSecond, wantFirst
 			}
 			target := submitContent(t, env, first, false)
-			if res := submitContent(t, env, second, true); res.DocumentID != target.DocumentID {
+			if res := submitContent(t, env, second, true); res.DocumentID != target.DocumentID || res.DuplicateOf == nil {
 				t.Fatalf("duplicate = %+v, want %s", res, target.DocumentID)
 			}
-			assertConverterCalls(t, conv, 1)
+			if len(conv.calls) != 1 {
+				t.Fatalf("duplicate converted: %+v", conv.calls)
+			}
+			second.Force = true
+			forced := submitContent(t, env, second, false)
+			if want := []formatConversion{wantFirst, wantSecond}; !slices.Equal(conv.calls, want) {
+				t.Errorf("converter calls = %+v, want %+v", conv.calls, want)
+			}
+			if got, want := decoderKeyForDocument(t, env, forced.DocumentID), decoderKeyForDocument(t, env, target.DocumentID); got == "" || got != want {
+				t.Errorf("forced PDF decoder key = %q, want target's %q", got, want)
+			}
+			if got, want := decoderKeyForDocument(t, env, target.DocumentID), pdfDecoderInputKey("converter", file.Bytes); got != want {
+				t.Errorf("stored PDF decoder key = %q, want %q", got, want)
+			}
 		})
+	}
+}
+
+func TestContentDedupDifferentConverterExtensions(t *testing.T) {
+	conv := &formatConverter{}
+	env := contentDedupEnv(t, 0, nil, conv)
+	first := dedupInput(t, "container.docx")
+	first.Bytes = []byte("PK\x03\x04" + t.Name())
+	second := first
+	second.Source = "partc-refs-dedup-container.xlsx"
+	firstResult := submitContent(t, env, first, false)
+	secondResult := submitContent(t, env, second, false)
+	want := []formatConversion{
+		{first.Source, "application/zip", string(first.Bytes)},
+		{second.Source, "application/zip", string(second.Bytes)},
+	}
+	if !slices.Equal(conv.calls, want) {
+		t.Errorf("converter calls = %+v, want %+v", conv.calls, want)
+	}
+	firstKey := decoderKeyForDocument(t, env, firstResult.DocumentID)
+	secondKey := decoderKeyForDocument(t, env, secondResult.DocumentID)
+	if firstKey == "" || secondKey == "" || firstKey == secondKey {
+		t.Errorf("decoder keys for .docx and .xlsx = %q and %q, want distinct keys", firstKey, secondKey)
+	}
+}
+
+func TestContentDedupSameSourceChangedConverterContentType(t *testing.T) {
+	conv := &formatConverter{}
+	body := "PK\x03\x04" + t.Name()
+	env := contentDedupEnv(t, 0, dedupTransport{"/download.docx": body}, conv)
+	in := ingest.Input{Source: "partc-refs-dedup-changing-content-type", Domain: "refs-da"}
+	const firstType, secondType = "application/zip; profile=word", "application/zip; profile=spreadsheet"
+	in.URL = "https://example.test/download.docx?type=" + url.QueryEscape(firstType)
+	first := submitContent(t, env, in, false)
+	in.URL = "https://example.test/download.docx?type=" + url.QueryEscape(secondType)
+	second := submitContent(t, env, in, false)
+	want := []formatConversion{{"download.docx", firstType, body}, {"download.docx", secondType, body}}
+	if !slices.Equal(conv.calls, want) {
+		t.Errorf("converter calls = %+v, want %+v", conv.calls, want)
+	}
+	if first.DocumentID == second.DocumentID || decoderKeyForDocument(t, env, first.DocumentID) == decoderKeyForDocument(t, env, second.DocumentID) {
+		t.Fatalf("changed content type did not create a distinct version and decoder key: %+v, %+v", first, second)
+	}
+	in.URL = "https://example.test/download.docx?type=" + url.QueryEscape(`Application/ZIP; PROFILE="spreadsheet"`)
+	if res := submitContent(t, env, in, true); res.DocumentID != second.DocumentID || res.DuplicateOf != nil || len(conv.calls) != 2 {
+		t.Fatalf("equivalent content type = %+v with calls %+v, want same-source noop", res, conv.calls)
 	}
 }
 
@@ -196,14 +285,14 @@ func TestContentDedupLegacyDigestAndRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	submitContent(t, env, in, true)
-	want := fmt.Sprintf("%x", sha256.Sum256(in.Bytes))
-	if got := contentDigest(t, env, legacy.ID); got != want {
+	want := pdfDecoderInputKey("converter", in.Bytes)
+	if got := decoderKeyForDocument(t, env, legacy.ID); got != want {
 		t.Fatalf("legacy digest = %q, want %q", got, want)
 	}
 	firstBytes := slices.Clone(in.Bytes)
 	in.Bytes = append(in.Bytes, []byte(" repackaged")...)
 	submitContent(t, env, in, true)
-	if got := contentDigest(t, env, legacy.ID); got != want {
+	if got := decoderKeyForDocument(t, env, legacy.ID); got != want {
 		t.Fatalf("noop overwrote legacy digest: %s", got)
 	}
 	copyIn := in
@@ -355,7 +444,7 @@ func TestContentDedupForceFailedAndIneligible(t *testing.T) {
 	in.Bytes = append(in.Bytes, []byte(" repackaged")...)
 	in.Force = true
 	submitContent(t, env, in, false)
-	if got, want := contentDigest(t, env, first.DocumentID), fmt.Sprintf("%x", sha256.Sum256(in.Bytes)); got != want {
+	if got, want := decoderKeyForDocument(t, env, first.DocumentID), pdfDecoderInputKey("converter", in.Bytes); got != want {
 		t.Fatalf("force digest = %q, want %q", got, want)
 	}
 	if err := env.st.SetStatus(t.Context(), first.DocumentID, graph.StatusFailed, "test failure"); err != nil {
@@ -367,7 +456,7 @@ func TestContentDedupForceFailedAndIneligible(t *testing.T) {
 	submitContent(t, env, copyIn, false)
 	in.Bytes = append(in.Bytes, []byte(" again")...)
 	submitContent(t, env, in, false)
-	if got, want := contentDigest(t, env, first.DocumentID), fmt.Sprintf("%x", sha256.Sum256(in.Bytes)); got != want {
+	if got, want := decoderKeyForDocument(t, env, first.DocumentID), pdfDecoderInputKey("converter", in.Bytes); got != want {
 		t.Fatalf("retry digest = %q, want %q", got, want)
 	}
 	copyIn.Source, copyIn.Bytes, copyIn.Force = "partc-refs-dedup-forced-new", in.Bytes, true
@@ -380,13 +469,13 @@ func TestContentDedupForceFailedAndIneligible(t *testing.T) {
 		{Source: "partc-refs-dedup-text-copy", Text: "A manual with an original paragraph.", Domain: in.Domain},
 	} {
 		res := submitContent(t, env, candidate, false)
-		if digest := contentDigest(t, env, res.DocumentID); digest != "" {
+		if digest := decoderKeyForDocument(t, env, res.DocumentID); digest != "" {
 			t.Errorf("ineligible source %s stored digest %s", candidate.Source, digest)
 		}
 	}
 	in.Bytes, in.Force = []byte("A manual with an original paragraph."), true
 	submitContent(t, env, in, false)
-	if got := contentDigest(t, env, first.DocumentID); got != "" {
+	if got := decoderKeyForDocument(t, env, first.DocumentID); got != "" {
 		t.Errorf("nonbinary force left digest %s", got)
 	}
 	assertConverterCalls(t, conv, 5)
@@ -482,7 +571,7 @@ func TestContentDedupNativePDF(t *testing.T) {
 	}
 	in.Bytes = append([]byte{0xef, 0xbb, 0xbf}, body...)
 	target := submitContent(t, env, in, false)
-	if got, want := contentDigest(t, env, target.DocumentID), fmt.Sprintf("%x", sha256.Sum256(body)); got != want {
+	if got, want := decoderKeyForDocument(t, env, target.DocumentID), pdfDecoderInputKey("native-pdf", body); got != want {
 		t.Fatalf("native decoder digest = %q, want %q", got, want)
 	}
 	in.Source += "-copy"
@@ -499,7 +588,7 @@ func TestContentDedupUpsertRechecksWithoutWriting(t *testing.T) {
 	target := submitContent(t, env, in, false)
 	before := contentDocument(t, env, target.DocumentID)
 	candidate := graph.DocumentInput{
-		Kind: "file", Source: in.Source + "-late", ContentSHA256: before.ContentSHA256,
+		Kind: "file", Source: in.Source + "-late", DecoderInputSHA256: before.DecoderInputSHA256,
 		Hash: "different-text-hash", Domain: in.Domain, DomainChosen: true,
 		DocumentDate: "2024-01-02T00:00:00.000000000Z", SpoolPayloadDigest: "uncommitted",
 	}

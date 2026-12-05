@@ -10,7 +10,7 @@ import (
 type documentContentRead func(string, map[string]any) ([]*neo4j.Record, error)
 
 const documentContentFields = `d.id AS id, d.source_kind AS source_kind, d.source AS source,
-       d.domain AS domain, d.status AS status, d.content_sha256 AS content_sha256,
+       d.domain AS domain, d.status AS status, d.decoder_input_sha256 AS decoder_input_sha256,
        d.document_date AS raw_document_date, d.product_refs_raw AS product_refs_raw`
 
 const documentContentIdentity = `
@@ -21,7 +21,7 @@ RETURN ` + documentContentFields + `
 ORDER BY coalesce(d.version_at, d.created_at) DESC, d.id DESC`
 
 const documentContentCandidates = `
-MATCH (d:Document {content_sha256:$digest})
+MATCH (d:Document {decoder_input_sha256:$digest})
 WHERE d.domain = $domain AND NOT d.status IN ['failed', 'superseded']
 RETURN ` + documentContentFields + `
 ORDER BY coalesce(d.version_at, d.created_at) DESC, d.id DESC LIMIT 1`
@@ -42,7 +42,7 @@ func (s *Store) LookupDocumentContent(ctx context.Context, in DocumentInput, mat
 }
 
 func lookupDocumentContent(read documentContentRead, in DocumentInput, matchSource bool) (*Document, error) {
-	if in.ContentSHA256 == "" || in.Force || (!matchSource && in.Domain == "" && len(in.ProductRefs) == 0) {
+	if in.DecoderInputSHA256 == "" || in.Force || (!matchSource && in.Domain == "" && len(in.ProductRefs) == 0) {
 		return nil, nil
 	}
 	identity := documentContentIdentity + " RETURN d.id AS id LIMIT 1"
@@ -82,7 +82,7 @@ func lookupDocumentContent(read documentContentRead, in DocumentInput, matchSour
 	if domain == "" {
 		return nil, nil
 	}
-	rows, err := read(documentContentCandidates, map[string]any{"domain": domain, "digest": in.ContentSHA256})
+	rows, err := read(documentContentCandidates, map[string]any{"domain": domain, "digest": in.DecoderInputSHA256})
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func matchingDocumentVersion(in DocumentInput, rows []*neo4j.Record, matchSource
 			live = row
 		}
 	}
-	if live == nil || getString(live, "content_sha256") != in.ContentSHA256 {
+	if live == nil || getString(live, "decoder_input_sha256") != in.DecoderInputSHA256 {
 		return nil
 	}
 	return recordToDocument(live)
@@ -151,7 +151,7 @@ func (s *Store) SaveDocumentNoop(ctx context.Context, in DocumentInput, id strin
 		if err := txCheckIngestDomain(ctx, tx, in, id, doc.Domain, doc.Status); err != nil {
 			return err
 		}
-		if err := txApplyDocumentNoop(ctx, tx, in, id, doc.ProductRefs, doc.RawDocumentDate, doc.ContentSHA256); err != nil {
+		if err := txApplyDocumentNoop(ctx, tx, in, id, doc.ProductRefs, doc.RawDocumentDate, doc.DecoderInputSHA256); err != nil {
 			return err
 		}
 		saved = true

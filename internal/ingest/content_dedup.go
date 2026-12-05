@@ -15,7 +15,7 @@ func (p *Pipeline) beforeBinaryDecode(ctx context.Context, in Input, digest, red
 		return Result{}, err
 	}
 	doc := graph.DocumentInput{
-		Kind: kind, Source: source, FinalURL: in.URL, RedirectURL: redirectURL, ContentSHA256: digest,
+		Kind: kind, Source: source, FinalURL: in.URL, RedirectURL: redirectURL, DecoderInputSHA256: digest,
 		Domain: in.Domain, DomainChosen: in.Domain != "", ProductRefs: in.Products, DocumentDate: in.DocumentDate,
 	}
 	matched, err := p.store.LookupDocumentContent(ctx, doc, true)
@@ -95,7 +95,7 @@ func (p *Pipeline) admissionNoop(ctx context.Context, in graph.DocumentInput, do
 		return Result{}, nil
 	}
 	res, err := existingSubmission(in, doc)
-	if err != nil || in.ContentSHA256 == "" || doc.ContentSHA256 != "" {
+	if err != nil || in.DecoderInputSHA256 == "" || doc.DecoderInputSHA256 != "" {
 		return res, err
 	}
 	// Backfilling only the digest is safe while a worker holds the document

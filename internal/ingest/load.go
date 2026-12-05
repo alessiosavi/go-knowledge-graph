@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -34,6 +35,7 @@ var zipMagic = []byte("PK\x03\x04")
 //     (markdown headings stay for the chunker);
 //  4. anything else is an undecodable binary.
 func Decode(body []byte, contentType string, src *url.URL) (Loaded, error) {
+	body = trimBodyBOM(body)
 	return decodeClassified(body, contentType, src, classifyBody(body, contentType, false))
 }
 
@@ -49,7 +51,6 @@ const (
 )
 
 func classifyBody(body []byte, contentType string, hasConverter bool) bodyRoute {
-	body = trimBodyBOM(body)
 	switch {
 	case len(body) == 0:
 		return bodyEmpty
@@ -81,7 +82,6 @@ func trimBodyBOM(body []byte) []byte {
 }
 
 func decodeClassified(body []byte, contentType string, src *url.URL, route bodyRoute) (Loaded, error) {
-	body = trimBodyBOM(body)
 	switch route {
 	case bodyEmpty:
 		return Loaded{}, errors.New("ingest: decode: empty body")
@@ -262,27 +262,33 @@ func prepareSubmission(in Input, loaded *Loaded) (graph.DocumentInput, error) {
 	return graph.DocumentInput{
 		Kind: kind, Source: source, FinalURL: finalURL, Title: title, TitleSource: titleSource, Hash: hash, Labels: in.Labels,
 		Domain: in.Domain, DomainChosen: in.Domain != "",
-		DocumentDate: in.DocumentDate, ContentSHA256: loaded.contentSHA256, RedirectURL: loaded.redirectURL,
+		DocumentDate: in.DocumentDate, DecoderInputSHA256: loaded.decoderInputSHA256, RedirectURL: loaded.redirectURL,
 		TextCleanVersion: loaded.TextCleanVersion, TextClean: loaded.TextClean, ProductRefs: in.Products,
 	}, nil
 }
 
-// decodeBody dispatches once. The admission check hashes exactly the slice
-// handed to the selected binary decoder, including any BOM the converter sees.
+// decodeBody dispatches once. The admission check hashes the binary format,
+// cleaner version, and exact decoder bytes, including any BOM the converter sees.
 func decodeBody(ctx context.Context, conv convert.Converter, in Input, body []byte, contentType string, src *url.URL, source string) (Loaded, error) {
-	route := classifyBody(body, contentType, conv != nil)
-	digest, redirectURL := "", ""
-	if route == bodyPDF || route == bodyConverter {
-		if route == bodyPDF {
-			body = trimBodyBOM(body)
-		}
-		sum := sha256.Sum256(body)
-		digest = hex.EncodeToString(sum[:])
-		if in.URL != "" && inputKind(in) == "url" && source != in.URL {
+	decoderBody := trimBodyBOM(body)
+	route := classifyBody(decoderBody, contentType, conv != nil)
+	var filename, partType, formatKey string
+	kind := inputKind(in)
+	switch route {
+	case bodyPDF:
+		formatKey = decoderFormatKey("native-pdf", "application/pdf", ".pdf")
+	case bodyConverter:
+		filename, partType, formatKey = converterHints(kind, source, contentType, body)
+		decoderBody = body
+	}
+	decoderKey, redirectURL := "", ""
+	if formatKey != "" {
+		decoderKey = decoderInputSHA256(formatKey, textclean.Version, decoderBody)
+		if in.URL != "" && kind == "url" && source != in.URL {
 			redirectURL = source
 		}
 		if in.beforeBinaryDecode != nil {
-			if skip, err := in.beforeBinaryDecode(digest, redirectURL); skip || err != nil {
+			if skip, err := in.beforeBinaryDecode(decoderKey, redirectURL); skip || err != nil {
 				return Loaded{}, err
 			}
 		}
@@ -290,21 +296,48 @@ func decodeBody(ctx context.Context, conv convert.Converter, in Input, body []by
 
 	var loaded Loaded
 	if route == bodyConverter {
-		kind := inputKind(in)
-		md, err := conv.Convert(ctx, body, converterFilename(kind, source, contentType, body), converterContentType(kind, contentType, body))
+		md, err := conv.Convert(ctx, decoderBody, filename, partType)
 		if err != nil {
 			return Loaded{}, fmt.Errorf("ingest: convert: %w", err)
 		}
 		loaded = loadedText(md, "", "")
 	} else {
 		var err error
-		loaded, err = decodeClassified(body, contentType, src, route)
+		loaded, err = decodeClassified(decoderBody, contentType, src, route)
 		if err != nil {
 			return Loaded{}, err
 		}
 	}
-	loaded.contentSHA256, loaded.redirectURL = digest, redirectURL
+	loaded.decoderInputSHA256, loaded.redirectURL = decoderKey, redirectURL
 	return loaded, nil
+}
+
+func decoderInputSHA256(formatKey string, cleanerVersion int, body []byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%d\x00", formatKey, cleanerVersion)
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func decoderFormatKey(route, contentType, extension string) string {
+	contentType = strings.TrimSpace(contentType)
+	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil {
+		contentType = mime.FormatMediaType(mediaType, params)
+	}
+	// Quote each hint so arbitrary filenames cannot introduce a field separator.
+	return fmt.Sprintf("%s %q %q", route, contentType, strings.ToLower(extension))
+}
+
+// converterHints derives the multipart hints and the format used for deduplication.
+// It uses the filename extension so copies under different names share a format.
+func converterHints(kind, source, contentType string, body []byte) (filename, partType, formatKey string) {
+	filename = converterFilename(kind, source, contentType, body)
+	partType = converterContentType(kind, contentType, body)
+	if bytes.HasPrefix(trimBodyBOM(body), []byte("%PDF")) {
+		filename = strings.TrimSuffix(filename, path.Ext(filename)) + ".pdf"
+		partType = "application/pdf"
+	}
+	return filename, partType, decoderFormatKey("converter", partType, path.Ext(filename))
 }
 
 // converterFilename derives the multipart filename so docling picks the
