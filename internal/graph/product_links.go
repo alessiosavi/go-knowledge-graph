@@ -97,13 +97,13 @@ func (index *ProductLinkIndex) ResolveDocumentProducts(doc DocumentProductLinks)
 		return owners, productPageUnavailable
 	}
 	if !index.urlOff {
-		source, final := canonicalProductPageURL(doc.Source), canonicalProductPageURL(doc.FinalURL)
-		first := index.urlProductOwners(doc.Domain, source)
-		var second []productURLOwner
-		if final != source {
-			second = index.urlProductOwners(doc.Domain, final)
+		urls := []string{canonicalProductPageURL(doc.Source), canonicalProductPageURL(doc.FinalURL), canonicalProductPageURL(doc.RedirectURL)}
+		slices.Sort(urls)
+		var buckets [][]productURLOwner
+		for _, link := range slices.Compact(urls) {
+			buckets = append(buckets, index.urlProductOwners(doc.Domain, link))
 		}
-		owners.URL, owners.URLTruncated = firstDocumentURLOwners(first, second)
+		owners.URL, owners.URLTruncated = firstDocumentURLOwners(buckets...)
 	}
 	if !index.pageOff {
 		owners.Page = index.pageProductOwner(doc.Domain, doc.Source)
@@ -114,22 +114,26 @@ func (index *ProductLinkIndex) ResolveDocumentProducts(doc DocumentProductLinks)
 	return owners, ""
 }
 
-// Both URL buckets are ordered by product identity. Each product has one
-// canonical link, so the buckets for distinct URLs have disjoint owners.
-func firstDocumentURLOwners(first, second []productURLOwner) ([]string, bool) {
-	total := len(first) + len(second)
+// The buckets for distinct URLs have disjoint owners, each already sorted
+// by identity. Merge just enough entries to fill the display limit.
+func firstDocumentURLOwners(buckets ...[]productURLOwner) ([]string, bool) {
+	total := 0
+	for _, bucket := range buckets {
+		total += len(bucket)
+	}
 	if total == 0 {
 		return nil, false
 	}
 	ids := make([]string, min(total, maxDocumentURLOwners))
 	for i := range ids {
-		if len(second) == 0 || (len(first) != 0 && compareProductURLOwners(first[0], second[0]) < 0) {
-			ids[i] = first[0].id
-			first = first[1:]
-		} else {
-			ids[i] = second[0].id
-			second = second[1:]
+		next := -1
+		for j, bucket := range buckets {
+			if len(bucket) != 0 && (next == -1 || compareProductURLOwners(bucket[0], buckets[next][0]) < 0) {
+				next = j
+			}
 		}
+		ids[i] = buckets[next][0].id
+		buckets[next] = buckets[next][1:]
 	}
 	return ids, total > maxDocumentURLOwners
 }

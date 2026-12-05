@@ -677,6 +677,7 @@ func (a mcpAsker) Ask(ctx context.Context, question, domain string, progress fun
 func runIngest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	force := fs.Bool("force", false, "re-ingest even when the content is unchanged")
 	source := fs.String("source", "", "identity override (default: file basename / URL / content hash)")
 	date := fs.String("date", "", "document date (YYYY-MM-DD or RFC 3339 with an offset)")
 	var products []string
@@ -747,6 +748,7 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Products = products
+	in.Force = *force
 	in.DocumentDate = documentDate
 	res, err := pipe.Submit(ctx, in)
 	if err != nil {
@@ -762,6 +764,15 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "gkg ingest: %v\n", err)
 			return 1
 		}
+	}
+	if duplicate := res.DuplicateOf; duplicate != nil {
+		fmt.Fprintf(stdout, "document_id=%s status=%s noop=%v duplicate_of=%s (%s)",
+			res.DocumentID, duplicate.Status, res.Noop, duplicate.Source, duplicate.ID)
+		if res.ProductsNotApplied != nil {
+			fmt.Fprintf(stdout, " products_not_applied=%s", strings.Join(res.ProductsNotApplied, ","))
+		}
+		fmt.Fprintln(stdout)
+		return 0
 	}
 	doc, err := st.Document(ctx, res.DocumentID)
 	if err != nil {

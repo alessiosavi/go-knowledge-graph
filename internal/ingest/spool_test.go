@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -271,7 +272,7 @@ func TestSubmitFullQueue(t *testing.T) {
 				synctest.Wait()
 				select {
 				case out := <-done:
-					if out.err != nil || out.res != (Result{DocumentID: id}) {
+					if out.err != nil || !reflect.DeepEqual(out.res, Result{DocumentID: id}) {
 						t.Fatalf("Submit = %+v, %v", out.res, out.err)
 					}
 				default:
@@ -284,7 +285,7 @@ func TestSubmitFullQueue(t *testing.T) {
 					return
 				}
 				if tc.retry {
-					if res := submitSpool(t, p, in); res != (Result{DocumentID: id, Noop: true}) {
+					if res := submitSpool(t, p, in); !reflect.DeepEqual(res, Result{DocumentID: id, Noop: true}) {
 						t.Fatalf("identical retry = %+v, want Noop for %q", res, id)
 					}
 				}

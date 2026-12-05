@@ -956,3 +956,31 @@ func TestIngestDocumentDateMCP(t *testing.T) {
 		t.Errorf("invalid date: forwarded=%+v, error=%q", sub.in, toolErrorText(res))
 	}
 }
+
+func TestIngestToolReturnsDuplicateFields(t *testing.T) {
+	sub := &fakeSubmitter{res: ingest.Result{DocumentID: "original", Noop: true}}
+	cs := connectInMemory(t, config.Config{}, nil, sub)
+	args := map[string]any{"url": "https://example.test/guide.pdf"}
+	out := structured[map[string]any](t, callTool(t, cs, "ingest", args))
+	if len(out) != 2 || out["document_id"] != "original" || out["noop"] != true {
+		t.Fatalf("same-source response = %#v", out)
+	}
+	sub.res.DuplicateOf = &ingest.Duplicate{ID: "original", Source: "guide.pdf", SourceKind: "file", Domain: "guides", Status: graph.StatusReceived}
+	sub.res.ProductsNotApplied = []string{"example.test:1"}
+	out = structured[map[string]any](t, callTool(t, cs, "ingest", args))
+	duplicate, ok := out["duplicate_of"].(map[string]any)
+	if !ok || len(duplicate) != 5 || duplicate["id"] != "original" || duplicate["source"] != "guide.pdf" ||
+		duplicate["source_kind"] != "file" || duplicate["domain"] != "guides" || duplicate["status"] != "received" {
+		t.Fatalf("duplicate_of = %#v", out["duplicate_of"])
+	}
+	if refs, ok := out["products_not_applied"].([]any); !ok || len(refs) != 1 || refs[0] != "example.test:1" || len(out) != 4 {
+		t.Fatalf("refs response = %#v", out)
+	}
+	sub.res.ProductsNotApplied = []string{}
+	sub.res.ProductsClearIgnored = true
+	out = structured[map[string]any](t, callTool(t, cs, "ingest", args))
+	if refs, ok := out["products_not_applied"].([]any); !ok || len(refs) != 0 ||
+		out["products_clear_ignored"] != true || len(out) != 5 {
+		t.Fatalf("clear response = %#v", out)
+	}
+}

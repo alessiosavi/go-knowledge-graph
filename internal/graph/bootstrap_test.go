@@ -483,3 +483,13 @@ func rawNamedTextIndex(t *testing.T, uri, name string) bool {
 	}
 	return false
 }
+
+func TestBootstrapDocumentContentDigestIndex(t *testing.T) {
+	st := graphtest.Store(t)
+	if err := st.Bootstrap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !rawIndexExists(t, os.Getenv(graphtest.URIEnv), "Document", "content_sha256") {
+		t.Fatal("missing Document(content_sha256) index")
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net"
 	"net/http"
@@ -388,6 +389,66 @@ CREATE (:Domain {id:'cli-refs'}), (:ProductStore {store:$store,domain:'cli-refs'
 		if doc.Domain != "cli-refs" {
 			t.Errorf("ingest %v: domain=%q, want cli-refs", args, doc.Domain)
 		}
+	}
+}
+
+func TestIngestContentDuplicateOutputAndForce(t *testing.T) {
+	st := migrationCommandStore(t)
+	ctx := t.Context()
+	const (
+		domain = "cli-content-dedup"
+		store  = "cli-dedup.test"
+		ref    = store + ":1"
+		source = "stored.pdf"
+		file   = "renamed.pdf"
+	)
+	migrationQuery(t, `CREATE (:Domain {id:$domain}), (:ProductStore {store:$store,domain:$domain})`,
+		map[string]any{"domain": domain, "store": store})
+	t.Cleanup(func() {
+		migrationQuery(t, `MATCH (d:Document) WHERE d.source IN [$target, $file] DETACH DELETE d`,
+			map[string]any{"target": source, "file": file})
+		migrationQuery(t, `MATCH (r:ProductRef {store:$store}) DETACH DELETE r`, map[string]any{"store": store})
+		migrationQuery(t, `MATCH (s:ProductStore {store:$store}), (d:Domain {id:$domain}) DELETE s, d`,
+			map[string]any{"store": store, "domain": domain})
+	})
+	// It has PDF magic but fails the native envelope check if the CLI
+	// decodes it. Seed the digest to exercise both the shortcut and force.
+	body := []byte("%PDF-1.4 seeded content")
+	target, err := st.UpsertDocument(ctx, graph.DocumentInput{
+		Kind: "file", Source: source, Hash: "stored", Domain: domain,
+		ContentSHA256: fmt.Sprintf("%x", sha256.Sum256(body)), ProductRefs: []string{store + ":2", store + ":3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus(ctx, target.ID, graph.StatusDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("document_id=%s status=done noop=true duplicate_of=%s (%s)", target.ID, source, target.ID)
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"missing refs", []string{"-product", ref}, prefix + " products_not_applied=" + ref + "\n"},
+		{"subset of refs", []string{"-product", store + ":2"}, prefix + " products_not_applied=\n"},
+		{"same refs", []string{"-product", store + ":2", "-product", store + ":3"}, prefix + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			args := append(append([]string{"ingest"}, tc.flags...), file)
+			if code := run(args, &out, &errb); code != 0 || out.String() != tc.want {
+				t.Fatalf("ingest: exit=%d, stdout=%q, stderr=%q, want %q", code, &out, &errb, tc.want)
+			}
+		})
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"ingest", "-force", "-product", ref, file}, &out, &errb); code != 1 ||
+		!strings.Contains(errb.String(), "startxref") || out.Len() != 0 {
+		t.Fatalf("forced ingest: exit=%d, stdout=%q, stderr=%q, want decoder rejection", code, &out, &errb)
 	}
 }
 

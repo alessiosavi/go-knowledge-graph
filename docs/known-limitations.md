@@ -23,6 +23,20 @@
 - Eval artifacts omit dates.
 - A dated resubmit of a document that is still processing returns busy.
 
+## Exact-content ingest deduplication
+
+- Cross-name deduplication requires identical binary decoder input bytes
+  and a domain resolved before conversion. Re-encoded copies, HTML,
+  Markdown and text follow normal ingest. Product page URLs in the resolved
+  domain keep their own source.
+- Legacy versions acquire a digest on a same-source binary re-push or a
+  force re-ingest. A first legacy re-push still converts the bytes.
+- The guarantee covers one server process. Concurrent standalone CLI
+  processes against the same database have no shared admission lock.
+- A duplicate submission leaves the target as stored. It cannot attach
+  extra refs or clear existing refs. If a target later fails, a subsequent
+  submission can be ingested normally.
+
 ## PDF extraction (best-effort, pure Go)
 
 When conversion is off (including light mode), PDF text extraction uses

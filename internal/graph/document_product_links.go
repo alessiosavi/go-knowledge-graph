@@ -8,12 +8,13 @@ import (
 
 // DocumentProductLinks contains the inputs for resolving a document's product links.
 type DocumentProductLinks struct {
-	Status     Status
-	Domain     string
-	Source     string
-	SourceKind string
-	FinalURL   string
-	Refs       []Product
+	Status      Status
+	Domain      string
+	Source      string
+	SourceKind  string
+	FinalURL    string
+	RedirectURL string
+	Refs        []Product
 }
 
 const documentProductLinksQuery = `
@@ -23,7 +24,7 @@ MATCH (d:Document {id:id})
 OPTIONAL MATCH (d)-[:REFS]->(a:ProductRef) WHERE d.status = 'done'
 WITH *, a.id AS lookup_id` + resolveProductID + `
 RETURN id, d.status AS status, d.domain AS domain, d.source AS source,
-       d.source_kind AS source_kind, d.final_url AS final_url,
+       d.source_kind AS source_kind, d.final_url AS final_url, d.redirect_url AS redirect_url,
        collect(DISTINCT CASE WHEN p IS NULL THEN null ELSE
          {id:p.id, store:p.store, product_id:p.product_id, domain:p.domain, title:p.title, brand:p.brand}
        END) AS refs`
@@ -45,7 +46,7 @@ func (s *Store) DocumentProductLinks(ctx context.Context, docIDs []string) (map[
 			doc := DocumentProductLinks{
 				Status: Status(getString(row, "status")), Domain: getString(row, "domain"),
 				Source: getString(row, "source"), SourceKind: getString(row, "source_kind"),
-				FinalURL: getString(row, "final_url"),
+				FinalURL: getString(row, "final_url"), RedirectURL: getString(row, "redirect_url"),
 			}
 			refs, _, err := neo4j.GetRecordValue[[]any](row, "refs")
 			if err != nil {

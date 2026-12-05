@@ -26,6 +26,7 @@ type Metrics struct {
 	reg *prometheus.Registry
 
 	documents           *prometheus.CounterVec
+	ingestDuplicates    *prometheus.CounterVec
 	chunks              prometheus.Counter
 	entities            prometheus.Counter
 	facts               prometheus.Counter
@@ -60,6 +61,10 @@ func NewWithJudgeFailureClasses(classify bool) *Metrics {
 			Name: "documents_total",
 			Help: "Documents by pipeline status transition.",
 		}, []string{"status"}),
+		ingestDuplicates: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gkg_ingest_duplicates_total",
+			Help: "Binary submissions skipped after an exact content match.",
+		}, []string{"kind"}),
 		chunks: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "chunks_total",
 			Help: "Chunks written across processed documents.",
@@ -134,7 +139,7 @@ func NewWithJudgeFailureClasses(classify bool) *Metrics {
 		m.judgeFailures = prometheus.NewCounter(judgeFailures)
 		reg.MustRegister(m.judgeFailures)
 	}
-	reg.MustRegister(m.documents, m.chunks, m.entities, m.facts, m.factsDropped,
+	reg.MustRegister(m.documents, m.ingestDuplicates, m.chunks, m.entities, m.facts, m.factsDropped,
 		m.hygieneDropped, m.hygieneRenamed, m.textClean, m.judgeVerdicts, m.judgeCache, m.judgeInput, m.extractorErrors, m.extractSeconds, m.judgeSeconds,
 		m.requestDuration, m.writeLockWait)
 	return m
@@ -147,6 +152,9 @@ func (m *Metrics) Registry() *prometheus.Registry { return m.reg }
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{})
 }
+
+// IngestDuplicate counts one binary content shortcut by match kind.
+func (m *Metrics) IngestDuplicate(kind string) { m.ingestDuplicates.WithLabelValues(kind).Inc() }
 
 // DocumentStatus counts one status transition of a document.
 func (m *Metrics) DocumentStatus(status string) { m.documents.WithLabelValues(status).Inc() }

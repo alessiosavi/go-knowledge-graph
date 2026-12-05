@@ -39,6 +39,9 @@ type Loaded struct {
 	TitleSource string `json:",omitempty"`
 	Hash        string
 
+	contentSHA256 string
+	redirectURL   string
+
 	// StructuredBytes is the length of the structured tail in Text.
 	StructuredBytes int `json:",omitempty"`
 
@@ -65,12 +68,28 @@ type Input struct {
 	Domain   string   // existing domain ID or name; empty selects Auto
 
 	DocumentDate string // normalized caller date, empty when omitted
+
+	// The standard loader calls this after its binary dispatch decision and
+	// before invoking the decoder. A hit ends the load without decoded text.
+	beforeBinaryDecode func(digest, redirectURL string) (skip bool, err error)
 }
 
 // Result tells the caller what a submission did.
 type Result struct {
-	DocumentID string
-	Noop       bool
+	DocumentID           string     `json:"document_id"`
+	Noop                 bool       `json:"noop"`
+	DuplicateOf          *Duplicate `json:"duplicate_of,omitempty"`
+	ProductsNotApplied   []string   `json:"products_not_applied,omitzero"`
+	ProductsClearIgnored bool       `json:"products_clear_ignored,omitempty"`
+}
+
+// Duplicate identifies the stored target of a cross-name submission.
+type Duplicate struct {
+	ID         string       `json:"id"`
+	SourceKind string       `json:"source_kind"`
+	Source     string       `json:"source"`
+	Domain     string       `json:"domain"`
+	Status     graph.Status `json:"status"`
 }
 
 // RebuildResult lists reset documents and those skipped because they are busy.
@@ -134,6 +153,8 @@ type pipelineStore interface {
 	ResolveIngestDomain(context.Context, string) (string, error)
 	CheckIngestDomain(context.Context, *graph.Document, string) error
 	PrepareDocumentRefs(context.Context, *graph.DocumentInput, *graph.Document) error
+	LookupDocumentContent(context.Context, graph.DocumentInput, bool) (*graph.Document, error)
+	SaveDocumentNoop(context.Context, graph.DocumentInput, string) (bool, error)
 	UpsertDocument(context.Context, graph.DocumentInput) (graph.UpsertResult, error)
 	InFlight(context.Context) ([]graph.Document, error)
 	DoneDocumentIDs(context.Context) ([]string, error)
@@ -170,6 +191,7 @@ type pipelineStore interface {
 // disabled. It is structurally implemented by obs.Metrics.
 type Metrics interface {
 	DocumentStatus(status string)
+	IngestDuplicate(kind string)
 	Chunks(n int)
 	Entities(n int)
 	Facts(n int)
@@ -290,9 +312,20 @@ func (p *Pipeline) Submit(ctx context.Context, in Input) (Result, error) {
 			return Result{}, domainLookupError(err)
 		}
 	}
+	var shortcut Result
+	if !in.Force {
+		in.beforeBinaryDecode = func(digest, redirectURL string) (bool, error) {
+			var err error
+			shortcut, err = p.beforeBinaryDecode(ctx, in, digest, redirectURL)
+			return shortcut.Noop, err
+		}
+	}
 	loaded, err := p.loadInput(ctx, in)
 	if err != nil {
 		return Result{}, fmt.Errorf("ingest: load: %w", err)
+	}
+	if shortcut.Noop {
+		return shortcut, nil
 	}
 	doc, err := prepareSubmission(in, &loaded)
 	if err != nil {
@@ -413,21 +446,16 @@ func (p *Pipeline) checkAdmissionDomain(ctx context.Context, in graph.DocumentIn
 }
 
 func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submission, force bool) (Result, error) {
+	in.Force = force
 	id := graph.DocumentID(in.Kind, in.Source, in.Hash)
-	// A duplicate that keeps the existing date needs only a read. It can
-	// return while the version is processing or the spool is unavailable.
-	doc, err := p.store.Document(ctx, id)
-	if err != nil && !errors.Is(err, graph.ErrNotFound) {
-		return Result{}, fmt.Errorf("%w: %w", ErrStore, err)
-	}
-	if err := p.checkAdmissionDomain(ctx, in, doc); err != nil {
+	// A duplicate that keeps the existing date and digest needs only a
+	// read. It can return while the version is processing.
+	doc, err := p.admissionDocument(ctx, id, in)
+	if err != nil {
 		return Result{}, err
 	}
-	if err == nil && canNoopBeforeUpsert(doc, in.DocumentDate, force) {
-		if err := graph.CheckProductRefsNoop(in.ProductRefs, doc.ProductRefs); err != nil {
-			return Result{}, err
-		}
-		return Result{DocumentID: id, Noop: true}, nil
+	if res, err := p.admissionNoop(ctx, in, doc); res.Noop || err != nil {
+		return res, err
 	}
 	lock := p.docLock(id)
 	if !lock.TryLock() {
@@ -436,21 +464,23 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 	defer lock.Unlock()
 	p.spool.mu.Lock()
 	defer p.spool.mu.Unlock()
-	// Recheck after acquiring the locks: another admission may have
-	// published this version since our first read. Keep payload writes and
-	// publication serialized with Process's forget and the spool sweep.
-	doc, err = p.store.Document(ctx, id)
-	if err != nil && !errors.Is(err, graph.ErrNotFound) {
-		return Result{}, fmt.Errorf("%w: %w", ErrStore, err)
-	}
-	if err := p.checkAdmissionDomain(ctx, in, doc); err != nil {
+	// Keep payload writes and publication serialized with Process's
+	// forget and the spool sweep, and check cross-name races before capacity.
+	doc, err = p.admissionDocument(ctx, id, in)
+	if err != nil {
 		return Result{}, err
 	}
-	if err == nil && canNoopBeforeUpsert(doc, in.DocumentDate, force) {
-		if err := graph.CheckProductRefsNoop(in.ProductRefs, doc.ProductRefs); err != nil {
-			return Result{}, err
+	if res, err := p.admissionNoop(ctx, in, doc); res.Noop || err != nil {
+		return res, err
+	}
+	if in.ContentSHA256 != "" && !in.Force && (in.Domain != "" || len(in.ProductRefs) != 0) {
+		matched, err := p.store.LookupDocumentContent(ctx, in, false)
+		if err != nil {
+			return Result{}, fmt.Errorf("%w: %w", ErrStore, err)
 		}
-		return Result{DocumentID: id, Noop: true}, nil
+		if matched != nil {
+			return p.contentDuplicate(in, matched), nil
+		}
 	}
 	// Live duplicates that update the date check unchanged refs in the
 	// upsert transaction. Binding validation is for admissions that can write refs.
@@ -467,7 +497,7 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrSpool, err)
 	}
-	in.Force, in.SpoolPayloadDigest = force, payload.digest
+	in.SpoolPayloadDigest = payload.digest
 	res, err := p.store.UpsertDocument(ctx, in)
 	var refsErr *graph.DocumentRefsError
 	var domainErr *graph.IngestDomainError
@@ -480,6 +510,9 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 		// If the commit outcome is uncertain, recovery reconciles the
 		// candidate and its backup against the digest stored on Document.
 		return Result{}, fmt.Errorf("%w: %w", ErrStore, err)
+	}
+	if res.DuplicateOf != nil {
+		return p.contentDuplicate(in, res.DuplicateOf), nil
 	}
 	if res.Noop {
 		return Result{DocumentID: res.ID, Noop: true}, nil
@@ -1801,21 +1834,24 @@ func (p *Pipeline) labelsFor(name string) ([]extract.Label, []extract.Label, err
 	return LoadPreset(p.cfg.Labels.PresetsDir, name)
 }
 
+func inputKind(in Input) string {
+	switch {
+	case in.Kind != "":
+		return in.Kind
+	case in.URL != "":
+		return "url"
+	case len(in.Bytes) > 0:
+		return "file"
+	default:
+		return "text"
+	}
+}
+
 // resolveIdentity derives (source_kind, source) per the design: url uses
 // the submitted URL, file requires a caller-supplied source, text can use
 // a synthesized source from the start of the hash.
 func resolveIdentity(in Input, hash string) (kind, source string, synthesized bool, err error) {
-	kind = in.Kind
-	if kind == "" {
-		switch {
-		case in.URL != "":
-			kind = "url"
-		case len(in.Bytes) > 0:
-			kind = "file"
-		default:
-			kind = "text"
-		}
-	}
+	kind = inputKind(in)
 	switch kind {
 	case "url":
 		source = in.Source
