@@ -480,3 +480,30 @@ test("the document reader shows the same date and origin as the list", async () 
     }
   }
 });
+
+test("uploading a stored PDF links to the existing document", async () => {
+  const p = await page(undefined, undefined, domains);
+  const get = (id) => p.elements.get(id);
+  get("ingest-kind").value = "file";
+  get("ingest-domain").value = domains[0].id;
+  get("ingest-file").files = [new Blob(["%PDF-1.4"], { type: "application/pdf" })];
+  const duplicate = {
+    id: "stored-pdf", source: "manual <v1>.pdf", source_kind: "file",
+    domain: domains[0].id, status: "received",
+  };
+  p.replies.set("/v1/ingest", { document_id: duplicate.id, noop: true, duplicate_of: duplicate });
+  p.replies.set("/v1/documents/stored-pdf/content", { document: duplicate, chunks: [] });
+
+  await p.fire("ingest-form", "submit");
+
+  const status = get("ingest-status");
+  assert.equal(deepText(status), "Already stored as manual <v1>.pdf");
+  const link = status.children.find((child) => child.tag === "a");
+  assert.ok(link);
+  assert.equal(link.textContent, duplicate.source);
+  assert.equal(get("ingest-file").value, "");
+  link.dispatch("click");
+  await setImmediate();
+  assert.equal(get("reader").hidden, false);
+  assert.equal(get("reader-title").textContent, duplicate.source);
+});

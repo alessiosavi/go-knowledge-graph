@@ -3,8 +3,11 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -32,22 +35,63 @@ var zipMagic = []byte("PK\x03\x04")
 //     (markdown headings stay for the chunker);
 //  4. anything else is an undecodable binary.
 func Decode(body []byte, contentType string, src *url.URL) (Loaded, error) {
-	// A UTF-8 BOM must not defeat the magic and sniff checks (the upload
-	// path has no content type to lean on).
-	body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
-	if len(body) == 0 {
-		return Loaded{}, errors.New("ingest: decode: empty body")
+	body = trimBodyBOM(body)
+	return decodeClassified(body, contentType, src, classifyBody(body, contentType, false))
+}
+
+type bodyRoute uint8
+
+const (
+	bodyEmpty bodyRoute = iota
+	bodyPDF
+	bodyHTML
+	bodyText
+	bodyConverter
+	bodyUnsupported
+)
+
+func classifyBody(body []byte, contentType string, hasConverter bool) bodyRoute {
+	switch {
+	case len(body) == 0:
+		return bodyEmpty
+	case bytes.HasPrefix(body, []byte("%PDF")):
+		if hasConverter {
+			return bodyConverter
+		}
+		return bodyPDF
+	case hasConverter && strongImageExtension(body) != "":
+		return bodyConverter
 	}
-	if bytes.HasPrefix(body, []byte("%PDF")) {
+
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch {
+	case ct == "text/html" || ct == "application/xhtml+xml" || looksLikeHTML(body):
+		return bodyHTML
+	case strings.HasPrefix(ct, "text/") || ct == "application/markdown" || utf8.Valid(body):
+		// Text wins over weak image signatures such as "BM" and "GIF89a".
+		return bodyText
+	case hasConverter:
+		return bodyConverter
+	default:
+		return bodyUnsupported
+	}
+}
+
+func trimBodyBOM(body []byte) []byte {
+	return bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
+}
+
+func decodeClassified(body []byte, contentType string, src *url.URL, route bodyRoute) (Loaded, error) {
+	switch route {
+	case bodyEmpty:
+		return Loaded{}, errors.New("ingest: decode: empty body")
+	case bodyPDF:
 		text, title, err := PDFToText(body)
 		if err != nil {
 			return Loaded{}, err
 		}
 		return loadedText(text, title, titleSourcePDF), nil
-	}
-
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	if ct == "text/html" || ct == "application/xhtml+xml" || looksLikeHTML(body) {
+	case bodyHTML:
 		text, title := htmlToTextAndTitle(body, src)
 		text = strings.TrimSpace(text)
 		structured := structuredData(body)
@@ -64,12 +108,11 @@ func Decode(body []byte, contentType string, src *url.URL) (Loaded, error) {
 			loaded.Hash = sha256Hex(loaded.Text)
 		}
 		return loaded, nil
-	}
-
-	if strings.HasPrefix(ct, "text/") || ct == "application/markdown" || utf8.Valid(body) {
+	case bodyText:
 		return loadedText(string(body), "", ""), nil
+	default:
+		return Loaded{}, fmt.Errorf("ingest: decode: undecodable binary content (content-type %q)", contentType)
 	}
-	return Loaded{}, fmt.Errorf("ingest: decode: undecodable binary content (content-type %q)", contentType)
 }
 
 // loadedText cleans every decoded input before hashing it or handing it to
@@ -117,17 +160,7 @@ func looksLikeHTML(body []byte) bool {
 // first. Conversion errors are returned to the caller.
 func DefaultLoader(f *Fetcher, conv convert.Converter) TextLoader {
 	return func(ctx context.Context, in Input) (Loaded, error) {
-		kind := in.Kind
-		if kind == "" {
-			switch {
-			case in.URL != "":
-				kind = "url"
-			case len(in.Bytes) > 0:
-				kind = "file"
-			default:
-				kind = "text"
-			}
-		}
+		kind := inputKind(in)
 		switch kind {
 		case "url":
 			if in.URL == "" {
@@ -148,7 +181,7 @@ func DefaultLoader(f *Fetcher, conv convert.Converter) TextLoader {
 			if err != nil {
 				src = nil
 			}
-			l, err := decodeBody(ctx, conv, res.Body, res.ContentType, src, "url", res.FinalURL)
+			l, err := decodeBody(ctx, conv, in, res.Body, res.ContentType, src, res.FinalURL)
 			if err != nil {
 				return Loaded{}, err
 			}
@@ -160,7 +193,7 @@ func DefaultLoader(f *Fetcher, conv convert.Converter) TextLoader {
 			if len(in.Bytes) == 0 {
 				return Loaded{}, fmt.Errorf("ingest: cannot reload file input %q after restart; resubmit the content", in.Source)
 			}
-			l, err := decodeBody(ctx, conv, in.Bytes, "", nil, "file", in.Source)
+			l, err := decodeBody(ctx, conv, in, in.Bytes, "", nil, in.Source)
 			if err != nil {
 				return Loaded{}, err
 			}
@@ -229,50 +262,82 @@ func prepareSubmission(in Input, loaded *Loaded) (graph.DocumentInput, error) {
 	return graph.DocumentInput{
 		Kind: kind, Source: source, FinalURL: finalURL, Title: title, TitleSource: titleSource, Hash: hash, Labels: in.Labels,
 		Domain: in.Domain, DomainChosen: in.Domain != "",
-		DocumentDate:     in.DocumentDate,
+		DocumentDate: in.DocumentDate, DecoderInputSHA256: loaded.decoderInputSHA256, RedirectURL: loaded.redirectURL,
 		TextCleanVersion: loaded.TextCleanVersion, TextClean: loaded.TextClean, ProductRefs: in.Products,
 	}, nil
 }
 
-// decodeBody decodes a fetched or submitted body: with a converter
-// attached, rich binary formats convert to markdown before text cleaning.
-// Other bodies go through Decode.
-func decodeBody(ctx context.Context, conv convert.Converter, body []byte, contentType string, src *url.URL, kind, source string) (Loaded, error) {
-	if conv != nil && converterRoute(body, contentType) {
-		md, err := conv.Convert(ctx, body, converterFilename(kind, source, contentType, body), converterContentType(kind, contentType, body))
+// decodeBody dispatches once. The admission check hashes the binary format,
+// cleaner version, and exact decoder bytes, including any BOM the converter sees.
+func decodeBody(ctx context.Context, conv convert.Converter, in Input, body []byte, contentType string, src *url.URL, source string) (Loaded, error) {
+	decoderBody := trimBodyBOM(body)
+	route := classifyBody(decoderBody, contentType, conv != nil)
+	var filename, partType, formatKey string
+	kind := inputKind(in)
+	switch route {
+	case bodyPDF:
+		formatKey = decoderFormatKey("native-pdf", "application/pdf", ".pdf")
+	case bodyConverter:
+		filename, partType, formatKey = converterHints(kind, source, contentType, body)
+		decoderBody = body
+	}
+	decoderKey, redirectURL := "", ""
+	if formatKey != "" {
+		decoderKey = decoderInputSHA256(formatKey, textclean.Version, decoderBody)
+		if in.URL != "" && kind == "url" && source != in.URL {
+			redirectURL = source
+		}
+		if in.beforeBinaryDecode != nil {
+			if skip, err := in.beforeBinaryDecode(decoderKey, redirectURL); skip || err != nil {
+				return Loaded{}, err
+			}
+		}
+	}
+
+	var loaded Loaded
+	if route == bodyConverter {
+		md, err := conv.Convert(ctx, decoderBody, filename, partType)
 		if err != nil {
 			return Loaded{}, fmt.Errorf("ingest: convert: %w", err)
 		}
-		return loadedText(md, "", ""), nil
+		loaded = loadedText(md, "", "")
+	} else {
+		var err error
+		loaded, err = decodeClassified(decoderBody, contentType, src, route)
+		if err != nil {
+			return Loaded{}, err
+		}
 	}
-	return Decode(body, contentType, src)
+	loaded.decoderInputSHA256, loaded.redirectURL = decoderKey, redirectURL
+	return loaded, nil
 }
 
-// converterRoute reports whether a body goes through the converter when one
-// is configured. It mirrors Decode's dispatch: PDF, zip-based and image
-// magic, plus any binary Decode would reject; HTML and UTF-8 text keep
-// their existing paths.
-func converterRoute(body []byte, contentType string) bool {
-	b := bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
-	if len(b) == 0 {
-		return false
+func decoderInputSHA256(formatKey string, cleanerVersion int, body []byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%d\x00", formatKey, cleanerVersion)
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func decoderFormatKey(route, contentType, extension string) string {
+	contentType = strings.TrimSpace(contentType)
+	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil {
+		contentType = mime.FormatMediaType(mediaType, params)
 	}
-	// Strong signatures cannot be legitimate text.
-	if bytes.HasPrefix(b, []byte("%PDF")) || bytes.HasPrefix(b, zipMagic) || strongImageExtension(b) != "" {
-		return true
+	// Quote each hint so arbitrary filenames cannot introduce a field separator.
+	return fmt.Sprintf("%s %q %q", route, contentType, strings.ToLower(extension))
+}
+
+// converterHints derives the multipart hints and the format used for deduplication.
+// It uses the filename extension so copies under different names share a format.
+func converterHints(kind, source, contentType string, body []byte) (filename, partType, formatKey string) {
+	filename = converterFilename(kind, source, contentType, body)
+	partType = converterContentType(kind, contentType, body)
+	if bytes.HasPrefix(trimBodyBOM(body), []byte("%PDF")) {
+		filename = strings.TrimSuffix(filename, path.Ext(filename)) + ".pdf"
+		partType = "application/pdf"
 	}
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	if ct == "text/html" || ct == "application/xhtml+xml" || looksLikeHTML(b) {
-		return false
-	}
-	// Text classification wins over the weak image magics: prose starting
-	// with "BM25 …" (BMP's 2-byte magic) or "GIF89a …" is not an image.
-	if strings.HasPrefix(ct, "text/") || ct == "application/markdown" || utf8.Valid(b) {
-		return false
-	}
-	// Everything left is binary (the weak image magics included): Decode
-	// would reject it, so the converter is the only chance.
-	return true
+	return filename, partType, decoderFormatKey("converter", partType, path.Ext(filename))
 }
 
 // converterFilename derives the multipart filename so docling picks the
@@ -349,8 +414,8 @@ func converterExtension(contentType string, body []byte) string {
 		return ".gif"
 	}
 	// The magic checks tolerate a leading UTF-8 BOM, like Decode and
-	// converterRoute; the trimmed slice also restores the image/zip hints.
-	body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
+	// classifyBody; the trimmed slice also restores the image/zip hints.
+	body = trimBodyBOM(body)
 	if bytes.HasPrefix(body, []byte("%PDF")) {
 		return ".pdf"
 	}

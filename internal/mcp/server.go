@@ -171,10 +171,7 @@ type cypherArgs struct {
 }
 
 // Tool output shapes.
-type ingestOut struct {
-	DocumentID string `json:"document_id"`
-	Noop       bool   `json:"noop"`
-}
+type ingestOut = ingest.Result
 
 type documentOut struct {
 	Domain     string    `json:"domain"`
@@ -455,7 +452,7 @@ func (s *Server) handleIngest(ctx context.Context, _ *mcpgo.CallToolRequest, arg
 		}
 		return nil, ingestOut{}, err
 	}
-	return nil, ingestOut{DocumentID: res.DocumentID, Noop: res.Noop}, nil
+	return nil, res, nil
 }
 
 func (s *Server) handleStatus(ctx context.Context, _ *mcpgo.CallToolRequest, args statusArgs) (*mcpgo.CallToolResult, statusOut, error) {

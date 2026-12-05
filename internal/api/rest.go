@@ -65,10 +65,7 @@ type ingestRequest struct {
 	DocumentDate string `json:"document_date"`
 }
 
-type ingestResponse struct {
-	DocumentID string `json:"document_id"`
-	Noop       bool   `json:"noop"`
-}
+type ingestResponse = ingest.Result
 
 type documentDTO struct {
 	Domain      string    `json:"domain"`
@@ -267,7 +264,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	if res.Noop {
 		code = http.StatusOK
 	}
-	writeJSON(w, code, ingestResponse{DocumentID: res.DocumentID, Noop: res.Noop})
+	writeJSON(w, code, res)
 }
 
 // decodeIngest turns the request into an ingest.Input, writing the error

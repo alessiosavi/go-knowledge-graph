@@ -399,6 +399,16 @@ paths:
         A new `document_date` on unchanged live content updates the date
         in place and still returns `noop: true`. Omit it to keep the date
         on an existing version.
+        Unchanged binary decoder input for the same source is a no-op before
+        decoding when the version already has a decoder key. A binary file or
+        fetched binary URL with matching decoder input (format, text cleaner
+        version and decoder bytes) can return a live document in the same
+        resolved domain under a different source. The domain must be explicit
+        or pinned by validated product refs.
+        A submitted or redirect URL that matches a product page keeps its own source.
+        A cross-name match returns `duplicate_of` and leaves the target as stored.
+        `force` bypasses the decoder input match. Use it to reprocess the
+        original input after a converter or text cleaner upgrade.
         Changing or clearing refs on unchanged content requires `force`.
         Omit refs to keep them on retries or inherit them from the latest
         live completed version on new content. Newly supplied refs that
@@ -459,7 +469,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/IngestResponse"
         "200":
-          description: No reprocessing. A supplied document date may have been updated.
+          description: No reprocessing. The response identifies a cross-name match when present. A same-source no-op can update the supplied document date.
           content:
             application/json:
               schema:
@@ -2135,6 +2145,25 @@ components:
       properties:
         document_id: { type: string }
         noop: { type: boolean }
+        duplicate_of:
+          type: object
+          description: The live stored document returned for a cross-name content match.
+          required: [id, source_kind, source, domain, status]
+          properties:
+            id: { type: string }
+            source_kind: { type: string }
+            source: { type: string }
+            domain: { type: string }
+            status:
+              type: string
+              description: Target status at the time of the duplicate match. The document may still be processing.
+        products_not_applied:
+          type: array
+          description: Supplied product refs missing from the duplicate target. Present when supplied refs differ from the target refs, even if the list is empty.
+          items: { type: string }
+        products_clear_ignored:
+          type: boolean
+          description: True when an explicit clear was ignored and the duplicate target has refs. Omitted otherwise.
     DomainCount:
       type: object
       required: [id, name, documents, products, products_bound]

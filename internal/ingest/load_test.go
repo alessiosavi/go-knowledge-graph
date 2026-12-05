@@ -728,6 +728,18 @@ func TestLoaderConverterFailureFailsLoad(t *testing.T) {
 	}
 }
 
+func TestDecoderInputSHA256IncludesCleanerVersion(t *testing.T) {
+	const format = `converter "application/pdf" ".pdf"`
+	body := []byte{0xef, 0xbb, 0xbf, '%', 'P', 'D', 'F', 0x00, 0xff}
+	for _, version := range []int{1, 2} {
+		input := append(fmt.Appendf(nil, "%s\x00%d\x00", format, version), body...)
+		want := fmt.Sprintf("%x", sha256.Sum256(input))
+		if got := decoderInputSHA256(format, version, body); got != want {
+			t.Errorf("decoder key for cleaner version %d = %q, want %q", version, got, want)
+		}
+	}
+}
+
 func TestLoaderConverterOffUnchanged(t *testing.T) {
 	loader := DefaultLoader(nil, nil)
 	// A binary body with no converter keeps the existing decode rejection.
@@ -742,23 +754,21 @@ func TestLoaderConverterOffUnchanged(t *testing.T) {
 	}
 }
 
-// TestLoaderFilenameDerivation pins the multipart naming contract: file
-// inputs keep their source name (content type detected from bytes); URL
-// inputs use the path basename when it carries an extension, else the
-// sniffed canonical extension; the fetched content type is passed through.
+// TestLoaderFilenameDerivation covers multipart naming and content type hints
+// for file and URL inputs, including normalization when PDF magic is present.
 func TestLoaderFilenameDerivation(t *testing.T) {
-	t.Run("file keeps its source name and detects the content type", func(t *testing.T) {
+	t.Run("file PDF magic corrects the extension and content type", func(t *testing.T) {
 		conv := &stubConverter{md: "x"}
 		loader := DefaultLoader(nil, conv)
 		body := []byte("%PDF-1.4 minimal")
 		if _, err := loader(context.Background(), Input{Kind: "file", Source: "notes.docx", Bytes: body}); err != nil {
 			t.Fatalf("load: %v", err)
 		}
-		if conv.lastName != "notes.docx" {
-			t.Errorf("filename = %q, want the source name", conv.lastName)
+		if conv.lastName != "notes.pdf" {
+			t.Errorf("filename = %q, want notes.pdf", conv.lastName)
 		}
-		if conv.lastCT != http.DetectContentType(body) {
-			t.Errorf("content-type = %q, want DetectContentType(bytes)", conv.lastCT)
+		if conv.lastCT != "application/pdf" {
+			t.Errorf("content-type = %q, want application/pdf", conv.lastCT)
 		}
 	})
 

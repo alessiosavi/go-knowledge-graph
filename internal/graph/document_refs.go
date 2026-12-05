@@ -125,6 +125,13 @@ RETURN store AS store, s.domain AS domain ORDER BY store`, map[string]any{"store
 	return pin, nil
 }
 
+func checkExplicitProductPin(in DocumentInput, pin string) error {
+	if in.DomainChosen && pin != "" && pin != in.Domain {
+		return &IngestDomainError{Code: "domain_conflict", Conflict: true, Detail: fmt.Sprintf("product refs pin domain %s", pin)}
+	}
+	return nil
+}
+
 func checkProductRefPin(pin, current string, status Status) error {
 	if pin != "" && current != "" && pin != current && status != StatusSuperseded {
 		return &DocumentRefsError{Code: "domain_pin_conflict", Detail: fmt.Sprintf("product refs pin domain %q but this version is assigned to %q; delete it before re-ingesting", pin, current)}
@@ -138,9 +145,13 @@ func txCheckProductRefDomain(ctx context.Context, tx neo4j.ManagedTransaction, p
 		return err
 	}
 	if !exists {
-		return &DocumentRefsError{Code: "domain_missing", Detail: fmt.Sprintf("product refs pin domain %q, which does not exist", pin)}
+		return missingProductRefDomain(pin)
 	}
 	return nil
+}
+
+func missingProductRefDomain(pin string) error {
+	return &DocumentRefsError{Code: "domain_missing", Detail: fmt.Sprintf("product refs pin domain %q, which does not exist", pin)}
 }
 
 // A retired version keeps its REFS only while its replacement is unfinished.

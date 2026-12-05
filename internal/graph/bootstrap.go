@@ -57,6 +57,7 @@ var secondaryIndexes = []struct {
 	{"Document", []string{"source_kind", "source"}},
 	{"Document", []string{"id"}},
 	{"Document", []string{"domain"}},
+	{"Document", []string{"decoder_input_sha256"}},
 	{"Chunk", []string{"exact_key"}},
 	{"Chunk", []string{"id"}},
 	{"Chunk", []string{"domain"}},

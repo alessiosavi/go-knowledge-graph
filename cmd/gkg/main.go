@@ -15,9 +15,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alessiosavi/GoGPUtils/minhash"
 
@@ -677,6 +679,7 @@ func (a mcpAsker) Ask(ctx context.Context, question, domain string, progress fun
 func runIngest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	force := fs.Bool("force", false, "re-ingest even when the content is unchanged")
 	source := fs.String("source", "", "identity override (default: file basename / URL / content hash)")
 	date := fs.String("date", "", "document date (YYYY-MM-DD or RFC 3339 with an offset)")
 	var products []string
@@ -747,6 +750,7 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Products = products
+	in.Force = *force
 	in.DocumentDate = documentDate
 	res, err := pipe.Submit(ctx, in)
 	if err != nil {
@@ -763,6 +767,16 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	if duplicate := res.DuplicateOf; duplicate != nil {
+		fmt.Fprintf(stdout, "document_id=%s status=%s noop=%v duplicate_of=%s (%s)",
+			escapeIngestOutput(res.DocumentID), escapeIngestOutput(string(duplicate.Status)), res.Noop,
+			escapeIngestOutput(duplicate.Source), escapeIngestOutput(duplicate.ID))
+		if res.ProductsNotApplied != nil {
+			fmt.Fprintf(stdout, " products_not_applied=%s", escapeIngestOutput(strings.Join(res.ProductsNotApplied, ",")))
+		}
+		fmt.Fprintln(stdout)
+		return 0
+	}
 	doc, err := st.Document(ctx, res.DocumentID)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg ingest: %v\n", err)
@@ -774,6 +788,14 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func escapeIngestOutput(value string) string {
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		quoted := strconv.Quote(value)
+		return quoted[1 : len(quoted)-1]
+	}
+	return value
 }
 
 // runMCP runs the MCP server over stdio with the ingestion pipeline

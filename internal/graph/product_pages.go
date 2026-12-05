@@ -48,6 +48,10 @@ func canonicalProductPageURL(raw string) string {
 		strings.TrimRight(path, "/") + tail[len(path):]
 }
 
+func canonicalProductPageURLs(source, submitted, redirect string) [3]string {
+	return [3]string{canonicalProductPageURL(source), canonicalProductPageURL(submitted), canonicalProductPageURL(redirect)}
+}
+
 // Use the longer unchanged component as an anchor because extra slashes can
 // separate the path from the query. With neither, prefilter by the authority.
 func productPageAnchor(link string) (anchor string, authorityOnly bool) {
@@ -63,6 +67,42 @@ func productPageAnchor(link string) (anchor string, authorityOnly bool) {
 	return "://" + strings.ToLower(rest), true
 }
 
+// matchesProductPageURL uses the same canonical comparison as product page
+// lookup. Search only the stores bound to this domain, after a digest hit.
+func matchesProductPageURL(read documentContentRead, domain, source, submitted, redirect string) (bool, error) {
+	if !allowsInferredProductPages(domain, "") {
+		return false, nil
+	}
+	links := canonicalProductPageURLs(source, submitted, redirect)
+	for i, link := range links {
+		if link == "" || slices.Contains(links[:i], link) {
+			continue
+		}
+		anchor, authorityOnly := productPageAnchor(link)
+		rows, err := read(`
+MATCH (s:ProductStore {domain:$domain})
+WITH s.store AS store
+MATCH (p:Product {store:store})
+WHERE p.product_id IS NOT NULL AND
+  CASE WHEN $authority_only THEN
+    toLower(p.link) CONTAINS $anchor OR p.link =~ $non_ascii_authority
+  ELSE p.link CONTAINS $anchor END
+RETURN p.link AS link`, map[string]any{
+			"domain": domain, "anchor": anchor, "authority_only": authorityOnly,
+			"non_ascii_authority": nonASCIIProductPageAuthority,
+		})
+		if err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if canonicalProductPageURL(getString(row, "link")) == link {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Use the existing Document(domain) index to bound work to the store's
 // domain. Neither raw URL property is a canonical key on existing nodes.
 const productPageDocuments = `
@@ -74,7 +114,7 @@ MATCH (a)<-[:REFS]-(d:Document)
 WHERE d.status = 'done'`
 
 const productPageFields = `d.id AS id, d.title AS title, d.source AS source, d.source_kind AS source_kind,
-       d.final_url AS final_url, d.updated_at AS updated_at`
+       d.final_url AS final_url, d.redirect_url AS redirect_url, d.updated_at AS updated_at`
 
 const productRefPagesQuery = `
 WITH $id AS owner_id` + productOwnerRefs + productPageRefDocuments + `
@@ -92,13 +132,14 @@ const nonASCIIProductPageAuthority = `[^:/?#]+://[^/?#]*[^ -~][\s\S]*`
 const productPagesQuery = productPageDocuments + `
   AND CASE WHEN $authority_only THEN
     toLower(d.source) CONTAINS $anchor OR toLower(d.final_url) CONTAINS $anchor
-      OR d.source =~ $non_ascii_authority OR d.final_url =~ $non_ascii_authority
-  ELSE d.source CONTAINS $anchor OR d.final_url CONTAINS $anchor END
+      OR toLower(d.redirect_url) CONTAINS $anchor
+      OR d.source =~ $non_ascii_authority OR d.final_url =~ $non_ascii_authority OR d.redirect_url =~ $non_ascii_authority
+  ELSE d.source CONTAINS $anchor OR d.final_url CONTAINS $anchor OR d.redirect_url CONTAINS $anchor END
 RETURN ` + productPageFields + `
 ORDER BY d.updated_at DESC, d.id`
 
 const productPagesReportDocumentsQuery = productPageDocuments + `
-RETURN d.source AS source, d.source_kind AS source_kind, d.final_url AS final_url`
+RETURN d.source AS source, d.source_kind AS source_kind, d.final_url AS final_url, d.redirect_url AS redirect_url`
 
 type productPageSource struct {
 	kind   string
@@ -132,7 +173,9 @@ func (s *productPageSelection) full() bool {
 func (s *productPageSelection) add(row *neo4j.Record, via, canonicalLink string) {
 	source := getString(row, "source")
 	canonicalSource := canonicalProductPageURL(source)
-	if canonicalLink != "" && canonicalSource != canonicalLink && canonicalProductPageURL(getString(row, "final_url")) != canonicalLink {
+	if canonicalLink != "" && canonicalSource != canonicalLink &&
+		canonicalProductPageURL(getString(row, "final_url")) != canonicalLink &&
+		canonicalProductPageURL(getString(row, "redirect_url")) != canonicalLink {
 		return
 	}
 	key := productPageSourceKey(row, source, canonicalSource)
@@ -422,7 +465,8 @@ func txCountProductPages(ctx context.Context, tx neo4j.ManagedTransaction, domai
 		canonicalSource := canonicalProductPageURL(source)
 		final := canonicalProductPageURL(getString(r, "final_url"))
 		key := productPageSourceKey(r, source, canonicalSource)
-		for _, link := range [...]string{canonicalSource, final} {
+		redirect := canonicalProductPageURL(getString(r, "redirect_url"))
+		for _, link := range [...]string{canonicalSource, final, redirect} {
 			if _, wanted := urls[link]; wanted {
 				// Shared URL owners use the same source set without
 				// materializing a copy for every product.

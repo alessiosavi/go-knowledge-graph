@@ -1866,9 +1866,14 @@
     statusNode.textContent = "";
     try {
       const res = await api("/v1/ingest", opts);
+      if (kind === "file") fileInput.value = "";
+      if (res.noop && res.duplicate_of) {
+        const { id, source } = res.duplicate_of;
+        statusNode.replaceChildren(document.createTextNode("Already stored as "), documentLink(id, source));
+        return;
+      }
       const message = "document " + res.document_id + (res.noop ? " (no reprocessing)" : "");
       statusNode.textContent = message + (res.noop ? "" : " queued");
-      if (kind === "file") fileInput.value = "";
       await pollStatus(res.document_id, statusNode, message);
     } catch (err) {
       const message = String(err.message || err);

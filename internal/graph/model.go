@@ -60,6 +60,7 @@ type Document struct {
 
 	ProductRefs        []string
 	SpoolPayloadDigest string
+	DecoderInputSHA256 string
 }
 
 // Chunk is a piece of a document's cleaned text with absolute byte offsets.
@@ -94,7 +95,8 @@ type DocumentInput struct {
 	DomainChosen bool
 	Kind         string
 	Source       string
-	FinalURL     string
+	FinalURL     string // submitted URL, used for source reloads
+	RedirectURL  string // guarded fetch destination when a binary URL redirects
 	Title        string
 	TitleSource  string
 	Hash         string
@@ -104,6 +106,7 @@ type DocumentInput struct {
 	DocumentDate         string   // normalized caller date, empty when omitted
 	ProductRefs          []string // nil means omitted; an empty list clears refs
 	SpoolPayloadDigest   string
+	DecoderInputSHA256   string
 	productRefPin        string
 	productRefsValidated bool
 
@@ -116,9 +119,10 @@ type DocumentInput struct {
 // live document this version replaces (supersede runs after the new
 // document has merged).
 type UpsertResult struct {
-	ID         string
-	Noop       bool
-	PreviousID string
+	ID          string
+	Noop        bool
+	PreviousID  string
+	DuplicateOf *Document // cross-name content match, if any
 }
 
 // Span is a mention's byte range into the chunk text.
