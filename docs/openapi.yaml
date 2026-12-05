@@ -478,7 +478,9 @@ paths:
           description: |
             Rejected input. Codes include `invalid_request` for a non-string
             domain or bad document date, `unknown_domain`, `ambiguous_domain`,
-            `invalid_products`, and `products_unknown_store`.
+            `invalid_products`, and `products_unknown_store`. A document that
+            exceeds its converter budget returns `conversion_timeout`.
+            Split the file into smaller parts and submit them separately.
           content:
             application/json:
               schema:
@@ -526,10 +528,13 @@ paths:
             lock (`error: document_busy`). This includes date changes on
             unchanged content. Unchanged non-force submissions that keep the
             existing date can return a no-op while that version is processing.
+            An expired converter synchronous wait returns `converter_busy`.
             A failed domain lookup returns `store_error`.
           headers:
             Retry-After:
-              description: seconds to wait before retrying a spool or worker lock failure
+              description: |
+                Seconds to wait before retrying. The value is 60 for
+                `converter_busy` and 30 for a full spool or worker lock.
               schema:
                 type: integer
                 minimum: 0

@@ -82,6 +82,10 @@ URL, mode or key, which Compose wires for the box), and the repo's
 `EMBED_QUERY_FURL`, `EMBED_PRODUCT_FURL`, `EMBED_API_KEY` and
 `EMBED_BATCH_SIZE` settings. Agent and embedder are enabled; use the same
 providers as the local installation. Multiline dotenv values are unsupported.
+The box derives the per-document budget from `GKG_CONVERTER_TIMEOUT_S`.
+For a directly configured gkg process, see the
+[converter document budget](quickstart.md#7-high-quality-document-ingestion-docling)
+and `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` override.
 `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in
 mixed agent searches (default 3, valid integers 1–20, at most half the requested
 limit). The agent's whole-description search rule requires

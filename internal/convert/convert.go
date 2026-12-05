@@ -7,8 +7,15 @@ package convert
 
 import (
 	"context"
+	"errors"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+)
+
+// These sentinel messages are the public codes surfaced by ingest callers.
+var (
+	ErrConverterBusy     = errors.New("converter_busy")
+	ErrConversionTimeout = errors.New("conversion_timeout")
 )
 
 // Converter turns a raw document body into markdown. Implementations are

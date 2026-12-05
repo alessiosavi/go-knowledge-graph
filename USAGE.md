@@ -168,6 +168,18 @@ value should cover the worst case: (retries + 1) ×
 `GKG_CONVERTER_TIMEOUT_S` for a converted body + a margin. With the defaults the
 fetch alone can take 4 × 30 + 7 = 127 seconds.
 
+For converted documents, `GKG_CONVERTER_TIMEOUT_S` (default 300 seconds)
+limits the HTTP request to the converter. `GKG_CONVERTER_DOCUMENT_TIMEOUT_S`
+(`converter.document_timeout_s` in YAML) limits the conversion itself.
+Unset or 0 derives the budget as `max(30, GKG_CONVERTER_TIMEOUT_S - 60)`
+seconds, giving 240 seconds by default. An explicit value must be at least
+1 second and below the HTTP request timeout.
+
+- `converter_busy` (HTTP 503) means the converter's synchronous wait expired.
+  Retry later, after the 60 seconds indicated by `Retry-After`.
+- `conversion_timeout` (HTTP 400) means the document exceeded its conversion
+  budget. Split the file into smaller parts and submit the parts separately.
+
 Sidecar inference runs one request at a time per process, using the available
 CPU threads. `GKG_EXTRACTOR_SIDECAR_TIMEOUT_S` defaults to 300 seconds per
 batch of up to eight chunks, including time queued behind other workers

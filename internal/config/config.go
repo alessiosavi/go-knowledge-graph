@@ -114,15 +114,34 @@ type ProductTextConfig struct {
 // ConverterConfig configures the optional high-quality document converter
 // (a docling-serve sidecar).
 type ConverterConfig struct {
-	Mode          string  `yaml:"mode"` // off | docling
-	URL           string  `yaml:"url"`
-	APIKey        string  `yaml:"api_key"`
-	TimeoutS      int     `yaml:"timeout_s"`
-	MaxResponseMB int     `yaml:"max_response_mb"`
-	Images        bool    `yaml:"images"`
-	OCREngine     string  `yaml:"ocr_engine"`
-	OCRLang       string  `yaml:"ocr_lang"` // comma-separated, engine codes (Tesseract: eng,ita); empty sends none
-	MaxImageMP    float64 `yaml:"max_image_mp"`
+	Mode             string  `yaml:"mode"` // off | docling
+	URL              string  `yaml:"url"`
+	APIKey           string  `yaml:"api_key"`
+	TimeoutS         int     `yaml:"timeout_s"`
+	DocumentTimeoutS int     `yaml:"document_timeout_s"` // 0 derives from the request timeout
+	MaxResponseMB    int     `yaml:"max_response_mb"`
+	Images           bool    `yaml:"images"`
+	OCREngine        string  `yaml:"ocr_engine"`
+	OCRLang          string  `yaml:"ocr_lang"` // comma-separated, engine codes (Tesseract: eng,ita); empty sends none
+	MaxImageMP       float64 `yaml:"max_image_mp"`
+}
+
+const defaultConverterTimeoutS = 300
+
+// EffectiveTimeoutS is the HTTP request budget in seconds.
+func (c ConverterConfig) EffectiveTimeoutS() int {
+	if c.TimeoutS <= 0 {
+		return defaultConverterTimeoutS
+	}
+	return c.TimeoutS
+}
+
+// EffectiveDocumentTimeoutS is the conversion budget in seconds.
+func (c ConverterConfig) EffectiveDocumentTimeoutS() int {
+	if c.DocumentTimeoutS != 0 {
+		return c.DocumentTimeoutS
+	}
+	return max(30, c.EffectiveTimeoutS()-60)
 }
 
 // JudgeConfig configures the optional online verification judge.
@@ -299,7 +318,7 @@ func defaults() Config {
 		Converter: ConverterConfig{
 			Mode:          "docling",
 			URL:           "http://localhost:5001",
-			TimeoutS:      300,
+			TimeoutS:      defaultConverterTimeoutS,
 			MaxResponseMB: 32,
 			Images:        true,
 			OCREngine:     "tesseract",
@@ -423,6 +442,10 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Converter.OCREngine) == "" {
 		return Config{}, errors.New("config: GKG_CONVERTER_OCR_ENGINE must not be empty")
 	}
+	if seconds := cfg.Converter.DocumentTimeoutS; seconds != 0 && (seconds < 1 || seconds >= cfg.Converter.TimeoutS) {
+		return Config{}, errors.New("config: GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be 0 (derived) or at least 1 and less than GKG_CONVERTER_TIMEOUT_S")
+	}
+	cfg.Converter.DocumentTimeoutS = cfg.Converter.EffectiveDocumentTimeoutS()
 	mp := cfg.Converter.MaxImageMP
 	if mp <= 0 || math.IsNaN(mp) || math.IsInf(mp, 0) || mp >= float64(math.MaxInt64)/1e6 {
 		return Config{}, errors.New("config: GKG_CONVERTER_MAX_IMAGE_MP must be positive, finite and fit an int64 pixel count")

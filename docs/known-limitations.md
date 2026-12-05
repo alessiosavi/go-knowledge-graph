@@ -67,6 +67,12 @@ When conversion is off (including light mode), PDF text extraction uses
   to markdown before the pipeline; a conversion failure fails the
   document with the converter's reason instead of falling back to the
   best-effort path.
+- Conversion runs synchronously within the ingest request. The converter's
+  document budget limits processing time, but the timeout check can come after
+  the current pipeline stage finishes. Allow for a possible overrun of one
+  page's processing time. A request can end while docling is still working.
+  Split very slow scans or catalogues client-side and submit each part
+  separately. Async ingest is unsupported.
 - **Image limits:** conversion is enabled by default, with Tesseract OCR.
   The docling image ships English OCR data only; Italian accents can be
   misread. OCR can drop decimal separators and dashes in small type (a scanned

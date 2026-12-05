@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -15,8 +16,10 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
+	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
@@ -925,6 +928,31 @@ func TestIngestToolAcceptsDomain(t *testing.T) {
 		if !res.IsError || !strings.Contains(toolErrorText(res), tc.message) {
 			t.Errorf("domain error %v: result=%+v, want %q", tc.err, res, tc.message)
 		}
+	}
+}
+
+func TestIngestToolConverterErrors(t *testing.T) {
+	for _, tc := range []struct {
+		cause       error
+		code        string
+		clientError bool
+	}{
+		{convert.ErrConverterBusy, "converter_busy", false},
+		{convert.ErrConversionTimeout, "conversion_timeout", true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			sub := &fakeSubmitter{err: fmt.Errorf("ingest: load: %w", tc.cause)}
+			srv := NewServer(config.Config{}, nil, sub)
+			_, _, err := srv.handleIngest(t.Context(), nil, ingestArgs{Text: "page"})
+			var badInput argerr.Error
+			if got := errors.As(err, &badInput); got != tc.clientError {
+				t.Errorf("client error = %t, want %t (error: %v)", got, tc.clientError, err)
+			}
+			res := callTool(t, connectServer(t, srv), "ingest", map[string]any{"text": "page"})
+			if !res.IsError || !strings.Contains(toolErrorText(res), tc.code) {
+				t.Errorf("tool error = %q, want %q", toolErrorText(res), tc.code)
+			}
+		})
 	}
 }
 

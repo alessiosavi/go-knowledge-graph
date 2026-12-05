@@ -612,15 +612,17 @@ the default `GKG_CONVERTER_URL` (`http://localhost:5001`) (compose defaults to
 `http://docling:5001`). Set `DOCLING_API_KEY` in `.env` to require the
 `X-Api-Key` header on the sidecar. A conversion failure fails the document
 with the converter's reason — there is no silent fallback.
-`GKG_CONVERTER_TIMEOUT_S` (default 300) bounds a conversion. docling's sync
-wait defaults to 20 s below it (`DOCLING_MAX_SYNC_WAIT` overrides), so a slow
-document fails within the client budget (the conversion task keeps running
-server-side), and the edge's ingest timeout defaults to it plus 90 s. Long PDFs
-on a small CPU box can need many minutes (a 100-page text PDF took more than
-10 minutes on 4 vCPUs); raise `GKG_CONVERTER_TIMEOUT_S` (for example to 1800)
-and the other two follow. The pinned
-docling-serve `v1.40.0` answers an exceeded sync wait with HTTP 504; gkg
-reports it as a load-stage failure. OCR uses the `ocr_preset` field
+`GKG_CONVERTER_TIMEOUT_S` (default 300 seconds) limits gkg's HTTP request
+to docling. Docling's synchronous wait defaults to 20 seconds below it,
+with a 10-second floor. Set `DOCLING_MAX_SYNC_WAIT` to override that wait.
+The per-document conversion budget is `GKG_CONVERTER_DOCUMENT_TIMEOUT_S`
+(`converter.document_timeout_s` in YAML). Unset or 0 derives
+`max(30, GKG_CONVERTER_TIMEOUT_S - 60)` seconds (240 by default). An explicit
+budget must be at least 1 second and below the HTTP request timeout. Keep
+the budget below docling's synchronous wait to leave time for it to respond.
+Split slow scans and catalogues when ingest returns `conversion_timeout`.
+Retry later when an upstream HTTP 504 causes ingest to return
+`converter_busy`. OCR uses the `ocr_preset` field
 (`GKG_CONVERTER_OCR_ENGINE`, default `tesseract`) and one `ocr_lang` field per
 language (`GKG_CONVERTER_OCR_LANG`, default `eng`); conversion errors are
 reported with docling's error messages.

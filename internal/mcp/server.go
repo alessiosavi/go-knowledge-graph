@@ -19,6 +19,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
@@ -447,7 +448,7 @@ func (s *Server) handleIngest(ctx context.Context, _ *mcpgo.CallToolRequest, arg
 		if errors.As(err, &domainErr) {
 			return nil, ingestOut{}, argerr.Wrap(domainErr)
 		}
-		if errors.Is(err, graph.ErrSchemaNotV4) {
+		if errors.Is(err, graph.ErrSchemaNotV4) || errors.Is(err, convert.ErrConversionTimeout) {
 			return nil, ingestOut{}, argerr.Wrap(err)
 		}
 		return nil, ingestOut{}, err

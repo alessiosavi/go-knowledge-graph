@@ -695,6 +695,60 @@ func TestConverterEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestConverterDocumentTimeoutValidation(t *testing.T) {
+	for _, value := range []string{"-1", "90", "91", "invalid"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("GKG_CONVERTER_TIMEOUT_S", "90")
+			t.Setenv("GKG_CONVERTER_DOCUMENT_TIMEOUT_S", value)
+			_, err := config.Load("")
+			if err == nil || !strings.Contains(err.Error(), "GKG_CONVERTER_DOCUMENT_TIMEOUT_S") {
+				t.Fatalf("Load with document timeout %q = %v, want a keyed validation error", value, err)
+			}
+		})
+	}
+}
+
+func TestConverterDocumentTimeoutConfig(t *testing.T) {
+	const key = "GKG_CONVERTER_DOCUMENT_TIMEOUT_S"
+	t.Setenv("GKG_CONVERTER_TIMEOUT_S", "300")
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, timeout, yaml, env string
+		want                     int
+	}{
+		{name: "default", timeout: "300", want: 240},
+		{name: "floor", timeout: "42", env: "0", want: 30},
+		{name: "yaml", timeout: "300", yaml: "120", want: 120},
+		{name: "env_overrides_yaml", timeout: "300", yaml: "120", env: "180", want: 180},
+		{name: "zero_resets_yaml", timeout: "300", yaml: "120", env: "0", want: 240},
+		{name: "minimum_explicit", timeout: "300", env: "1", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GKG_CONVERTER_TIMEOUT_S", tc.timeout)
+			if tc.env != "" {
+				t.Setenv(key, tc.env)
+			}
+			var path string
+			if tc.yaml != "" {
+				path = filepath.Join(t.TempDir(), "config.yaml")
+				if err := os.WriteFile(path, []byte("converter:\n  document_timeout_s: "+tc.yaml+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Converter.DocumentTimeoutS; got != tc.want {
+				t.Errorf("document timeout = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAgentDefaults(t *testing.T) {
 	cfg, err := config.Load("")
 	if err != nil {

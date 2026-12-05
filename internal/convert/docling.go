@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,42 +22,47 @@ import (
 const doclingErrorBodyCap = 4 << 10 // 4KB
 
 // doclingConversionError accepts current ErrorItem objects and legacy strings.
-type doclingConversionError string
+type doclingConversionError struct {
+	Message  string `json:"error_message"`
+	Category string `json:"category"`
+	PageNo   *int   `json:"page_no"`
+}
 
 func (e *doclingConversionError) UnmarshalJSON(data []byte) error {
 	var message string
 	if err := json.Unmarshal(data, &message); err == nil {
-		*e = doclingConversionError(message)
+		*e = doclingConversionError{Message: message}
 		return nil
 	}
+	type errorItem doclingConversionError
 	var item struct {
-		Message string `json:"message"`
+		errorItem
+		LegacyMessage string `json:"message"`
 	}
 	if err := json.Unmarshal(data, &item); err != nil {
 		return err
 	}
-	*e = doclingConversionError(item.Message)
+	*e = doclingConversionError(item.errorItem)
+	if e.Message == "" {
+		e.Message = item.LegacyMessage
+	}
 	return nil
 }
 
 // Docling is the docling-serve client (stable v1 sync endpoint). Safe for
 // concurrent use.
 type Docling struct {
-	client    *http.Client
-	url       string
-	apiKey    string
-	maxBytes  int64
-	ocrEngine string
-	ocrLangs  []string
+	client           *http.Client
+	url              string
+	apiKey           string
+	maxBytes         int64
+	documentTimeoutS int
+	ocrEngine        string
+	ocrLangs         []string
 }
 
-// newDocling builds the client from Converter config; config.Load defaults
-// TimeoutS (300) and MaxResponseMB (32), and zero values fall back here.
+// newDocling builds the client from Converter config.
 func newDocling(c config.ConverterConfig) *Docling {
-	timeoutS := c.TimeoutS
-	if timeoutS <= 0 {
-		timeoutS = 300
-	}
 	maxMB := c.MaxResponseMB
 	if maxMB <= 0 {
 		maxMB = 32
@@ -72,21 +78,21 @@ func newDocling(c config.ConverterConfig) *Docling {
 		}
 	}
 	return &Docling{
-		client:    &http.Client{Timeout: time.Duration(timeoutS) * time.Second},
-		url:       strings.TrimRight(c.URL, "/") + "/v1/convert/file",
-		apiKey:    c.APIKey,
-		ocrEngine: ocrEngine,
-		ocrLangs:  ocrLangs,
-		maxBytes:  int64(maxMB) << 20,
+		client:           &http.Client{Timeout: time.Duration(c.EffectiveTimeoutS()) * time.Second},
+		url:              strings.TrimRight(c.URL, "/") + "/v1/convert/file",
+		apiKey:           c.APIKey,
+		ocrEngine:        ocrEngine,
+		ocrLangs:         ocrLangs,
+		maxBytes:         int64(maxMB) << 20,
+		documentTimeoutS: c.EffectiveDocumentTimeoutS(),
 	}
 }
 
 // Convert posts the document to POST /v1/convert/file as multipart and
 // returns the markdown. The filename and content type are always sent:
-// docling picks its parser from them. A failure status or an empty result
-// is an error quoting the server's reason; partial_success with markdown is
-// accepted with a warning. Non-2xx responses surface the capped body (the
-// informative sync-timeout 504 included).
+// docling picks its parser from them. A document timeout, a failure status,
+// or an empty result returns an error. Other partial successes with markdown
+// are accepted with a warning. Non-2xx responses surface the capped body.
 func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentType string) (string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -104,7 +110,12 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 	}
 	// docling-serve v1.38+ uses OCR preset IDs (including tesseract and easyocr); keep
 	// accepting the existing converter.ocr_engine configuration name.
-	fields := [][2]string{{"to_formats", "md"}, {"ocr_preset", d.ocrEngine}, {"image_export_mode", "placeholder"}}
+	fields := [][2]string{
+		{"to_formats", "md"},
+		{"ocr_preset", d.ocrEngine},
+		{"image_export_mode", "placeholder"},
+		{"document_timeout", strconv.Itoa(d.documentTimeoutS)},
+	}
 	// The tesseract preset's default language list includes models the
 	// image does not ship (spa), which fails every OCR conversion; send the
 	// configured languages explicitly, one field per language.
@@ -142,7 +153,11 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, doclingErrorBodyCap))
-		return "", fmt.Errorf("convert: docling: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		detail := strings.TrimSpace(string(msg))
+		if resp.StatusCode == http.StatusGatewayTimeout {
+			return "", fmt.Errorf("convert: docling: %w: retry later (HTTP %d): %s", ErrConverterBusy, resp.StatusCode, detail)
+		}
+		return "", fmt.Errorf("convert: docling: HTTP %d: %s", resp.StatusCode, detail)
 	}
 	var parsed struct {
 		Document struct {
@@ -154,11 +169,27 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 	if err := json.NewDecoder(io.LimitReader(resp.Body, d.maxBytes)).Decode(&parsed); err != nil {
 		return "", fmt.Errorf("convert: docling: decode response: %w", err)
 	}
+	if parsed.Status == "partial_success" || parsed.Status == "failure" {
+		timedOut := false
+		pages := make(map[int]struct{})
+		for _, item := range parsed.Errors {
+			if item.Category == "timeout" {
+				timedOut = true
+				if item.PageNo != nil {
+					pages[*item.PageNo] = struct{}{}
+				}
+			}
+		}
+		if timedOut {
+			return "", fmt.Errorf("convert: docling: %w: conversion exceeded the %d s document budget (pages reporting a timeout: %d); split the file into smaller parts",
+				ErrConversionTimeout, d.documentTimeoutS, len(pages))
+		}
+	}
 	md := parsed.Document.MDContent
 	if parsed.Status == "failure" || strings.TrimSpace(md) == "" {
 		reason := parsed.Status
 		if len(parsed.Errors) > 0 {
-			reason = string(parsed.Errors[0])
+			reason = parsed.Errors[0].Message
 		}
 		if reason == "" {
 			reason = "empty markdown"
