@@ -249,6 +249,39 @@ func TestContentDedupProductPageRedirect(t *testing.T) {
 	}
 }
 
+func TestContentDedupProductPageSourceOverride(t *testing.T) {
+	file := dedupInput(t, "product-source-file")
+	conv := &dedupConverter{}
+	env := contentDedupEnv(t, 0, dedupTransport{"/download": string(file.Bytes)}, conv)
+	uri := os.Getenv(graphtest.URIEnv)
+	const source = "https://example.test/canonical-product"
+	id := productobs.ProductID("refs-a.test", "refs-a.test:dedup-source")
+	rawRecords(t, uri, fmt.Sprintf(`CREATE (:Product {id:'%s',store:'refs-a.test',product_id:'refs-a.test:dedup-source',link:'https://EXAMPLE.test/canonical-product/#detail'}) RETURN 1`, id))
+	t.Cleanup(func() {
+		rawRecords(t, uri, fmt.Sprintf(`MATCH (p:Product {id:'%s'}) DETACH DELETE p RETURN 1`, id))
+	})
+	target := submitContent(t, env, file, false)
+	// Only the stored source matches, and the domain is resolved by a ref pin.
+	result := submitContent(t, env, ingest.Input{Source: source, URL: "https://example.test/download", Products: []string{"refs-a.test:another"}}, false)
+	if result.DocumentID == target.DocumentID {
+		t.Fatalf("source override reused the file: %+v", result)
+	}
+	t.Cleanup(func() {
+		if err := env.st.DeleteDocument(context.Background(), result.DocumentID); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := env.p.Process(t.Context(), result.DocumentID); err != nil {
+		t.Fatal(err)
+	}
+	assertConverterCalls(t, conv, 2)
+	product, err := env.st.GetProduct(t.Context(), graph.ProductLookup{ID: id})
+	if err != nil || len(product.Pages) != 1 || product.Pages[0].ID != result.DocumentID ||
+		!slices.Contains(product.Pages[0].Via, "url") {
+		t.Fatalf("product pages = %+v, %v", product.Pages, err)
+	}
+}
+
 func TestContentDedupRefsAndREST(t *testing.T) {
 	in := dedupInput(t, "refs")
 	rt := dedupTransport{"/pdf": string(in.Bytes)}

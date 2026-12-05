@@ -97,10 +97,10 @@ func (index *ProductLinkIndex) ResolveDocumentProducts(doc DocumentProductLinks)
 		return owners, productPageUnavailable
 	}
 	if !index.urlOff {
-		urls := []string{canonicalProductPageURL(doc.Source), canonicalProductPageURL(doc.FinalURL), canonicalProductPageURL(doc.RedirectURL)}
-		slices.Sort(urls)
+		urls := canonicalProductPageURLs(doc.Source, doc.FinalURL, doc.RedirectURL)
+		slices.Sort(urls[:])
 		var buckets [][]productURLOwner
-		for _, link := range slices.Compact(urls) {
+		for _, link := range slices.Compact(urls[:]) {
 			buckets = append(buckets, index.urlProductOwners(doc.Domain, link))
 		}
 		owners.URL, owners.URLTruncated = firstDocumentURLOwners(buckets...)

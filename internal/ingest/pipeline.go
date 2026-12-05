@@ -153,6 +153,7 @@ type pipelineStore interface {
 	ResolveIngestDomain(context.Context, string) (string, error)
 	CheckIngestDomain(context.Context, *graph.Document, string) error
 	PrepareDocumentRefs(context.Context, *graph.DocumentInput, *graph.Document) error
+	WithDocumentContentCheck(context.Context, graph.DocumentInput, func(graph.DocumentInput) error) error
 	LookupDocumentContent(context.Context, graph.DocumentInput, bool) (*graph.Document, error)
 	SaveDocumentNoop(context.Context, graph.DocumentInput, string) (bool, error)
 	UpsertDocument(context.Context, graph.DocumentInput) (graph.UpsertResult, error)
@@ -447,6 +448,19 @@ func (p *Pipeline) checkAdmissionDomain(ctx context.Context, in graph.DocumentIn
 
 func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submission, force bool) (Result, error) {
 	in.Force = force
+	var result Result
+	err := p.store.WithDocumentContentCheck(ctx, in, func(in graph.DocumentInput) error {
+		var err error
+		result, err = p.admitAttempt(ctx, in, sub)
+		return err
+	})
+	if errors.Is(err, graph.ErrDocumentContentCheck) && !errors.Is(err, ErrStore) {
+		err = fmt.Errorf("%w: %w", ErrStore, err)
+	}
+	return result, err
+}
+
+func (p *Pipeline) admitAttempt(ctx context.Context, in graph.DocumentInput, sub submission) (Result, error) {
 	id := graph.DocumentID(in.Kind, in.Source, in.Hash)
 	// A duplicate that keeps the existing date and digest needs only a
 	// read. It can return while the version is processing.
@@ -484,7 +498,7 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 	}
 	// Live duplicates that update the date check unchanged refs in the
 	// upsert transaction. Binding validation is for admissions that can write refs.
-	if len(in.ProductRefs) > 0 && !isLiveDuplicate(doc, force) {
+	if len(in.ProductRefs) > 0 && !isLiveDuplicate(doc, in.Force) {
 		if err := p.store.PrepareDocumentRefs(ctx, &in, doc); err != nil {
 			return Result{}, fmt.Errorf("%w: %w", ErrStore, err)
 		}
@@ -501,7 +515,8 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 	res, err := p.store.UpsertDocument(ctx, in)
 	var refsErr *graph.DocumentRefsError
 	var domainErr *graph.IngestDomainError
-	if errors.As(err, &refsErr) || errors.As(err, &domainErr) || errors.Is(err, graph.ErrSchemaNotV4) || (err == nil && res.Noop) {
+	if errors.As(err, &refsErr) || errors.As(err, &domainErr) || errors.Is(err, graph.ErrSchemaNotV4) ||
+		errors.Is(err, graph.ErrDocumentContentCheck) || (err == nil && res.Noop) {
 		if restoreErr := payload.restore(); restoreErr != nil {
 			return Result{}, fmt.Errorf("%w: restore submission: %w", ErrSpool, restoreErr)
 		}

@@ -189,16 +189,18 @@ product-ref-pinned domain, a byte-identical binary file or fetched binary URL
 returns the existing live document. This includes targets still processing. If
 that target fails, a later push can be ingested normally. Changed bytes under
 the same source follow the ordinary versioning rules. HTML, Markdown and text
-keep their existing ingest behavior, and URLs that match a product page in
-the resolved domain keep their own source. Auto detection without a product
-ref pin cannot deduplicate a new source.
+keep their existing ingest behavior. A binary URL keeps its own source if its
+stored source, submitted URL, or redirect destination matches a product page
+in the resolved domain. Auto detection without a product ref pin cannot
+deduplicate a new source.
 
 REST and MCP return `noop: true` and `duplicate_of` for a cross-name match.
 The target keeps its date, labels and product refs. If supplied refs differ,
 `products_not_applied` lists the missing refs, possibly none. An ignored
 clear sets `products_clear_ignored`. In the UI, **Already stored as** opens the existing
 document. The CLI adds `duplicate_of=<source> (<id>)` and, when applicable,
-`products_not_applied=<comma list>`. Use `gkg ingest -force …` or send
+`products_not_applied=<comma list>`. The CLI escapes line breaks and control
+characters in that output. Use `gkg ingest -force …` or send
 `force: true` to re-ingest without the exact-content shortcut.
 
 Documents stored before this feature acquire a digest after a same-source

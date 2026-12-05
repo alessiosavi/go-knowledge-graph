@@ -450,6 +450,22 @@ func TestIngestContentDuplicateOutputAndForce(t *testing.T) {
 		!strings.Contains(errb.String(), "startxref") || out.Len() != 0 {
 		t.Fatalf("forced ingest: exit=%d, stdout=%q, stderr=%q, want decoder rejection", code, &out, &errb)
 	}
+	t.Run("control characters", func(t *testing.T) {
+		rawID := target.ID + "\x1b[0m"
+		rawRef := ref + "\n\x1b[7m"
+		t.Cleanup(func() {
+			migrationQuery(t, `MATCH (d:Document {id:$raw_id}) SET d.id=$id, d.source=$source`,
+				map[string]any{"raw_id": rawID, "id": target.ID, "source": source})
+		})
+		migrationQuery(t, `MATCH (d:Document {id:$id}) SET d.id=$raw_id, d.source=$source, d.status=$status`, map[string]any{
+			"id": target.ID, "raw_id": rawID, "source": "stored\ncopy\r\t\x1b[2J\u0085\u2028.pdf", "status": "done\x07",
+		})
+		var out, errb bytes.Buffer
+		want := fmt.Sprintf("document_id=%s\\x1b[0m status=done\\a noop=true duplicate_of=stored\\ncopy\\r\\t\\x1b[2J\\u0085\\u2028.pdf (%s\\x1b[0m) products_not_applied=%s\\n\\x1b[7m\n", target.ID, target.ID, ref)
+		if code := run([]string{"ingest", "-product", rawRef, file}, &out, &errb); code != 0 || out.String() != want {
+			t.Fatalf("ingest: exit=%d, stdout=%q, stderr=%q, want %q", code, &out, &errb, want)
+		}
+	})
 }
 
 func TestIngestDateFlagRoundTrip(t *testing.T) {

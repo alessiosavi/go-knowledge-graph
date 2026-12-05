@@ -15,9 +15,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alessiosavi/GoGPUtils/minhash"
 
@@ -767,9 +769,10 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 	}
 	if duplicate := res.DuplicateOf; duplicate != nil {
 		fmt.Fprintf(stdout, "document_id=%s status=%s noop=%v duplicate_of=%s (%s)",
-			res.DocumentID, duplicate.Status, res.Noop, duplicate.Source, duplicate.ID)
+			escapeIngestOutput(res.DocumentID), escapeIngestOutput(string(duplicate.Status)), res.Noop,
+			escapeIngestOutput(duplicate.Source), escapeIngestOutput(duplicate.ID))
 		if res.ProductsNotApplied != nil {
-			fmt.Fprintf(stdout, " products_not_applied=%s", strings.Join(res.ProductsNotApplied, ","))
+			fmt.Fprintf(stdout, " products_not_applied=%s", escapeIngestOutput(strings.Join(res.ProductsNotApplied, ",")))
 		}
 		fmt.Fprintln(stdout)
 		return 0
@@ -785,6 +788,14 @@ func runIngest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func escapeIngestOutput(value string) string {
+	if !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool { return !strconv.IsPrint(r) }) {
+		quoted := strconv.Quote(value)
+		return quoted[1 : len(quoted)-1]
+	}
+	return value
 }
 
 // runMCP runs the MCP server over stdio with the ingestion pipeline

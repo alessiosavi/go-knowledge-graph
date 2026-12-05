@@ -109,6 +109,7 @@ type DocumentInput struct {
 	ContentSHA256        string
 	productRefPin        string
 	productRefsValidated bool
+	productPageCheck     *documentProductPageCheck
 
 	TextCleanVersion int // Zero when the input has no cleaning metadata.
 	TextClean        textclean.Stats

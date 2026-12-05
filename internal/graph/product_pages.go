@@ -48,6 +48,10 @@ func canonicalProductPageURL(raw string) string {
 		strings.TrimRight(path, "/") + tail[len(path):]
 }
 
+func canonicalProductPageURLs(source, submitted, redirect string) [3]string {
+	return [3]string{canonicalProductPageURL(source), canonicalProductPageURL(submitted), canonicalProductPageURL(redirect)}
+}
+
 // Use the longer unchanged component as an anchor because extra slashes can
 // separate the path from the query. With neither, prefilter by the authority.
 func productPageAnchor(link string) (anchor string, authorityOnly bool) {
@@ -63,22 +67,14 @@ func productPageAnchor(link string) (anchor string, authorityOnly bool) {
 	return "://" + strings.ToLower(rest), true
 }
 
-// matchesProductPageURL uses the same canonical comparison as product page
-// lookup. Search only the stores bound to this domain, after a digest hit.
-func matchesProductPageURL(read documentContentRead, domain, submitted, redirect string) (bool, error) {
-	if !allowsInferredProductPages(domain, "") {
-		return false, nil
-	}
-	first, second := canonicalProductPageURL(submitted), canonicalProductPageURL(redirect)
-	if second == first {
-		second = ""
-	}
-	for _, link := range [...]string{first, second} {
-		if link == "" {
+// scanProductPageURLs is the exact fallback when the catalog URL index is capped.
+func scanProductPageURLs(ctx context.Context, tx neo4j.ManagedTransaction, domain string, links [3]string) (bool, error) {
+	for i, link := range links {
+		if link == "" || slices.Contains(links[:i], link) {
 			continue
 		}
 		anchor, authorityOnly := productPageAnchor(link)
-		rows, err := read(`
+		rows, err := tx.Run(ctx, `
 MATCH (s:ProductStore {domain:$domain})
 WITH s.store AS store
 MATCH (p:Product {store:store})
@@ -93,10 +89,14 @@ RETURN p.link AS link`, map[string]any{
 		if err != nil {
 			return false, err
 		}
-		for _, row := range rows {
-			if canonicalProductPageURL(getString(row, "link")) == link {
-				return true, nil
+		for rows.Next(ctx) {
+			if canonicalProductPageURL(getString(rows.Record(), "link")) == link {
+				_, err := rows.Consume(ctx)
+				return err == nil, err
 			}
+		}
+		if err := rows.Err(); err != nil {
+			return false, err
 		}
 	}
 	return false, nil
