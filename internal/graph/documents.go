@@ -52,12 +52,10 @@ func (s *Store) UpsertDocument(ctx context.Context, in DocumentInput) (UpsertRes
 	}
 	id := DocumentID(in.Kind, in.Source, in.Hash)
 	var result UpsertResult
-	err := s.WithDocumentContentCheck(ctx, in, func(in DocumentInput) error {
-		return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
-			var err error
-			result, err = s.txUpsertDocument(ctx, tx, id, in)
-			return err
-		})
+	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+		var err error
+		result, err = txUpsertDocument(ctx, tx, id, in)
+		return err
 	})
 	if err != nil {
 		return UpsertResult{}, fmt.Errorf("graph: upsert document: %w", err)
@@ -65,11 +63,11 @@ func (s *Store) UpsertDocument(ctx context.Context, in DocumentInput) (UpsertRes
 	return result, nil
 }
 
-func (s *Store) txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id string, in DocumentInput) (UpsertResult, error) {
+func txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id string, in DocumentInput) (UpsertResult, error) {
 	read := func(query string, params map[string]any) ([]*neo4j.Record, error) {
 		return txRows(ctx, tx, query, params)
 	}
-	duplicate, err := s.txLookupDocumentContent(ctx, tx, in, false)
+	duplicate, err := lookupDocumentContent(read, in, false)
 	if err != nil {
 		return UpsertResult{}, err
 	}

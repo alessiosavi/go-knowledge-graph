@@ -67,14 +67,19 @@ func productPageAnchor(link string) (anchor string, authorityOnly bool) {
 	return "://" + strings.ToLower(rest), true
 }
 
-// scanProductPageURLs is the exact fallback when the catalog URL index is capped.
-func scanProductPageURLs(ctx context.Context, tx neo4j.ManagedTransaction, domain string, links [3]string) (bool, error) {
+// matchesProductPageURL uses the same canonical comparison as product page
+// lookup. Search only the stores bound to this domain, after a digest hit.
+func matchesProductPageURL(read documentContentRead, domain, source, submitted, redirect string) (bool, error) {
+	if !allowsInferredProductPages(domain, "") {
+		return false, nil
+	}
+	links := canonicalProductPageURLs(source, submitted, redirect)
 	for i, link := range links {
 		if link == "" || slices.Contains(links[:i], link) {
 			continue
 		}
 		anchor, authorityOnly := productPageAnchor(link)
-		rows, err := tx.Run(ctx, `
+		rows, err := read(`
 MATCH (s:ProductStore {domain:$domain})
 WITH s.store AS store
 MATCH (p:Product {store:store})
@@ -89,14 +94,10 @@ RETURN p.link AS link`, map[string]any{
 		if err != nil {
 			return false, err
 		}
-		for rows.Next(ctx) {
-			if canonicalProductPageURL(getString(rows.Record(), "link")) == link {
-				_, err := rows.Consume(ctx)
-				return err == nil, err
+		for _, row := range rows {
+			if canonicalProductPageURL(getString(row, "link")) == link {
+				return true, nil
 			}
-		}
-		if err := rows.Err(); err != nil {
-			return false, err
 		}
 	}
 	return false, nil

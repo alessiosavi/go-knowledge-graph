@@ -93,7 +93,7 @@ func TestChosenDomainRejectsExistingVersionInTransaction(t *testing.T) {
 		}
 	}}
 	in := DocumentInput{Kind: "text", Source: "source", DomainChosen: true, Domain: "chosen", Force: true}
-	_, err := (&Store{}).txUpsertDocument(t.Context(), tx, "old", in)
+	_, err := txUpsertDocument(t.Context(), tx, "old", in)
 	var rejection *IngestDomainError
 	if !errors.As(err, &rejection) || !rejection.Conflict || rejection.Code != "domain_conflict" ||
 		!strings.Contains(rejection.Detail, "Old Archive (archive), document old") {
@@ -127,7 +127,7 @@ CREATE (:Domain {id:$domain})`, map[string]any{"version": SchemaVersionV4, "doma
 		t.Fatal(err)
 	}
 	defer admission.Close(ctx)
-	if _, err := st.txUpsertDocument(ctx, admission, id, in); err != nil {
+	if _, err := txUpsertDocument(ctx, admission, id, in); err != nil {
 		t.Fatalf("stage chosen-domain admission: %v", err)
 	}
 	if deleted, err := deleter.DeleteEmptyDomain(ctx, in.Domain); deleted || !IsTransientWriteError(err) {

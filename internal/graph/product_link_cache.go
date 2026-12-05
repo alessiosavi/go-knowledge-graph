@@ -51,10 +51,6 @@ func (t productLinkToken) notOlderThan(other productLinkToken) bool {
 		})
 }
 
-func (t productLinkToken) equal(other productLinkToken) bool {
-	return t.notOlderThan(other) && other.notOlderThan(t)
-}
-
 func sameOptional[T comparable](a, b *T) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -88,16 +84,6 @@ type productLinkCache struct {
 }
 
 var errProductLinkTokenChanged = errors.New("product link index version changed during load")
-
-// indexAtToken reads an existing immutable index without waiting for a build.
-func (c *productLinkCache) indexAtToken(token productLinkToken) *ProductLinkIndex {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.snapshot.token.equal(token) {
-		return c.snapshot.index
-	}
-	return nil
-}
 
 func (c *productLinkCache) load(ctx context.Context,
 	readToken func(context.Context) (productLinkToken, error),
