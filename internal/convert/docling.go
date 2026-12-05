@@ -21,6 +21,12 @@ import (
 // doclingErrorBodyCap mirrors the other HTTP clients' hygiene.
 const doclingErrorBodyCap = 4 << 10 // 4KB
 
+const doclingWaitGuidance = "the converter did not answer within its wait and may still be processing the file. Retry once it is idle or split the file"
+
+func doclingDeadlineError() error {
+	return fmt.Errorf("convert: docling: %w: %s (%w)", ErrConverterTimeout, doclingWaitGuidance, context.DeadlineExceeded)
+}
+
 // doclingConversionError accepts current ErrorItem objects and legacy strings.
 type doclingConversionError struct {
 	Message  string `json:"error_message"`
@@ -145,17 +151,20 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 		case errors.Is(err, context.Canceled):
 			return "", fmt.Errorf("convert: docling: request canceled: %w", context.Canceled)
 		case errors.Is(err, context.DeadlineExceeded):
-			return "", fmt.Errorf("convert: docling: request timed out: %w", context.DeadlineExceeded)
+			return "", doclingDeadlineError()
 		default:
 			return "", errors.New("convert: docling: request failed (endpoint unreachable or invalid)")
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, doclingErrorBodyCap))
+		msg, err := io.ReadAll(io.LimitReader(resp.Body, doclingErrorBodyCap))
 		detail := strings.TrimSpace(string(msg))
 		if resp.StatusCode == http.StatusGatewayTimeout {
-			return "", fmt.Errorf("convert: docling: %w: retry later (HTTP %d): %s", ErrConverterBusy, resp.StatusCode, detail)
+			return "", fmt.Errorf("convert: docling: %w: %s (HTTP %d): %s", ErrConverterTimeout, doclingWaitGuidance, resp.StatusCode, detail)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", doclingDeadlineError()
 		}
 		return "", fmt.Errorf("convert: docling: HTTP %d: %s", resp.StatusCode, detail)
 	}
@@ -167,6 +176,9 @@ func (d *Docling) Convert(ctx context.Context, body []byte, filename, contentTyp
 		Errors []doclingConversionError `json:"errors"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, d.maxBytes)).Decode(&parsed); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", doclingDeadlineError()
+		}
 		return "", fmt.Errorf("convert: docling: decode response: %w", err)
 	}
 	if parsed.Status == "partial_success" || parsed.Status == "failure" {

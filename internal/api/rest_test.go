@@ -655,12 +655,12 @@ func TestIngestErrorClassification(t *testing.T) {
 
 func TestIngestConverterErrors(t *testing.T) {
 	for _, tc := range []struct {
-		code, retryAfter, response, detail string
-		upstreamStatus, wantStatus         int
+		code, response, detail     string
+		upstreamStatus, wantStatus int
 	}{
 		{
-			code: "converter_busy", retryAfter: "60", response: "sync wait exceeded", detail: "retry later",
-			upstreamStatus: http.StatusGatewayTimeout, wantStatus: http.StatusServiceUnavailable,
+			code: "converter_timeout", response: "sync wait exceeded", detail: "Retry once it is idle or split the file",
+			upstreamStatus: http.StatusGatewayTimeout, wantStatus: http.StatusGatewayTimeout,
 		},
 		{
 			code: "conversion_timeout", detail: "split the file into smaller parts",
@@ -695,10 +695,10 @@ func TestIngestConverterErrors(t *testing.T) {
 			rr := do(t, apiHandler(t, cfg, nil, pipe), http.MethodPost, "/v1/ingest", &body,
 				map[string]string{"Content-Type": mw.FormDataContentType()})
 			got := decode[errorBody](t, rr)
-			if rr.Code != tc.wantStatus || rr.Header().Get("Retry-After") != tc.retryAfter ||
+			if rr.Code != tc.wantStatus || len(rr.Header().Values("Retry-After")) != 0 ||
 				got.Error != tc.code || !strings.Contains(got.Detail, tc.detail) {
-				t.Errorf("status = %d, Retry-After = %q, body = %+v; want %d, %q, %q with %q",
-					rr.Code, rr.Header().Get("Retry-After"), got, tc.wantStatus, tc.retryAfter, tc.code, tc.detail)
+				t.Errorf("status = %d, Retry-After = %q, body = %+v; want %d, no Retry-After, %q with %q",
+					rr.Code, rr.Header().Get("Retry-After"), got, tc.wantStatus, tc.code, tc.detail)
 			}
 		})
 	}

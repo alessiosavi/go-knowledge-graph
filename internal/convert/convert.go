@@ -14,7 +14,7 @@ import (
 
 // These sentinel messages are the public codes surfaced by ingest callers.
 var (
-	ErrConverterBusy     = errors.New("converter_busy")
+	ErrConverterTimeout  = errors.New("converter_timeout")
 	ErrConversionTimeout = errors.New("conversion_timeout")
 )
 

@@ -696,13 +696,31 @@ func TestConverterEnvOverrides(t *testing.T) {
 }
 
 func TestConverterDocumentTimeoutValidation(t *testing.T) {
-	for _, value := range []string{"-1", "90", "91", "invalid"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("GKG_CONVERTER_TIMEOUT_S", "90")
-			t.Setenv("GKG_CONVERTER_DOCUMENT_TIMEOUT_S", value)
+	for _, tc := range []struct {
+		name, timeout, syncWait, document string
+		keys                              []string
+	}{
+		{"negative_document", "90", "", "-1", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"invalid_document", "90", "", "invalid", []string{"DOCUMENT_TIMEOUT_S"}},
+		{"short_http_timeout", "42", "22", "30", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"sync_wait_floor", "25", "10", "30", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"document_above_sync_wait", "300", "280", "290", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"box_override", "1800", "1700", "1740", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"insufficient_margin", "90", "60", "56", []string{"DOCUMENT_TIMEOUT_S", "SYNC_WAIT_S"}},
+		{"negative_sync_wait", "90", "-1", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
+		{"sync_wait_equals_http_timeout", "0", "300", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
+		{"sync_wait_above_http_timeout", "90", "91", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
+		{"derived_sync_wait_equals_http_timeout", "10", "0", "0", []string{"SYNC_WAIT_S", "TIMEOUT_S"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GKG_CONVERTER_TIMEOUT_S", tc.timeout)
+			t.Setenv("GKG_CONVERTER_SYNC_WAIT_S", tc.syncWait)
+			t.Setenv("GKG_CONVERTER_DOCUMENT_TIMEOUT_S", tc.document)
 			_, err := config.Load("")
-			if err == nil || !strings.Contains(err.Error(), "GKG_CONVERTER_DOCUMENT_TIMEOUT_S") {
-				t.Fatalf("Load with document timeout %q = %v, want a keyed validation error", value, err)
+			for _, key := range tc.keys {
+				if err == nil || !strings.Contains(err.Error(), "GKG_CONVERTER_"+key) {
+					t.Errorf("Load = %v, want a validation error naming GKG_CONVERTER_%s", err, key)
+				}
 			}
 		})
 	}
@@ -710,31 +728,37 @@ func TestConverterDocumentTimeoutValidation(t *testing.T) {
 
 func TestConverterDocumentTimeoutConfig(t *testing.T) {
 	const key = "GKG_CONVERTER_DOCUMENT_TIMEOUT_S"
-	t.Setenv("GKG_CONVERTER_TIMEOUT_S", "300")
-	t.Setenv(key, "")
-	if err := os.Unsetenv(key); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
-		name, timeout, yaml, env string
-		want                     int
+		name, timeout, syncWait, yaml, env string
+		wantSync, wantDocument             int
 	}{
-		{name: "default", timeout: "300", want: 240},
-		{name: "floor", timeout: "42", env: "0", want: 30},
-		{name: "yaml", timeout: "300", yaml: "120", want: 120},
-		{name: "env_overrides_yaml", timeout: "300", yaml: "120", env: "180", want: 180},
-		{name: "zero_resets_yaml", timeout: "300", yaml: "120", env: "0", want: 240},
-		{name: "minimum_explicit", timeout: "300", env: "1", want: 1},
+		{name: "default", timeout: "300", wantSync: 280, wantDocument: 250},
+		{name: "short_http_timeout", timeout: "42", env: "0", wantSync: 22, wantDocument: 1},
+		{name: "sync_wait_floor", timeout: "25", wantSync: 10, wantDocument: 1},
+		{name: "long_http_timeout", timeout: "1800", wantSync: 1780, wantDocument: 1602},
+		{name: "box_override", timeout: "1800", syncWait: "1700", wantSync: 1700, wantDocument: 1530},
+		{name: "yaml", timeout: "300", yaml: "  sync_wait_s: 200\n", wantSync: 200, wantDocument: 170},
+		{name: "env_overrides_yaml", timeout: "300", syncWait: "190", yaml: "  sync_wait_s: 200\n  document_timeout_s: 120\n", env: "185", wantSync: 190, wantDocument: 185},
+		{name: "zero_resets_yaml", timeout: "300", syncWait: "0", yaml: "  sync_wait_s: 200\n  document_timeout_s: 120\n", env: "0", wantSync: 280, wantDocument: 250},
+		{name: "minimum_explicit", timeout: "300", env: "1", wantSync: 280, wantDocument: 1},
+		{name: "explicit_with_default_http_timeout", env: "60", wantSync: 280, wantDocument: 60},
+		{name: "explicit_with_zero_http_timeout", timeout: "0", env: "60", wantSync: 280, wantDocument: 60},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GKG_CONVERTER_TIMEOUT_S", tc.timeout)
-			if tc.env != "" {
-				t.Setenv(key, tc.env)
+			if tc.timeout == "" {
+				t.Setenv("GKG_CONVERTER_TIMEOUT_S", "")
+				if err := os.Unsetenv("GKG_CONVERTER_TIMEOUT_S"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("GKG_CONVERTER_TIMEOUT_S", tc.timeout)
 			}
+			t.Setenv("GKG_CONVERTER_SYNC_WAIT_S", tc.syncWait)
+			t.Setenv(key, tc.env)
 			var path string
 			if tc.yaml != "" {
 				path = filepath.Join(t.TempDir(), "config.yaml")
-				if err := os.WriteFile(path, []byte("converter:\n  document_timeout_s: "+tc.yaml+"\n"), 0o600); err != nil {
+				if err := os.WriteFile(path, []byte("converter:\n"+tc.yaml), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -742,8 +766,11 @@ func TestConverterDocumentTimeoutConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := cfg.Converter.DocumentTimeoutS; got != tc.want {
-				t.Errorf("document timeout = %d, want %d", got, tc.want)
+			if got := cfg.Converter.SyncWaitS; got != tc.wantSync {
+				t.Errorf("sync wait = %d, want %d", got, tc.wantSync)
+			}
+			if got := cfg.Converter.DocumentTimeoutS; got != tc.wantDocument {
+				t.Errorf("document timeout = %d, want %d", got, tc.wantDocument)
 			}
 		})
 	}

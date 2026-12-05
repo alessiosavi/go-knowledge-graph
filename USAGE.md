@@ -168,15 +168,24 @@ value should cover the worst case: (retries + 1) ×
 `GKG_CONVERTER_TIMEOUT_S` for a converted body + a margin. With the defaults the
 fetch alone can take 4 × 30 + 7 = 127 seconds.
 
-For converted documents, `GKG_CONVERTER_TIMEOUT_S` (default 300 seconds)
-limits the HTTP request to the converter. `GKG_CONVERTER_DOCUMENT_TIMEOUT_S`
-(`converter.document_timeout_s` in YAML) limits the conversion itself.
-Unset or 0 derives the budget as `max(30, GKG_CONVERTER_TIMEOUT_S - 60)`
-seconds, giving 240 seconds by default. An explicit value must be at least
-1 second and below the HTTP request timeout.
+When a submission needs conversion, it runs synchronously. A successful new
+REST submission enters the worker queue and returns HTTP 202. The three
+converter settings are in seconds.
 
-- `converter_busy` (HTTP 503) means the converter's synchronous wait expired.
-  Retry later, after the 60 seconds indicated by `Retry-After`.
+| Environment setting | YAML key under `converter` | Purpose and default |
+| --- | --- | --- |
+| `GKG_CONVERTER_TIMEOUT_S` | `timeout_s` | gkg's HTTP timeout to the converter. Unset or 0 uses 300. |
+| `GKG_CONVERTER_SYNC_WAIT_S` | `sync_wait_s` | Docling's synchronous wait. Unset or 0 uses `max(10, HTTP timeout - 20)`, normally 280. It must be at least 1 and below the HTTP timeout. |
+| `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` | `document_timeout_s` | Docling's processing budget for one document. Unset or 0 uses `max(1, sync wait - max(30, sync wait / 10))` with integer division, normally 250. An explicit budget must be at least 1 and at least 5 below the sync wait. |
+
+Compose configures both services with the same sync wait and gives
+`DOCLING_MAX_SYNC_WAIT` precedence. With a separately managed docling service,
+match `GKG_CONVERTER_SYNC_WAIT_S` to its `DOCLING_SERVE_MAX_SYNC_WAIT`.
+
+- `converter_timeout` (HTTP 504) means the converter's synchronous wait or
+  gkg's converter HTTP deadline expired. The file may still be processing.
+  The response omits `Retry-After`. Retry once the converter is idle or split
+  the file.
 - `conversion_timeout` (HTTP 400) means the document exceeded its conversion
   budget. Split the file into smaller parts and submit the parts separately.
 

@@ -118,7 +118,8 @@ type ConverterConfig struct {
 	URL              string  `yaml:"url"`
 	APIKey           string  `yaml:"api_key"`
 	TimeoutS         int     `yaml:"timeout_s"`
-	DocumentTimeoutS int     `yaml:"document_timeout_s"` // 0 derives from the request timeout
+	SyncWaitS        int     `yaml:"sync_wait_s"`        // 0 derives from the request timeout
+	DocumentTimeoutS int     `yaml:"document_timeout_s"` // 0 derives from the sync wait
 	MaxResponseMB    int     `yaml:"max_response_mb"`
 	Images           bool    `yaml:"images"`
 	OCREngine        string  `yaml:"ocr_engine"`
@@ -136,12 +137,21 @@ func (c ConverterConfig) EffectiveTimeoutS() int {
 	return c.TimeoutS
 }
 
+// EffectiveSyncWaitS is the converter's synchronous wait in seconds.
+func (c ConverterConfig) EffectiveSyncWaitS() int {
+	if c.SyncWaitS != 0 {
+		return c.SyncWaitS
+	}
+	return max(10, c.EffectiveTimeoutS()-20)
+}
+
 // EffectiveDocumentTimeoutS is the conversion budget in seconds.
 func (c ConverterConfig) EffectiveDocumentTimeoutS() int {
 	if c.DocumentTimeoutS != 0 {
 		return c.DocumentTimeoutS
 	}
-	return max(30, c.EffectiveTimeoutS()-60)
+	syncWait := c.EffectiveSyncWaitS()
+	return max(1, syncWait-max(30, syncWait/10))
 }
 
 // JudgeConfig configures the optional online verification judge.
@@ -442,9 +452,14 @@ func Load(path string) (Config, error) {
 	if strings.TrimSpace(cfg.Converter.OCREngine) == "" {
 		return Config{}, errors.New("config: GKG_CONVERTER_OCR_ENGINE must not be empty")
 	}
-	if seconds := cfg.Converter.DocumentTimeoutS; seconds != 0 && (seconds < 1 || seconds >= cfg.Converter.TimeoutS) {
-		return Config{}, errors.New("config: GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be 0 (derived) or at least 1 and less than GKG_CONVERTER_TIMEOUT_S")
+	syncWait := cfg.Converter.EffectiveSyncWaitS()
+	if syncWait < 1 || syncWait >= cfg.Converter.EffectiveTimeoutS() {
+		return Config{}, errors.New("config: effective GKG_CONVERTER_SYNC_WAIT_S must be at least 1 and less than effective GKG_CONVERTER_TIMEOUT_S")
 	}
+	if seconds := cfg.Converter.DocumentTimeoutS; seconds != 0 && (seconds < 1 || seconds > syncWait-5) {
+		return Config{}, errors.New("config: GKG_CONVERTER_DOCUMENT_TIMEOUT_S must be 0 (derived) or at least 1 and at least 5 seconds below effective GKG_CONVERTER_SYNC_WAIT_S")
+	}
+	cfg.Converter.SyncWaitS = syncWait
 	cfg.Converter.DocumentTimeoutS = cfg.Converter.EffectiveDocumentTimeoutS()
 	mp := cfg.Converter.MaxImageMP
 	if mp <= 0 || math.IsNaN(mp) || math.IsInf(mp, 0) || mp >= float64(math.MaxInt64)/1e6 {
@@ -472,6 +487,11 @@ func Load(path string) (Config, error) {
 func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	return walkEnv(reflect.ValueOf(cfg).Elem(), "GKG", func(key string) (string, bool) {
 		val, ok := lookup(key)
+		switch key {
+		case "GKG_CONVERTER_SYNC_WAIT_S", "GKG_CONVERTER_DOCUMENT_TIMEOUT_S":
+			// Compose passes an empty value when the setting is unset.
+			return val, ok && val != ""
+		}
 		// The rollout and rollback settings spell this boolean on and off.
 		if key == "GKG_PRODUCT_TEXT_SEARCH" && (val == "on" || val == "off") {
 			val = strconv.FormatBool(val == "on")

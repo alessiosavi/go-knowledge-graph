@@ -67,12 +67,22 @@ When conversion is off (including light mode), PDF text extraction uses
   to markdown before the pipeline; a conversion failure fails the
   document with the converter's reason instead of falling back to the
   best-effort path.
-- Conversion runs synchronously within the ingest request. The converter's
-  document budget limits processing time, but the timeout check can come after
-  the current pipeline stage finishes. Allow for a possible overrun of one
-  page's processing time. A request can end while docling is still working.
-  Split very slow scans or catalogues client-side and submit each part
-  separately. Async ingest is unsupported.
+- Conversion runs synchronously within the ingest request. Once conversion
+  succeeds, REST returns HTTP 202 for a new submission queued for processing.
+  `GKG_CONVERTER_TIMEOUT_S` is gkg's HTTP timeout to the converter (300 seconds
+  when unset or 0). `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait
+  (`max(10, HTTP timeout - 20)` when unset or 0). Compose gives
+  `DOCLING_MAX_SYNC_WAIT` precedence and uses the same value for both services.
+  `GKG_CONVERTER_DOCUMENT_TIMEOUT_S` is the processing budget
+  (`max(1, sync wait - max(30, sync wait / 10))` with integer division when
+  unset or 0). All three settings are in seconds. The sync wait must be at
+  least 1 and below the HTTP timeout. An explicit processing budget must be at
+  least 1 and at least 5 below the sync wait.
+  Docling checks the budget between stages and may overrun briefly while a
+  stage finishes. After `504 converter_timeout` with no `Retry-After`, the
+  converter may still be processing the file. Retry once it is idle or split
+  the file. Split very slow scans or catalogues that return
+  `400 conversion_timeout` and submit each part separately.
 - **Image limits:** conversion is enabled by default, with Tesseract OCR.
   The docling image ships English OCR data only; Italian accents can be
   misread. OCR can drop decimal separators and dashes in small type (a scanned

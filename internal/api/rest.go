@@ -250,9 +250,8 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "ingest_busy", "ingest spool is full; retry later")
 			return
 		}
-		if errors.Is(err, convert.ErrConverterBusy) {
-			w.Header().Set("Retry-After", "60")
-			writeError(w, http.StatusServiceUnavailable, convert.ErrConverterBusy.Error(), err.Error())
+		if errors.Is(err, convert.ErrConverterTimeout) {
+			writeError(w, http.StatusGatewayTimeout, convert.ErrConverterTimeout.Error(), err.Error())
 			return
 		}
 		if errors.Is(err, convert.ErrConversionTimeout) {
