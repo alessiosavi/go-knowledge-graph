@@ -1208,7 +1208,8 @@ test("legacy answers without sources disclose dates, product associations and Ma
 });
 
 function splitCatalogueFixture() {
-  const key = 'part:"d-catalogue":"fixtures/acme-catalogue":""';
+  // Keys are opaque to the UI: no client logic may parse or rebuild them.
+  const key = "opaque-part-key";
   const parts = [
     { document_id: "doc/acme-1", title: "Acme Catalogue p001 008", source: "fixtures/acme-catalogue-p001-008",
       label: "pp. 1–8", page_start: 1, page_end: 8, passage_ids: ["a1", "a1-extra"] },
@@ -1233,7 +1234,7 @@ function splitCatalogueFixture() {
     ],
     sources: [
       { key, kind: "part", title: "Acme <Catalogue>", documents: parts },
-      { key: "chunk:manual", kind: "passage", title: manual.document_title, documents: [{
+      { key: "opaque-passage-key", kind: "passage", title: manual.document_title, documents: [{
         document_id: manual.document_id, title: manual.document_title, source: "", label: "",
         page_start: null, page_end: null, passage_ids: [manual.chunk_id],
       }] },

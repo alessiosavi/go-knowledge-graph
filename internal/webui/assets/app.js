@@ -1311,14 +1311,11 @@
     if (sources == null) {
       return ids.map((id) => passages.get(id)).filter(Boolean).map(answerPassageSource);
     }
+    // Match by passage IDs, not by key: source keys are opaque.
     const selected = new Set(ids);
-    const keys = new Set(ids.map((id) => passages.get(id)?.part?.source_key ?? ("chunk:" + id)));
-    return sources.filter((source) => keys.has(source.key)).map((source) => {
-      if (source.kind !== "part") return source;
-      return {
-        ...source, documents: source.documents.filter((doc) => doc.passage_ids.some((id) => selected.has(id))),
-      };
-    });
+    return sources.map((source) => ({
+      ...source, documents: source.documents.filter((doc) => (doc.passage_ids || []).some((id) => selected.has(id))),
+    })).filter((source) => source.documents.length);
   }
 
   function partDocumentLink(doc) {

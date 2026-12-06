@@ -63,12 +63,15 @@ func TestAgentTypedReadsHierarchy(t *testing.T) {
 func TestStructuredAnswerIncludesSubdomainPassages(t *testing.T) {
 	f := graphtest.DomainScope(t)
 	f.Link()
+	// Two different parts (distinct sources, so lineage never retires one for
+	// the other) that share one parsed base in sibling subdomains.
 	const base = "fixtures/acme-catalogue"
 	domains := []string{f.First, f.Second}
+	sources := []string{base + "-p001-008", base + "-p009-016"}
 	docIDs, chunkIDs := make([]string, len(domains)), make([]string, len(domains))
 	for i, domain := range domains {
 		doc, err := f.Store.UpsertDocument(t.Context(), graph.DocumentInput{
-			Kind: "file", Source: base + "-p001-008", Hash: f.Word + domain, Domain: domain,
+			Kind: "file", Source: sources[i], Hash: f.Word + domain, Domain: domain,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -110,7 +113,7 @@ func TestStructuredAnswerIncludesSubdomainPassages(t *testing.T) {
 	}
 	for i, domain := range domains {
 		p := resp.Passages[i]
-		if p.ChunkID != chunkIDs[i] || p.DocumentID != docIDs[i] || p.Source != base+"-p001-008" {
+		if p.ChunkID != chunkIDs[i] || p.DocumentID != docIDs[i] || p.Source != sources[i] {
 			t.Errorf("passage %d = %+v, want citation from %s", i, p, domain)
 		}
 		if doc := hydrated[p.ChunkID]; doc.Domain != domain || doc.SourceKind != "file" {
