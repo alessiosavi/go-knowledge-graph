@@ -823,8 +823,12 @@ scores do not measure extraction quality.
 
 If a sidecar relation endpoint matches several returned entities and the model
 cannot identify one, the sidecar reports an `ambiguous_relation` diagnostic
-with candidate entity indexes for both endpoints. Ingest ignores diagnostics
-and builds facts from resolved relations.
+with candidate entity indexes for both endpoints. Ingest binds the relation
+when each endpoint has one candidate or all of its candidates share the same
+span, text and document scope. It selects the highest-scoring candidate on
+each side, breaking ties by lowest index. Other ambiguous relations stay
+withheld. Ingest counts both outcomes in `gkg_ambiguous_relations_total`
+with `outcome="bound"` or `outcome="withheld"`.
 
 The documentation, code, mail, meeting and demo thresholds are tuned on their
 golden sets against the GLiNER sidecar: the highest values on the best F1
