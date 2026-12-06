@@ -350,6 +350,19 @@ func (s *Store) PutChunks(ctx context.Context, docID string, chunks []Chunk) err
 		if len(rows) == 0 {
 			return nil
 		}
+		params := map[string]any{"docID": docID, "chunks": rows}
+		if err := txRun(ctx, tx, `
+UNWIND $chunks AS c
+MATCH (ch:Chunk {id: c.id})
+WHERE CASE WHEN coalesce(ch.hash, '') <> '' AND c.hash <> '' THEN ch.hash <> c.hash
+           ELSE coalesce(ch.text, '') <> c.text END
+WITH collect(ch.id) AS changed
+WHERE size(changed) > 0
+MATCH (rf:RejectedFact {doc_id: $docID})
+WHERE rf.chunk_id IN changed
+DELETE rf`, params); err != nil {
+			return fmt.Errorf("graph: clear rejections on changed chunks: %w", err)
+		}
 		if err := txRun(ctx, tx, `
 MATCH (d:Document {id: $docID})
 UNWIND $chunks AS c
@@ -359,8 +372,7 @@ SET ch.doc_id = $docID, ch.seq = c.seq, ch.text = c.text, ch.start = c.start, ch
     ch.signature_version = c.version, ch.duplicate_of = c.dup,
     ch.domain = d.domain, ch.domain_tok = d.domain_tok
 MERGE (d)-[h:HAS_CHUNK]->(ch)
-SET h.seq = c.seq`,
-			map[string]any{"docID": docID, "chunks": rows}); err != nil {
+SET h.seq = c.seq`, params); err != nil {
 			return fmt.Errorf("graph: put chunks: %w", err)
 		}
 		return nil
@@ -369,22 +381,44 @@ SET h.seq = c.seq`,
 
 // DeleteChunksFrom prunes the document's chunks with seq >= fromSeq; the
 // pipeline calls it before a full re-chunk so a shrink cannot leave the
-// earlier attempt's higher-seq chunks attached.
+// earlier attempt's higher-seq chunks or their facts, candidates and audits.
 func (s *Store) DeleteChunksFrom(ctx context.Context, docID string, fromSeq int) error {
 	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
-		if err := txRun(ctx, tx, `
+		rows, err := txRows(ctx, tx, `
 MATCH (:Document {id: $docID})-[:HAS_CHUNK]->(stale:Chunk)
 WHERE stale.seq >= $from
-WITH stale.id AS cid
+RETURN stale.id AS id`, map[string]any{"docID": docID, "from": fromSeq})
+		if err != nil {
+			return fmt.Errorf("graph: find stale chunks: %w", err)
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, getString(row, "id"))
+		}
+		if err := txRun(ctx, tx, `
+UNWIND $ids AS cid
 MATCH (f:FactCandidate {chunk_id: cid}) DELETE f`,
-			map[string]any{"docID": docID, "from": fromSeq}); err != nil {
+			map[string]any{"ids": ids}); err != nil {
 			return fmt.Errorf("graph: prune stale fact candidates: %w", err)
 		}
 		if err := txRun(ctx, tx, `
-MATCH (:Document {id: $docID})-[:HAS_CHUNK]->(stale:Chunk)
-WHERE stale.seq >= $from
+MATCH (rf:RejectedFact {doc_id: $docID}) WHERE rf.chunk_id IN $ids DELETE rf`,
+			map[string]any{"docID": docID, "ids": ids}); err != nil {
+			return fmt.Errorf("graph: prune stale fact rejections: %w", err)
+		}
+		if err := txRun(ctx, tx, `
+MATCH (:Entity)-[r]->(:Entity) WHERE r.chunk_id IN $ids DELETE r`,
+			map[string]any{"ids": ids}); err != nil {
+			return fmt.Errorf("graph: prune stale fact edges: %w", err)
+		}
+		if err := txRun(ctx, tx, `
+UNWIND $ids AS cid
+MATCH (stale:Chunk {id: cid})
 DETACH DELETE stale`,
-			map[string]any{"docID": docID, "from": fromSeq}); err != nil {
+			map[string]any{"ids": ids}); err != nil {
 			return fmt.Errorf("graph: prune stale chunks: %w", err)
 		}
 		return nil

@@ -196,6 +196,7 @@ type Metrics interface {
 	Entities(n int)
 	Facts(n int)
 	FactsDropped(n int)
+	StickyRejections(n int)
 	AmbiguousRelations(bound, withheld int)
 	HygieneDropped(rule string, n int)
 	HygieneRenamed(n int)
@@ -753,8 +754,15 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 			} else if p.cfg.Judge.StoreInputs {
 				p.prepareStoredJudgeInputs(doc, c, facts)
 			}
-			// Keep the same winners and replay digest as the extraction write.
-			for _, i := range graph.FactWinnerIndices(facts) {
+			var suppressed []int
+			opt := p.writeOptions(doc)
+			opt.SuppressedFactIndices = &suppressed
+			if err := p.store.UpsertExtractionOpts(ctx, docID, c.ID, version, ents, facts, opt); err != nil {
+				return fail("merge", err)
+			}
+			// Keep the same winners and replay digest as the committed write.
+			written := writtenFactWinners(facts, suppressed)
+			for _, i := range written {
 				f := facts[i]
 				candidate := judgeCandidate{fact: f, chunkText: c.Text, chunkID: c.ID}
 				if f.JudgeGen != "" && len(f.JudgeInput) != 0 {
@@ -762,13 +770,13 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 				}
 				judgeCandidates = append(judgeCandidates, candidate)
 			}
-			if err := p.store.UpsertExtractionOpts(ctx, docID, c.ID, version, ents, facts, p.writeOptions(doc)); err != nil {
-				return fail("merge", err)
-			}
 			if p.metrics != nil {
 				p.metrics.Entities(len(ents))
 				if !p.writeMode.RequireConfirmation {
-					p.metrics.Facts(len(facts))
+					p.metrics.Facts(len(written))
+				}
+				if len(suppressed) > 0 {
+					p.metrics.StickyRejections(len(suppressed))
 				}
 				p.metrics.FactsDropped(len(audits))
 			}
