@@ -12,7 +12,7 @@ func TestChunkDocumentsScoped(t *testing.T) {
 		ingest = "2025-03-01T00:00:00.000000000Z"
 	)
 	foldTestWrite(t, st, `
-CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, title:'Caller dated', source:'manual',
+CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, title:'Caller dated', source:'manual', source_kind:'file',
            document_date:$caller, version_at:$ingest}),
        (ingest:Document:ScopedReadFixture {id:'scoped-ingest', domain:$domain, title:'Ingest dated', source:'guide',
            created_at:$ingest}),
@@ -27,9 +27,9 @@ CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, t
 		"scoped-c1", "scoped-c2", "scoped-c3", "scoped-c4", "scoped-c1", "scoped-missing",
 	})
 	want := map[string]ChunkDocument{
-		"scoped-c1": {DocumentID: "scoped-caller", Title: "Caller dated", Source: "manual",
+		"scoped-c1": {DocumentID: "scoped-caller", Title: "Caller dated", Source: "manual", SourceKind: "file", Domain: cardTestDomain,
 			DocumentDate: new(parseTime(caller).UTC()), DocumentDateSource: new("caller")},
-		"scoped-c2": {DocumentID: "scoped-ingest", Title: "Ingest dated", Source: "guide",
+		"scoped-c2": {DocumentID: "scoped-ingest", Title: "Ingest dated", Source: "guide", Domain: cardTestDomain,
 			DocumentDate: new(parseTime(ingest).UTC()), DocumentDateSource: new("ingest")},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {

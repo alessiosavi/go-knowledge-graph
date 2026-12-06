@@ -285,6 +285,80 @@ func TestOpenAPIEvidenceDocumentDateParity(t *testing.T) {
 	}
 }
 
+func TestOpenAPIAgentAnswerSourcesParity(t *testing.T) {
+	type property struct {
+		Type     string
+		Nullable bool
+	}
+	type schema struct {
+		Type, Description string
+		Required          []string
+		Properties        map[string]schema
+		Items             *schema
+		Ref               string `yaml:"$ref"`
+		Nullable          bool
+		Enum              []string
+	}
+	var spec struct {
+		Components struct{ Schemas map[string]schema }
+	}
+	if err := yaml.Unmarshal(docs.OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	schemas := spec.Components.Schemas
+	answer := schemas["AgentStructuredAnswer"]
+	sources := answer.Properties["sources"]
+	if sources.Type != "array" || sources.Nullable || sources.Description == "" ||
+		!slices.Contains(answer.Required, "sources") || sources.Items == nil ||
+		sources.Items.Ref != "#/components/schemas/AgentAnswerSource" {
+		t.Errorf("AgentStructuredAnswer must require a sources array of AgentAnswerSource, got %+v", sources)
+	}
+	passage := schemas["AgentPassage"]
+	part := passage.Properties["part"]
+	if part.Description == "" || slices.Contains(passage.Required, "part") {
+		t.Error("AgentPassage.part must be described and optional")
+	}
+	for _, tt := range []struct {
+		name   string
+		schema schema
+		fields map[string]property
+	}{
+		{"AgentPassage.part", part, map[string]property{
+			"source_key": {"string", false}, "page_start": {"integer", false}, "page_end": {"integer", false},
+		}},
+		{"AgentAnswerSource", schemas["AgentAnswerSource"], map[string]property{
+			"key": {"string", false}, "kind": {"string", false}, "title": {"string", false}, "documents": {"array", false},
+		}},
+		{"AgentAnswerSourceDocument", schemas["AgentAnswerSourceDocument"], map[string]property{
+			"document_id": {"string", false}, "title": {"string", false}, "source": {"string", false}, "label": {"string", false},
+			"page_start": {"integer", true}, "page_end": {"integer", true}, "passage_ids": {"array", false},
+		}},
+	} {
+		if tt.schema.Type != "object" || tt.schema.Nullable ||
+			len(tt.schema.Properties) != len(tt.fields) || len(tt.schema.Required) != len(tt.fields) {
+			t.Errorf("%s must be an object requiring its %d fields", tt.name, len(tt.fields))
+		}
+		for name, want := range tt.fields {
+			field := tt.schema.Properties[name]
+			if (property{field.Type, field.Nullable}) != want || !slices.Contains(tt.schema.Required, name) {
+				t.Errorf("%s.%s must be required with type %s and nullable=%t", tt.name, name, want.Type, want.Nullable)
+			}
+		}
+	}
+	source := schemas["AgentAnswerSource"]
+	if !slices.Equal(source.Properties["kind"].Enum, []string{"part", "passage"}) {
+		t.Error("AgentAnswerSource.kind must list part and passage")
+	}
+	if items := source.Properties["documents"].Items; items == nil || items.Ref != "#/components/schemas/AgentAnswerSourceDocument" {
+		t.Error("AgentAnswerSource.documents must reference AgentAnswerSourceDocument")
+	}
+	doc := schemas["AgentAnswerSourceDocument"]
+	if items := doc.Properties["passage_ids"].Items; items == nil || items.Type != "string" ||
+		doc.Properties["label"].Description == "" {
+		t.Error("AgentAnswerSourceDocument must describe label and have string passage IDs")
+	}
+}
+
 func TestDocsServesEmbeddedAssets(t *testing.T) {
 	h := NewServer(config.Config{}, nil, nil).Handler()
 	for _, tc := range []struct {

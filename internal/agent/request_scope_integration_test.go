@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -61,10 +63,29 @@ func TestAgentTypedReadsHierarchy(t *testing.T) {
 func TestStructuredAnswerIncludesSubdomainPassages(t *testing.T) {
 	f := graphtest.DomainScope(t)
 	f.Link()
-	first, second := f.Documents[f.First]+"-c0", f.Documents[f.Second]+"-c0"
+	const base = "fixtures/acme-catalogue"
+	domains := []string{f.First, f.Second}
+	docIDs, chunkIDs := make([]string, len(domains)), make([]string, len(domains))
+	for i, domain := range domains {
+		doc, err := f.Store.UpsertDocument(t.Context(), graph.DocumentInput{
+			Kind: "file", Source: base + "-p001-008", Hash: f.Word + domain, Domain: domain,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := f.Store.DeleteDocument(context.Background(), doc.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := f.Store.PutChunks(t.Context(), doc.ID, []graph.Chunk{{Text: "Catalogue excerpt"}}); err != nil {
+			t.Fatal(err)
+		}
+		docIDs[i], chunkIDs[i] = doc.ID, doc.ID+"-c0"
+	}
 	stub := newLLMStub(t,
-		toolCallReply("read", "get_chunks", fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, first, second)),
-		contentReply(fmt.Sprintf("See [[%s]] and [[%s]].", first, second)),
+		toolCallReply("read", "get_chunks", fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, chunkIDs[0], chunkIDs[1])),
+		contentReply(fmt.Sprintf("See [[%s]] and [[%s]].", chunkIDs[0], chunkIDs[1])),
 	)
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.AnswerEnabled = true
@@ -76,14 +97,29 @@ func TestStructuredAnswerIncludesSubdomainPassages(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Domain != f.Parent || len(resp.Passages) != 2 {
+	if resp.Domain != f.Parent || len(resp.Passages) != 2 || len(resp.Sources) != 2 {
 		t.Fatalf("structured answer = %s", rr.Body)
 	}
-	for i, domain := range []string{f.First, f.Second} {
+	scope, err := f.Store.ResolveScope(t.Context(), f.Parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hydrated, err := f.Store.ChunkDocuments(t.Context(), scope, chunkIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, domain := range domains {
 		p := resp.Passages[i]
-		id := f.Documents[domain]
-		if p.ChunkID != id+"-c0" || p.DocumentID != id || p.Source != domain {
+		if p.ChunkID != chunkIDs[i] || p.DocumentID != docIDs[i] || p.Source != base+"-p001-008" {
 			t.Errorf("passage %d = %+v, want citation from %s", i, p, domain)
+		}
+		if doc := hydrated[p.ChunkID]; doc.Domain != domain || doc.SourceKind != "file" {
+			t.Errorf("hydrated document = %+v, want a file from %s", doc, domain)
+		}
+		wantKey := "part:" + strconv.Quote(domain) + `:"fixtures/acme-catalogue":""`
+		if p.Part == nil || p.Part.SourceKey != wantKey || resp.Sources[i].Key != wantKey ||
+			len(resp.Sources[i].Documents) != 1 || resp.Sources[i].Documents[0].DocumentID != docIDs[i] {
+			t.Errorf("passage part = %+v, source = %+v, want %s for %s", p.Part, resp.Sources[i], wantKey, docIDs[i])
 		}
 	}
 }

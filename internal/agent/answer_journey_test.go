@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -111,6 +114,101 @@ func TestAnswerJourneyCompare(t *testing.T) {
 		}
 	}
 	assertAnswerHydration(t, store, []string{lampA, lampB}, []string{"chunk-a", "chunk-b"})
+}
+
+func TestAnswerJourneyDocumentPartSources(t *testing.T) {
+	const keyA = `part:"catalog":"fixtures/acme-catalogue":""`
+	const keyB = `part:"catalog-sub":"fixtures/acme-catalogue":""`
+	store := answerJourneyStore()
+	store.subdomains = []string{"catalog-sub"}
+	store.docs = map[string]graph.ChunkDocument{
+		"a1-first":  {DocumentID: "doc-a1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: answerTestDomain},
+		"a2":        {DocumentID: "doc-a2", Title: "Acme Catalogue P009 016 ", Source: "fixtures/acme-catalogue-p009-016", SourceKind: "file", Domain: answerTestDomain},
+		"b1":        {DocumentID: "doc-b1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: "catalog-sub"},
+		"ordinary1": {DocumentID: "doc-manual", Source: "Fixture Manual", SourceKind: "file", Domain: answerTestDomain},
+	}
+	store.docs["a1-second"] = store.docs["a1-first"]
+	store.docs["ordinary2"] = store.docs["ordinary1"]
+	store.index = graph.BuildProductMentionIndex([]graph.ProductIdentifierObservation{
+		{Product: store.cards.Cards[lampA].Product, Feature: "catalogue_code", ValueFold: new("AB12345")},
+		{Product: store.cards.Cards[lampB].Product, Feature: "catalogue_code", ValueFold: new("CD12345")},
+	})
+	store.readChunk = func(id string) (graph.Chunk, error) {
+		doc, ok := store.docs[id]
+		if !ok {
+			return graph.Chunk{}, graph.ErrNotFound
+		}
+		text := "Fixture excerpt."
+		switch id {
+		case "a1-first", "a1-second":
+			text += " AB12345"
+		case "a2":
+			text += " CD12345"
+		}
+		return graph.Chunk{ID: id, DocID: doc.DocumentID, Domain: doc.Domain, Text: text}, nil
+	}
+
+	cfg := enabledCfg("http://provider.invalid")
+	cfg.Agent.AnswerEnabled = true
+	s := NewServer(cfg, nil, nil)
+	s.store = store
+	replies := []stubResponse{
+		toolCallReply("read", "get_chunks", `{"ids":["a1-first","a1-second","a2","b1","ordinary1","ordinary2"]}`),
+		contentReply("Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]]. See [[a2]] [[ordinary1]] [[b1]] [[a1-second]] [[a1-first]] [[ordinary2]]."),
+	}
+	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		if len(replies) == 0 {
+			t.Fatal("unexpected extra simulated provider request")
+		}
+		reply := replies[0]
+		replies = replies[1:]
+		return &http.Response{StatusCode: reply.status, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(reply.body))}, nil
+	})
+	got := performAnswerJourney(t, s, validAnswerQuestion)
+	chunks := []string{"a2", "ordinary1", "b1", "a1-second", "a1-first", "ordinary2"}
+	assertAnswerHydration(t, store, []string{lampA, lampB}, chunks)
+	if len(got.Products) != 2 || !slices.Equal(got.Products[0].PassageIDs, []string{"a1-second", "a1-first"}) ||
+		!slices.Equal(got.Products[1].PassageIDs, []string{"a2"}) {
+		t.Fatalf("card citations = %+v", got.Products)
+	}
+	wantSources := []answerSource{
+		{Key: keyA, Kind: "part", Title: "Acme Catalogue", Documents: []answerSourceDocument{
+			{DocumentID: "doc-a1", Title: store.docs["a1-first"].Title, Source: store.docs["a1-first"].Source,
+				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{"a1-second", "a1-first"}},
+			{DocumentID: "doc-a2", Title: store.docs["a2"].Title, Source: store.docs["a2"].Source,
+				Label: "pp. 9–16", PageStart: new(9), PageEnd: new(16), PassageIDs: []string{"a2"}},
+		}},
+		{Key: "chunk:ordinary1", Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
+			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{"ordinary1"}},
+		}},
+		{Key: keyB, Kind: "part", Title: "Acme Catalogue", Documents: []answerSourceDocument{
+			{DocumentID: "doc-b1", Title: store.docs["b1"].Title, Source: store.docs["b1"].Source,
+				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{"b1"}},
+		}},
+		{Key: "chunk:ordinary2", Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
+			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{"ordinary2"}},
+		}},
+	}
+	if !reflect.DeepEqual(got.Sources, wantSources) {
+		t.Fatalf("sources = %s, want %s", answerJSON(t, got.Sources), answerJSON(t, wantSources))
+	}
+	wantParts := []*answerPassagePart{
+		{SourceKey: keyA, PageStart: 9, PageEnd: 16}, nil,
+		{SourceKey: keyB, PageStart: 1, PageEnd: 8},
+		{SourceKey: keyA, PageStart: 1, PageEnd: 8},
+		{SourceKey: keyA, PageStart: 1, PageEnd: 8}, nil,
+	}
+	if len(got.Passages) != len(chunks) {
+		t.Fatalf("passages = %s", answerJSON(t, got.Passages))
+	}
+	for i, passage := range got.Passages {
+		if passage.ChunkID != chunks[i] || passage.DocumentTitle != store.docs[chunks[i]].Title ||
+			!reflect.DeepEqual(passage.Part, wantParts[i]) {
+			t.Errorf("passage %d = %s, want %s and part %+v", i, answerJSON(t, passage), chunks[i], wantParts[i])
+		}
+	}
 }
 
 func TestAnswerJourneyDescribe(t *testing.T) {

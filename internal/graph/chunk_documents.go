@@ -7,9 +7,9 @@ import (
 )
 
 type ChunkDocument struct {
-	DocumentID, Title, Source string
-	DocumentDate              *time.Time
-	DocumentDateSource        *string
+	DocumentID, Title, Source, SourceKind, Domain string
+	DocumentDate                                  *time.Time
+	DocumentDateSource                            *string
 }
 
 // ChunkDocuments reads the owning document metadata for chunks whose document is in scope.
@@ -32,7 +32,8 @@ MATCH (d:Document {id:c.doc_id})`
 		params["domains"] = scope.Domains
 	}
 	query += `
-RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source, ` + documentDateColumns("d")
+RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source,
+       d.source_kind AS source_kind, d.domain AS domain, ` + documentDateColumns("d")
 	rows, err := s.runRead(ctx, query, params)
 	if err != nil {
 		return nil, fmt.Errorf("graph: chunk documents: %w", err)
@@ -41,6 +42,7 @@ RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source, `
 		date, source := recordDocumentDate(row)
 		out[getString(row, "chunk_id")] = ChunkDocument{
 			DocumentID: getString(row, "doc_id"), Title: getString(row, "title"), Source: getString(row, "source"),
+			SourceKind: getString(row, "source_kind"), Domain: getString(row, "domain"),
 			DocumentDate: date, DocumentDateSource: source,
 		}
 	}

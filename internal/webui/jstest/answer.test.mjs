@@ -1180,7 +1180,7 @@ test("comparison counts differing rows and filters with row and column headers",
   assert.ok(tbody.children.every((row) => !row.hidden));
 });
 
-test("sources disclose formatted dates, product associations and Markdown excerpts", async () => {
+test("legacy answers without sources disclose dates, product associations and Markdown excerpts", async () => {
   const p = await structured();
   p.replies.set(path, answer({
     passages: [
@@ -1205,6 +1205,115 @@ test("sources disclose formatted dates, product associations and Markdown excerp
   assert.equal(deepText(withClass(excerpts, "md-h")), "Cleaning");
   assert.equal(tags(excerpts, "table").length, 1);
   assert.deepEqual(tags(excerpts, "strong").map(deepText), ["Lamp"]);
+});
+
+function splitCatalogueFixture() {
+  const key = 'part:"d-catalogue":"fixtures/acme-catalogue":""';
+  const parts = [
+    { document_id: "doc/acme-1", title: "Acme Catalogue p001 008", source: "fixtures/acme-catalogue-p001-008",
+      label: "pp. 1–8", page_start: 1, page_end: 8, passage_ids: ["a1", "a1-extra"] },
+    { document_id: "doc/acme-2", title: "Acme Catalogue p009 016", source: "fixtures/acme-catalogue-p009-016",
+      label: "pp. 9–16", page_start: 9, page_end: 16, passage_ids: ["a2"] },
+  ];
+  const partPassage = (id, part, product, text) => ({
+    chunk_id: id, document_id: part.document_id, document_title: part.title, source: part.source,
+    part: { source_key: key, page_start: part.page_start, page_end: part.page_end },
+    links: [{ product_id: product }], excerpts: [{ text }],
+  });
+  const manual = { chunk_id: "manual", document_id: "doc-manual", document_title: "Fixture Manual",
+    document_date: "2026-11-21T12:00:00Z", links: [{ product_id: "shop.example:2" }],
+    excerpts: [{ text: "Ordinary excerpt." }] };
+  return {
+    products: [card(1, { passage_ids: ["manual", "a1", "a1-extra"] }), card(2, { passage_ids: ["a2"] })],
+    passages: [
+      partPassage("a2", parts[1], "shop.example:2", "Second part."),
+      partPassage("a1", parts[0], "shop.example:1", "First excerpt."),
+      partPassage("a1-extra", parts[0], "shop.example:1", "Another excerpt."),
+      manual,
+    ],
+    sources: [
+      { key, kind: "part", title: "Acme <Catalogue>", documents: parts },
+      { key: "chunk:manual", kind: "passage", title: manual.document_title, documents: [{
+        document_id: manual.document_id, title: manual.document_title, source: "", label: "",
+        page_start: null, page_end: null, passage_ids: [manual.chunk_id],
+      }] },
+    ],
+  };
+}
+
+test("split catalogue sources show ordered ranges and each card links only to its cited part", async () => {
+  const p = await structured();
+  p.replies.set(path, answer(splitCatalogueFixture()));
+  await ask(p);
+  assert.equal(get(p, "ask-status").textContent, "Answer ready: 2 products, 2 sources");
+
+  const view = reading(p);
+  const [group, manual, ...extra] = tags(withClass(view, "answer-sources"), "details");
+  assert.equal(extra.length, 0);
+  assert.equal(group.open, true);
+  assert.equal(manual.open, false);
+  const [heading] = tags(group, "summary");
+  assert.equal(heading.childNodes[0].nodeType, 3);
+  assert.equal(heading.childNodes[0].textContent, "Acme <Catalogue>");
+  assert.deepEqual(tags(heading, "a"), []);
+  const linked = deepText(withClass(heading, "answer-source-links"));
+  assert.match(linked, /^Linked to: /);
+  assert.deepEqual(linked.slice("Linked to: ".length).split(", ").sort(), ["Lamp 1", "Lamp 2"]);
+  assert.deepEqual(tags(manual, "summary").map((summary) => tags(summary, "a").map(deepText)), [["Fixture Manual"]]);
+  assert.equal(deepText(tags(manual, "time")[0]), "21 Nov 2026");
+  assert.equal(deepText(withClass(manual, "answer-source-links")), "Linked to: Lamp 2");
+  assert.equal(deepText(withClass(manual, "answer-excerpts")), "Ordinary excerpt.");
+
+  const rangeLinks = tags(group, "a");
+  assert.deepEqual(rangeLinks.map(deepText), ["pp. 1–8", "pp. 9–16"]);
+  const [cardX, cardY] = tags(view, "article");
+  assert.deepEqual(tags(cardX, "summary").map(deepText), ["2 sources"]);
+  assert.deepEqual(tags(cardY, "summary").map(deepText), ["1 source"]);
+  const xLinks = tags(withClass(cardX, "answer-card-sources"), "a");
+  const yLinks = tags(withClass(cardY, "answer-card-sources"), "a");
+  assert.deepEqual(xLinks.map(deepText), ["pp. 1–8", "Fixture Manual"]);
+  assert.deepEqual(yLinks.map(deepText), ["pp. 9–16"]);
+
+  for (const [link, id, encodedID, title] of [
+    [rangeLinks[0], "doc/acme-1", "doc%2Facme-1", "Acme Catalogue p001 008"],
+    [rangeLinks[1], "doc/acme-2", "doc%2Facme-2", "Acme Catalogue p009 016"],
+    [xLinks[0], "doc/acme-1", "doc%2Facme-1", "Acme Catalogue p001 008"],
+    [yLinks[0], "doc/acme-2", "doc%2Facme-2", "Acme Catalogue p009 016"],
+  ]) {
+    assert.equal(link.title, title);
+    const readerPath = `/v1/documents/${encodedID}/content`;
+    p.replies.set(readerPath, { document: { id, title } });
+    const before = p.requests.length;
+    link.dispatch("click");
+    await setImmediate();
+    assert.deepEqual(p.requests.slice(before).map((r) => [r.method, r.path]), [["GET", readerPath]]);
+    assert.equal(get(p, "reader-title").textContent, title);
+  }
+});
+
+test("two cards citing different chunks of one part each show a single member link", async () => {
+  const p = await structured();
+  const { passages, sources } = splitCatalogueFixture();
+  const [group] = sources;
+  const [member] = group.documents;
+  p.replies.set(path, answer({
+    products: [card(1, { passage_ids: ["a1"] }), card(2, { passage_ids: ["a1-extra"] })],
+    passages: [
+      passages[1], { ...passages[2], links: [{ product_id: "shop.example:2" }] },
+    ],
+    sources: [{ ...group, documents: [member] }],
+  }));
+  await ask(p);
+  const view = reading(p);
+  for (const article of tags(view, "article")) {
+    assert.deepEqual(tags(article, "summary").map(deepText), ["1 source"]);
+    assert.deepEqual(tags(withClass(article, "answer-card-sources"), "a").map(deepText), ["pp. 1–8"]);
+  }
+  const entries = tags(withClass(view, "answer-sources"), "details");
+  assert.equal(entries.length, 1);
+  assert.deepEqual(tags(entries[0], "a").map(deepText), ["pp. 1–8"]);
+  assert.deepEqual(descendants(entries[0]).filter((node) => node.classList.contains("answer-excerpt")).map(deepText),
+    ["First excerpt.", "Another excerpt."]);
 });
 
 test("ordered source excerpts preserve their opening step number", async () => {
