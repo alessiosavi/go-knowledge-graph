@@ -117,6 +117,21 @@ stored chunks. Text submitted without a source gets its source identity from
 the content hash. To supersede an existing text version, resubmit with the
 same explicit source.
 
+A rejected fact stays rejected on a forced re-ingest while its chunk text is
+unchanged. The rejection covers every occurrence of the same head key,
+relation and tail key in that chunk. Ingest skips writing or judging the fact
+and increments `gkg_sticky_rejections_total` once per suppressed fact after
+per-chunk deduplication. Rejections recorded only for falling below
+`store_floor` are re-evaluated against the current score.
+
+Editing or re-splitting text clears rejections for changed and removed
+chunks. A new document version has its own chunk IDs. Restoring a superseded
+version reuses its chunk IDs. Recreating those chunks clears their earlier
+rejections so the facts can be judged again.
+The admin extraction rebuild clears all rejections for the document,
+including when used to switch presets. Section-label repair clears
+rejections whose endpoint mentions are no longer present in the chunk.
+
 A queued submission from before this change can still use its original
 spooled text if it matches the stored hash. Without a spool entry, a queued
 URL is fetched and cleaned again. If the new hash differs from the stored
@@ -932,6 +947,8 @@ and entity keys, endpoint types, relation, model label text, confidence,
 evidence, document title and disposition. `stored_winner` marks the occurrence
 selected by ingest's per-chunk storage rules before judging. With
 `facts.require_confirmation=true`, the winner would be stored as a candidate.
+Golden eval and `eval -replay` omit sticky rejections because their fixtures
+and exported samples contain no rejection audits.
 With normal borrowing, duplicates borrow occurrences from their root in the
 sample, with `source_chunk_id` identifying the chunk the evidence and offsets
 come from. Their winner flags are false. A duplicate whose root is outside the
@@ -1186,8 +1203,9 @@ Provider-wide failures leave the affected candidate pending. Candidate backfill
 exits `2` on `auth_permanent`, `3` on other provider stops including
 `auth_transient`, and `1` on other run errors. Per-candidate errors are logged
 and counted as `failed`, and judging continues. An unchanged candidate
-whose endpoint disappeared is deleted and counted as `orphaned`, separately
-from `vanished` candidates whose identity or input changed during judging.
+whose endpoint disappeared is deleted and counted as `orphaned`. The
+`vanished` count includes candidates whose identity or input changed during
+judging and candidates removed because a sticky rejection blocked promotion.
 A lease lasts 120 seconds and renews every 30 seconds. `--force` takes over a
 live lease; it does not select already judged candidates. Cache misses call the
 configured provider and can incur charges.

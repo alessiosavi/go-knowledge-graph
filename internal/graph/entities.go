@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
@@ -321,6 +322,10 @@ type WriteOptions struct {
 	FactsAsCandidates bool
 	StoreJudgeInput   bool
 	Domain            string
+
+	// SuppressedFactIndices optionally receives input indices of winning facts
+	// suppressed by sticky audits. It is assigned only after a successful commit.
+	SuppressedFactIndices *[]int
 }
 
 // ErrMissingJudgeInput reports a candidate fact without its canonical judge request.
@@ -334,7 +339,8 @@ func (s *Store) UpsertExtraction(ctx context.Context, docID, chunkID, extractorV
 // UpsertExtractionOpts replaces one chunk's mentions and fact edges inside a
 // single transaction: the chunk's MENTIONS and every fact edge carrying its
 // chunk_id are deleted, entities are merged by key, facts are recreated
-// (deduplicated by head+rel+tail keeping the highest confidence) and
+// (deduplicated by head+rel+tail keeping the highest confidence, excluding
+// those with sticky rejections in the chunk) and
 // mention edges are rebuilt from every entity mention plus the facts' spans.
 // Every touched entity's mention_count and voted type are refreshed, including
 // entities the new extraction no longer mentions. Facts whose relation label
@@ -447,7 +453,8 @@ func (s *Store) UpsertExtractionOpts(ctx context.Context, docID, chunkID, extrac
 		menRows = append(menRows, map[string]any{"key": m.key, "start": m.start, "end": m.end, "type": typ})
 	}
 
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	var suppressedRows []int
+	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
 		// Everything below is scoped to an existing chunk.
 		res, err := tx.Run(ctx, "MATCH (c:Chunk {id: $cid}) RETURN 1", map[string]any{"cid": chunkID})
 		if err != nil {
@@ -563,6 +570,11 @@ SET e.name = ent.name, e.name_key = ent.name_key,
 		}
 		if len(factRows) > 0 {
 			if opt.FactsAsCandidates {
+				kept, suppressed, err := txFilterStickyFactRows(ctx, tx, docID, chunkID, factRows)
+				if err != nil {
+					return err
+				}
+				suppressedRows = suppressed
 				if err := txRun(ctx, tx, `
 UNWIND $facts AS f
 CREATE (c:FactCandidate {id: f.id})
@@ -572,12 +584,15 @@ SET c.head_key = f.head, c.rel = f.rel, c.tail_key = f.tail,
     c.judge = '', c.judge_input = f.input, c.input_hash = f.hash,
     c.doc_id = $doc, c.chunk_id = $cid, c.extractor_version = $ver,
     c.domain = $domain, c.domain_tok = $domain_tok, c.created_at = $now`,
-					map[string]any{"facts": factRows, "ver": extractorVersion, "doc": docID, "cid": chunkID,
+					map[string]any{"facts": kept, "ver": extractorVersion, "doc": docID, "cid": chunkID,
 						"domain": opt.Domain, "domain_tok": domainTokenOrNil(opt.Domain), "now": time.Now().UTC().Format(timeLayout)}); err != nil {
 					return fmt.Errorf("graph: create fact candidates: %w", err)
 				}
-			} else if _, err := txWriteFactEdge(ctx, tx, factRows, extractorVersion, docID, chunkID, "", "", opt.StoreJudgeInput); err != nil {
-				return err
+			} else {
+				_, suppressedRows, err = txWriteFactEdge(ctx, tx, factRows, extractorVersion, docID, chunkID, "", "", opt.StoreJudgeInput)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if len(menRows) > 0 {
@@ -597,10 +612,21 @@ SET men.start = m.start, men.end = m.end, men.type = m.type`,
 		}
 		return nil
 	})
+	if err == nil && opt.SuppressedFactIndices != nil {
+		for i, row := range suppressedRows {
+			suppressedRows[i] = winners[row]
+		}
+		*opt.SuppressedFactIndices = suppressedRows
+	}
+	return err
 }
 
 // txWriteFactEdge writes typed edges identically for direct extraction and promotion.
-func txWriteFactEdge(ctx context.Context, tx neo4j.ManagedTransaction, facts []map[string]any, version, docID, chunkID, judge, model string, storeJudgeInput bool) (int, error) {
+func txWriteFactEdge(ctx context.Context, tx neo4j.ManagedTransaction, facts []map[string]any, version, docID, chunkID, judge, model string, storeJudgeInput bool) (int, []int, error) {
+	kept, suppressed, err := txFilterStickyFactRows(ctx, tx, docID, chunkID, facts)
+	if err != nil || len(kept) == 0 {
+		return 0, suppressed, err
+	}
 	query := `
 UNWIND $facts AS f
 MATCH (a:Entity {key: f.head}), (b:Entity {key: f.tail})
@@ -618,15 +644,15 @@ FOREACH (_ IN CASE WHEN f.input IS NOT NULL THEN [1] ELSE [] END |
 	}
 	res, err := tx.Run(ctx, query+`
 RETURN count(r) AS n`,
-		map[string]any{"facts": facts, "ver": version, "doc": docID, "cid": chunkID, "judge": judge, "model": judgeModelOrNil(model)})
+		map[string]any{"facts": kept, "ver": version, "doc": docID, "cid": chunkID, "judge": judge, "model": judgeModelOrNil(model)})
 	if err != nil {
-		return 0, fmt.Errorf("graph: create facts: %w", err)
+		return 0, nil, fmt.Errorf("graph: create facts: %w", err)
 	}
 	recs, err := res.Collect(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("graph: create facts: %w", err)
+		return 0, nil, fmt.Errorf("graph: create facts: %w", err)
 	}
-	return getInt(recs[0], "n"), nil
+	return getInt(recs[0], "n"), suppressed, nil
 }
 
 // domainTokenOrNil keeps unassigned nodes free of a token for the empty slug.
@@ -667,10 +693,11 @@ func txDeleteCandidate(ctx context.Context, tx neo4j.ManagedTransaction, id, inp
 
 // PromoteCandidate atomically writes the confirmed edge and removes its candidate.
 // A vanished candidate, changed request or missing endpoint returns false without writing.
+// A sticky rejection instead removes the candidate without creating an edge.
 func (s *Store) PromoteCandidate(ctx context.Context, id, inputHash, model string) (bool, error) {
-	applied := false
+	var applied, rejected bool
 	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
-		applied = false
+		applied, rejected = false, false
 		c, err := txCandidate(ctx, tx, id, inputHash)
 		if err != nil || c == nil {
 			return err
@@ -678,16 +705,20 @@ func (s *Store) PromoteCandidate(ctx context.Context, id, inputHash, model strin
 		row := map[string]any{"head": c["head_key"], "rel": c["rel"], "tail": c["tail_key"],
 			"confidence": c["confidence"], "low": c["low_confidence"],
 			"hs": c["head_start"], "he": c["head_end"], "ts": c["tail_start"], "te": c["tail_end"]}
-		created, err := txWriteFactEdge(ctx, tx, []map[string]any{row}, c["extractor_version"].(string), c["doc_id"].(string), c["chunk_id"].(string), "confirmed", model, false)
-		if err != nil || created == 0 {
+		created, suppressed, err := txWriteFactEdge(ctx, tx, []map[string]any{row}, c["extractor_version"].(string), c["doc_id"].(string), c["chunk_id"].(string), "confirmed", model, false)
+		rejected = len(suppressed) > 0
+		if err != nil || (created == 0 && !rejected) {
 			return err
 		}
 		if err := txDeleteCandidate(ctx, tx, id, inputHash); err != nil {
 			return err
 		}
-		applied = true
+		applied = created > 0
 		return nil
 	})
+	if err == nil && rejected {
+		slog.Info("graph: removed fact candidate with sticky rejection", "candidate_id", id)
+	}
 	return applied && err == nil, err
 }
 
@@ -772,7 +803,10 @@ func txWriteFactAudit(ctx context.Context, tx neo4j.ManagedTransaction, a FactAu
 OPTIONAL MATCH (d:Document {id: $doc})
 WITH d WHERE $doc = '' OR d IS NOT NULL
 MERGE (rf:RejectedFact {id: $id})
-SET rf += $props`,
+ON CREATE SET rf += $props
+ON MATCH SET rf += CASE
+    WHEN $props.judge_verdict = 'store_floor' AND coalesce(rf.judge_verdict, '') <> 'store_floor' THEN {}
+    ELSE $props END`,
 		map[string]any{"id": FactAuditID(a.HeadKey, a.Rel, a.TailKey, a.ChunkID), "doc": a.DocID, "props": props})
 	if err != nil {
 		return fmt.Errorf("graph: write fact audit: %w", err)
