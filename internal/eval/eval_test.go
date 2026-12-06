@@ -131,6 +131,68 @@ func (p *recordingProvider) Extract(_ context.Context, req extract.Request) ([]e
 	return nil, nil
 }
 
+const (
+	ambiguousProductName = "Dravin coat"
+	ambiguousBrandName   = "Kelmora Atelier"
+)
+
+type ambiguousRelationProvider struct{ extract.Mock }
+
+func (*ambiguousRelationProvider) Extract(_ context.Context, req extract.Request) ([]extract.ChunkResult, error) {
+	results := make([]extract.ChunkResult, 0, len(req.Chunks))
+	for _, c := range req.Chunks {
+		head := strings.Index(c.Text, ambiguousProductName)
+		tail := strings.Index(c.Text, ambiguousBrandName)
+		results = append(results, extract.ChunkResult{
+			ChunkID: c.ID,
+			Mentions: []extract.Mention{
+				{Label: "product", Text: ambiguousProductName, Start: head, End: head + len(ambiguousProductName), Score: 0.9},
+				{Label: "organization", Text: ambiguousBrandName, Start: tail, End: tail + len(ambiguousBrandName), Score: 0.7},
+				{Label: "brand", Text: ambiguousBrandName, Start: tail, End: tail + len(ambiguousBrandName), Score: 0.9},
+			},
+			Diagnostics: []extract.Diagnostic{
+				{Type: "ambiguous_relation", Label: "made_by", HeadCandidates: []int{0}, TailCandidates: []int{1, 2}, Score: 0.85},
+			},
+		})
+	}
+	return results, nil
+}
+
+func TestRunBindsAmbiguousRelationsInGoldenAndSweep(t *testing.T) {
+	var cfg config.Config
+	cfg.Ingest.ChunkWords = 120
+	cfg.Labels.PresetsDir = t.TempDir()
+	const preset = `entities:
+  - name: product
+  - name: organization
+  - name: brand
+relations:
+  - name: made_by
+`
+	if err := os.WriteFile(filepath.Join(cfg.Labels.PresetsDir, "catalogue.yaml"), []byte(preset), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	golden := writeGolden(t, []map[string]any{{
+		"doc": ambiguousProductName + " by " + ambiguousBrandName + ".",
+		"expected_entities": []ExpectedEntity{
+			{Label: "product", Text: ambiguousProductName},
+			{Label: "organization", Text: ambiguousBrandName},
+			{Label: "brand", Text: ambiguousBrandName},
+		},
+		"expected_relations": []ExpectedRelation{{Label: "made_by", Head: ambiguousProductName, Tail: ambiguousBrandName}},
+	}})
+	report, err := Run(t.Context(), cfg, &ambiguousRelationProvider{}, nil, golden, "catalogue", "entity=0.4:0.4:0.1 relation=0.3:0.3:0.1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := report.Docs[0].RelationsStrict; got.TP != 1 || got.F1 != 1 {
+		t.Errorf("golden strict relation metrics = %+v, want one made_by match", got)
+	}
+	if want := "| 0.40 | 0.30 | 1.000 | 1.000 |"; !strings.HasSuffix(report.SweepTable, want) {
+		t.Errorf("sweep table = %q, want row %q", report.SweepTable, want)
+	}
+}
+
 func TestSweepSendsAxisThresholds(t *testing.T) {
 	cfg, err := config.Load("")
 	if err != nil {

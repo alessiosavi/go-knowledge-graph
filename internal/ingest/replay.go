@@ -49,17 +49,19 @@ type ReplayAssessment struct {
 // AssessReplay uses ingest's extraction builder and the store's fact
 // selection on a frozen chunk. It needs no pipeline or graph connection.
 func AssessReplay(cfg config.IngestConfig, preset CheckedPreset, doc graph.Document, c graph.Chunk, raw extract.ChunkResult, version string, mode WriteMode, includeWinners bool) ReplayAssessment {
+	docScoped := documentScopedLabels(preset.Entities)
+	resolved, _, _ := BindAmbiguousRelations(raw, preset.Entities)
 	var cleaned hygiene.Result
 	var trace hygiene.Trace
 	if mode.Hygiene {
-		cleaned, trace = hygiene.ApplyWithTrace(raw, c.Text, preset.Hygiene)
+		cleaned, trace = hygiene.ApplyWithTrace(resolved, c.Text, preset.Hygiene)
 	} else {
-		cleaned = rawExtraction(raw)
+		cleaned = rawExtraction(resolved)
 		trace.MentionIndices = identityIndices(len(raw.Mentions))
-		trace.CandidateSources = identityIndices(len(raw.Candidates))
+		trace.CandidateSources = identityIndices(len(resolved.Candidates))
 	}
 	var built extractionTrace
-	_, facts, _ := buildExtraction(&doc, c, cleaned, version, documentScopedLabels(preset.Entities), cfg, mode.Domains, &built)
+	_, facts, _ := buildExtraction(&doc, c, cleaned, version, docScoped, cfg, mode.Domains, &built)
 	mentions := make([]MentionDecision, len(raw.Mentions))
 	for i, j := range trace.MentionIndices {
 		if j < 0 {
@@ -80,9 +82,8 @@ func AssessReplay(cfg config.IngestConfig, preset CheckedPreset, doc graph.Docum
 			Text: m.Text, Start: m.Start, End: m.End, Type: m.Label, Name: mentions[i].Name, Key: mentions[i].Key,
 		}
 	}
-	out := make([]OccurrenceDecision, len(raw.Candidates))
-	for i, cand := range raw.Candidates {
-		// The sidecar has already validated the mention indices and spans.
+	out := make([]OccurrenceDecision, len(resolved.Candidates))
+	for i, cand := range resolved.Candidates {
 		head, tail := endpoint(cand.Head), endpoint(cand.Tail)
 		rule := mentions[cand.Head].DropRule
 		if rule == "" {

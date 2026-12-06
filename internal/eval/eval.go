@@ -481,7 +481,8 @@ func evaluateDoc(ctx context.Context, cfg config.Config, prov extract.Provider, 
 	var entStrict, entLenient, relStrict, relLenient []string
 	facts := map[string]extractedFact{}
 	for _, raw := range res {
-		cr := hygiene.Apply(raw, textByID[raw.ChunkID], preset)
+		resolved, _, _ := ingest.BindAmbiguousRelations(raw, req.Entities)
+		cr := hygiene.Apply(resolved, textByID[raw.ChunkID], preset)
 		for _, m := range cr.Mentions {
 			entStrict = append(entStrict, StrictEntityKey(m.Label, m.Name))
 			entLenient = append(entLenient, LenientEntityKey(m.Label, m.Name))
@@ -580,7 +581,8 @@ func extractDoc(ctx context.Context, cfg config.Config, prov extract.Provider, e
 	}
 	cleaned := make([]hygiene.Result, 0, len(results))
 	for _, r := range results {
-		cleaned = append(cleaned, hygiene.Apply(r, textByID[r.ChunkID], preset))
+		resolved, _, _ := ingest.BindAmbiguousRelations(r, req.Entities)
+		cleaned = append(cleaned, hygiene.Apply(resolved, textByID[r.ChunkID], preset))
 	}
 	return cleaned, nil
 }

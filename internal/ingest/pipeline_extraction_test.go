@@ -1,7 +1,10 @@
 package ingest
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +14,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/extract"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
-	"github.com/alessiosavi/go-knowledge-graph/internal/hygiene"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 func TestBuildExtractionNameIdentity(t *testing.T) {
@@ -73,33 +76,90 @@ func TestBuildExtractionSameSpanTwoLabels(t *testing.T) {
 	}
 }
 
-func TestBuildExtractionIgnoresAmbiguousRelationDiagnostic(t *testing.T) {
-	p := &Pipeline{}
-	doc := graph.Document{ID: "doc"}
-	chunk := graph.Chunk{ID: "c1", Text: "Città cites Notes"}
-	result := extract.ChunkResult{
-		ChunkID: chunk.ID,
+const ambiguousRelationText = "Dravin coat by Kelmora Atelier in Veylo."
+
+func ambiguousRelationFixture(chunkID string) extract.ChunkResult {
+	return extract.ChunkResult{
+		ChunkID: chunkID,
 		Mentions: []extract.Mention{
-			{Label: "place", Text: "Città", Start: 0, End: 6, Score: 0.8},
-			{Label: "work", Text: "Città", Start: 0, End: 6, Score: 0.7},
-			{Label: "work", Text: "Notes", Start: 13, End: 18, Score: 0.9},
+			{Label: "product", Text: "Dravin coat", Start: 0, End: 11, Score: 0.9},
+			{Label: "organization", Text: "Kelmora Atelier", Start: 15, End: 30, Score: 0.7},
+			{Label: "brand", Text: "Kelmora Atelier", Start: 15, End: 30, Score: 0.9},
+			{Label: "size", Text: "Veylo", Start: 34, End: 39, Score: 0.8},
+			{Label: "material", Text: "Veylo", Start: 34, End: 39, Score: 0.7},
 		},
-		Diagnostics: []extract.Diagnostic{{
-			Type: "ambiguous_relation", Label: "cites_work", Score: 0.7,
-			HeadCandidates: []int{0, 1}, TailCandidates: []int{2},
-		}},
+		Diagnostics: []extract.Diagnostic{
+			{Type: "ambiguous_relation", Label: "made_by", HeadCandidates: []int{0}, TailCandidates: []int{1, 2}, Score: 0.85},
+			{Type: "ambiguous_relation", Label: "has_attribute", HeadCandidates: []int{0}, TailCandidates: []int{3, 4}, Score: 0.9},
+		},
 	}
-	for _, tc := range []struct {
-		name   string
-		result hygiene.Result
-	}{
-		{"raw", rawExtraction(result)},
-		{"with hygiene", hygiene.Apply(result, chunk.Text, hygiene.Preset{})},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ents, facts, audits := p.buildExtraction(&doc, chunk, tc.result, "test", nil)
-			if len(ents) != 2 || len(facts) != 0 || len(audits) != 0 {
-				t.Errorf("entities = %+v, facts = %+v, audits = %+v, want only the two entities", ents, facts, audits)
+}
+
+type ambiguousRelationProvider struct{ extract.Mock }
+
+func (*ambiguousRelationProvider) Extract(_ context.Context, req extract.Request) ([]extract.ChunkResult, error) {
+	results := make([]extract.ChunkResult, 0, len(req.Chunks))
+	for _, c := range req.Chunks {
+		if c.Text != ambiguousRelationText {
+			return nil, fmt.Errorf("unexpected chunk text %q", c.Text)
+		}
+		results = append(results, ambiguousRelationFixture(c.ID))
+	}
+	return results, nil
+}
+
+type ambiguousRelationStore struct {
+	*spoolStore
+	facts []graph.FactUpsert
+}
+
+func (s *ambiguousRelationStore) UpsertExtractionOpts(_ context.Context, _, _, _ string, _ []graph.EntityUpsert, facts []graph.FactUpsert, _ graph.WriteOptions) error {
+	s.facts = append(s.facts, facts...)
+	return nil
+}
+
+func (*ambiguousRelationStore) SetDocumentHygiene(context.Context, string, map[string]int) error {
+	return nil
+}
+
+func TestPipelineAmbiguousRelationDiagnostics(t *testing.T) {
+	const preset = `entities:
+  - name: product
+  - name: organization
+  - name: brand
+  - name: size
+    scope: document
+  - name: material
+relations:
+  - name: made_by
+  - name: has_attribute
+`
+	for _, hygiene := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hygiene=%t", hygiene), func(t *testing.T) {
+			p, spool := spoolPipeline(t)
+			store := &ambiguousRelationStore{spoolStore: spool}
+			p.store = store
+			p.prov = &ambiguousRelationProvider{}
+			p.SetWriteMode(WriteMode{Hygiene: hygiene})
+			p.cfg.Labels.PresetsDir = t.TempDir()
+			if err := os.WriteFile(filepath.Join(p.cfg.Labels.PresetsDir, "catalogue.yaml"), []byte(preset), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			metrics := obs.New()
+			p.SetMetrics(metrics)
+			res := submitSpool(t, p, Input{Kind: "text", Source: "catalogue", Text: ambiguousRelationText, Labels: "catalogue"})
+			if err := p.Process(t.Context(), res.DocumentID); err != nil {
+				t.Fatal(err)
+			}
+			if len(store.facts) != 1 || store.facts[0].Rel != "made_by" || store.facts[0].HeadKey != "dravin coat" || store.facts[0].TailKey != "kelmora atelier" {
+				t.Errorf("stored facts = %+v, want only Dravin coat -[made_by]-> Kelmora Atelier", store.facts)
+			}
+			scrape := httptest.NewRecorder()
+			metrics.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			for _, want := range []string{`gkg_ambiguous_relations_total{outcome="bound"} 1`, `gkg_ambiguous_relations_total{outcome="withheld"} 1`} {
+				if !strings.Contains(scrape.Body.String(), want+"\n") {
+					t.Errorf("missing metric %q", want)
+				}
 			}
 		})
 	}

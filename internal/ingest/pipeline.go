@@ -196,6 +196,7 @@ type Metrics interface {
 	Entities(n int)
 	Facts(n int)
 	FactsDropped(n int)
+	AmbiguousRelations(bound, withheld int)
 	HygieneDropped(rule string, n int)
 	HygieneRenamed(n int)
 	TextClean(stats textclean.Stats)
@@ -680,9 +681,14 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 		}
 		cleanResults := func(results []extract.ChunkResult) {
 			for _, r := range results {
-				cleaned[r.ChunkID] = rawExtraction(r)
+				resolved, bound, withheld := BindAmbiguousRelations(r, req.Entities)
+				if p.metrics != nil {
+					p.metrics.AmbiguousRelations(bound, withheld)
+				}
 				if p.writeMode.Hygiene {
-					cleaned[r.ChunkID] = hygiene.Apply(r, textByID[r.ChunkID], preset)
+					cleaned[r.ChunkID] = hygiene.Apply(resolved, textByID[r.ChunkID], preset)
+				} else {
+					cleaned[r.ChunkID] = rawExtraction(resolved)
 				}
 			}
 		}

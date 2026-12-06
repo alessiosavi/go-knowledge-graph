@@ -823,8 +823,14 @@ scores do not measure extraction quality.
 
 If a sidecar relation endpoint matches several returned entities and the model
 cannot identify one, the sidecar reports an `ambiguous_relation` diagnostic
-with candidate entity indexes for both endpoints. Ingest ignores diagnostics
-and builds facts from resolved relations.
+with candidate entity indexes for both endpoints. Ingest binds the relation
+when each endpoint has one candidate or all of its candidates share the same
+span, text and document scope. It selects the highest-scoring candidate on
+each side, breaking ties by lowest index. Matching relation candidates keep
+the highest score. Other ambiguous relations stay withheld. Golden evaluation
+and threshold sweeps apply the same binding before scoring. Ingest counts
+both outcomes in `gkg_ambiguous_relations_total` with `outcome="bound"` or
+`outcome="withheld"`.
 
 The documentation, code, mail, meeting and demo thresholds are tuned on their
 golden sets against the GLiNER sidecar: the highest values on the best F1
@@ -1020,7 +1026,9 @@ The file uses the following JSONL rows.
   `chunk_id`, `index`, `label`, `score`, `head` and `tail` (each with
   `index`, `start`, `end`, and `label`), `disposition` (`kept`,
   `floor:store_floor`, or `hygiene:<rule>`), `low_confidence`, and
-  `stored_winner`.
+  `stored_winner`. The `score` is the raw provider score, and `disposition`
+  and `stored_winner` come from the assessed occurrence, which uses the
+  strongest matching bound score when binding raises the candidate's score.
 - `ambiguous_relation` rows follow relations and have `type` set to
   `"ambiguous_relation"`. They carry `chunk_id`, `index`, `label`, `score`,
   `head_candidates`, and `tail_candidates`. The `index` is the diagnostic's

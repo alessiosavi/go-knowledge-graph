@@ -31,6 +31,7 @@ type Metrics struct {
 	entities            prometheus.Counter
 	facts               prometheus.Counter
 	factsDropped        prometheus.Counter
+	ambiguousRelations  *prometheus.CounterVec
 	hygieneDropped      *prometheus.CounterVec
 	hygieneRenamed      prometheus.Counter
 	textClean           *prometheus.CounterVec
@@ -81,6 +82,9 @@ func NewWithJudgeFailureClasses(classify bool) *Metrics {
 			Name: "facts_dropped_total",
 			Help: "Facts dropped below the store floor.",
 		}),
+		ambiguousRelations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gkg_ambiguous_relations_total", Help: "Ambiguous relation diagnostics by binding outcome before ingest hygiene.",
+		}, []string{"outcome"}),
 		hygieneDropped: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gkg_hygiene_dropped_total", Help: "Entity mentions dropped by hygiene rule.",
 		}, []string{"rule"}),
@@ -139,7 +143,7 @@ func NewWithJudgeFailureClasses(classify bool) *Metrics {
 		m.judgeFailures = prometheus.NewCounter(judgeFailures)
 		reg.MustRegister(m.judgeFailures)
 	}
-	reg.MustRegister(m.documents, m.ingestDuplicates, m.chunks, m.entities, m.facts, m.factsDropped,
+	reg.MustRegister(m.documents, m.ingestDuplicates, m.chunks, m.entities, m.facts, m.factsDropped, m.ambiguousRelations,
 		m.hygieneDropped, m.hygieneRenamed, m.textClean, m.judgeVerdicts, m.judgeCache, m.judgeInput, m.extractorErrors, m.extractSeconds, m.judgeSeconds,
 		m.requestDuration, m.writeLockWait)
 	return m
@@ -184,6 +188,16 @@ func (m *Metrics) Facts(n int) {
 func (m *Metrics) FactsDropped(n int) {
 	if n > 0 {
 		m.factsDropped.Add(float64(n))
+	}
+}
+
+// AmbiguousRelations counts how ingest handled ambiguous relation diagnostics.
+func (m *Metrics) AmbiguousRelations(bound, withheld int) {
+	if bound > 0 {
+		m.ambiguousRelations.WithLabelValues("bound").Add(float64(bound))
+	}
+	if withheld > 0 {
+		m.ambiguousRelations.WithLabelValues("withheld").Add(float64(withheld))
 	}
 }
 
