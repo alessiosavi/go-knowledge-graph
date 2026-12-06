@@ -26,11 +26,12 @@ const validAnswerQuestion = `{"question":"Find lamps","domain":"catalog"}`
 
 type answerHTTPStore struct {
 	*answerTestStore
-	cards     graph.ProductCards
-	docs      map[string]graph.ChunkDocument
-	domains   func(context.Context, string) (bool, []string, error)
-	readCards func(context.Context) error
-	readDocs  func(context.Context) error
+	cards      graph.ProductCards
+	docs       map[string]graph.ChunkDocument
+	subdomains []string
+	domains    func(context.Context, string) (bool, []string, error)
+	readCards  func(context.Context) error
+	readDocs   func(context.Context) error
 
 	hydratedProducts []string
 	hydratedChunks   []string
@@ -41,7 +42,11 @@ type answerHTTPStore struct {
 
 func (s *answerHTTPStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
 	s.scopeReads++
-	return graph.Exact(slug), nil
+	scope := graph.Exact(slug)
+	if slug == answerTestDomain {
+		scope.Domains = append(scope.Domains, s.subdomains...)
+	}
+	return scope, nil
 }
 
 func (s *answerHTTPStore) DomainStores(ctx context.Context, domain string) (bool, []string, error) {
@@ -70,7 +75,7 @@ func (s *answerHTTPStore) ProductCards(ctx context.Context, domain string, ids [
 }
 
 func (s *answerHTTPStore) ChunkDocuments(ctx context.Context, scope graph.Scope, ids []string) (map[string]graph.ChunkDocument, error) {
-	if scope.Root != answerTestDomain || !slices.Equal(scope.Domains, []string{answerTestDomain}) {
+	if scope.Root != answerTestDomain || !slices.Equal(scope.Domains, slices.Concat([]string{answerTestDomain}, s.subdomains)) {
 		return nil, fmt.Errorf("unexpected document scope %v", scope)
 	}
 	s.hydratedChunks = slices.Clone(ids)
@@ -80,7 +85,7 @@ func (s *answerHTTPStore) ChunkDocuments(ctx context.Context, scope graph.Scope,
 	}
 	out := make(map[string]graph.ChunkDocument)
 	for _, id := range ids {
-		if doc, ok := s.docs[id]; ok {
+		if doc, ok := s.docs[id]; ok && (doc.Domain == "" || scope.Contains(doc.Domain)) {
 			out[id] = doc
 		}
 	}

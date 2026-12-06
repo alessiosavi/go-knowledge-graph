@@ -24,6 +24,7 @@ type AnswerResponse struct {
 	Alternatives []answerCardData  `json:"alternatives"`
 	Comparison   *answerComparison `json:"comparison"`
 	Passages     []answerPassage   `json:"passages"`
+	Sources      []answerSource    `json:"sources"`
 	Complete     bool              `json:"complete"`
 	Warnings     []string          `json:"warnings"`
 	Dropped      answerDropped     `json:"dropped"`
@@ -53,14 +54,15 @@ type answerComparisonRow struct {
 }
 
 type answerPassage struct {
-	ChunkID            string          `json:"chunk_id"`
-	DocumentID         string          `json:"document_id"`
-	DocumentTitle      string          `json:"document_title"`
-	Source             string          `json:"source"`
-	DocumentDate       *time.Time      `json:"document_date"`
-	DocumentDateSource *string         `json:"document_date_source"`
-	Excerpts           []answerExcerpt `json:"excerpts"`
-	Links              []answerLink    `json:"links"`
+	ChunkID            string             `json:"chunk_id"`
+	DocumentID         string             `json:"document_id"`
+	DocumentTitle      string             `json:"document_title"`
+	Source             string             `json:"source"`
+	DocumentDate       *time.Time         `json:"document_date"`
+	DocumentDateSource *string            `json:"document_date_source"`
+	Excerpts           []answerExcerpt    `json:"excerpts"`
+	Links              []answerLink       `json:"links"`
+	Part               *answerPassagePart `json:"part,omitempty"`
 }
 
 type answerExcerpt struct {
@@ -165,6 +167,7 @@ func buildMarkedAnswer(run answerRun, marks markResult, cards graph.ProductCards
 		}
 		out.Passages = append(out.Passages, passage)
 	}
+	out.Sources = buildAnswerSources(out.Passages, docs)
 
 	out.Comparison = buildAnswerComparison(out.Products)
 	empty := strings.TrimSpace(out.Summary) == "" && len(returned) == 0 && len(out.Passages) == 0

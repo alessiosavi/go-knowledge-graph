@@ -109,7 +109,7 @@ func TestAnswerFieldRulesAlwaysPresent(t *testing.T) {
 			if err := json.Unmarshal([]byte(raw), &body); err != nil {
 				t.Fatal(err)
 			}
-			fields := []string{"contract", "domain", "summary", "products", "alternatives", "comparison", "passages", "complete", "warnings", "dropped", "as_of", "trace"}
+			fields := []string{"contract", "domain", "summary", "products", "alternatives", "comparison", "passages", "sources", "complete", "warnings", "dropped", "as_of", "trace"}
 			if len(body) != len(fields) {
 				t.Errorf("expected %d fields, got %s", len(fields), raw)
 			}
@@ -118,7 +118,7 @@ func TestAnswerFieldRulesAlwaysPresent(t *testing.T) {
 					t.Errorf("missing %s", field)
 				}
 			}
-			for _, value := range []string{`"contract":"gkg-answer/1"`, `"alternatives":[]`, `"comparison":null`, `"passages":[]`, `"warnings":[]`, `"stores":[]`, `"tools":[]`} {
+			for _, value := range []string{`"contract":"gkg-answer/1"`, `"alternatives":[]`, `"comparison":null`, `"passages":[]`, `"sources":[]`, `"warnings":[]`, `"stores":[]`, `"tools":[]`} {
 				if !strings.Contains(raw, value) {
 					t.Errorf("missing %s in %s", value, raw)
 				}
@@ -134,6 +134,86 @@ func TestAnswerFieldRulesAlwaysPresent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnswerOrdinarySourceWireShape(t *testing.T) {
+	run := answerRun{Seen: newSeenIndex()}
+	marks := markResult{Chunks: []string{"chunk-a"}}
+	docs := map[string]graph.ChunkDocument{
+		"chunk-a": {DocumentID: "doc-a", Source: "fixtures/acme-p001-008", SourceKind: "url"},
+	}
+	got := buildMarkedAnswer(run, marks, graph.ProductCards{}, docs, answerTestDomain)
+	if len(got.Passages) != 1 || len(got.Sources) != 1 || len(got.Sources[0].Documents) != 1 {
+		t.Fatalf("answer = %s", answerJSON(t, got))
+	}
+	var passage map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(answerJSON(t, got.Passages[0])), &passage); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := passage["part"]; ok {
+		t.Errorf("ordinary passage includes part: %s", passage["part"])
+	}
+	const want = `{"key":"chunk:chunk-a","kind":"passage","title":"fixtures/acme-p001-008","documents":[{"document_id":"doc-a","title":"","source":"fixtures/acme-p001-008","label":"","page_start":null,"page_end":null,"passage_ids":["chunk-a"]}]}`
+	if source := answerJSON(t, got.Sources[0]); source != want {
+		t.Errorf("source = %s, want %s", source, want)
+	}
+}
+
+func TestAnswerDocumentPartHeading(t *testing.T) {
+	for _, tt := range []struct {
+		name, base, title1, title2, want string
+	}{
+		{"common stripped title", "acme-catalogue", " Acme Catalogue p001 008 ", "Acme Catalogue P9 00016", "Acme Catalogue"},
+		{"conflicting stripped titles", "acme-_catalogue  fixture", "Lamp Manual p001 008", "Other Manual p009 016", "acme catalogue fixture"},
+		{"suffix missing despite agreement", "acme-catalogue", "Lamp Manual", "Lamp Manual p009 016", "acme catalogue"},
+		{"suffix pages do not match", "acme-catalogue", "Lamp Manual p002 008", "Lamp Manual p009 016", "acme catalogue"},
+		{"empty stripped title", "acme-catalogue", " p001 008", " p009 016", "acme catalogue"},
+		{"empty humanized base", "_", "p001 008", "p009 016", "_"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			docs := map[string]graph.ChunkDocument{
+				"chunk-a": {DocumentID: "doc-a", Title: tt.title1, Source: "fixtures/" + tt.base + "-p001-008", SourceKind: "file"},
+				"chunk-b": {DocumentID: "doc-b", Title: tt.title2, Source: "fixtures/" + tt.base + "-p009-016", SourceKind: "file"},
+			}
+			for _, order := range [][]string{{"chunk-a", "chunk-b"}, {"chunk-b", "chunk-a"}} {
+				got := buildMarkedAnswer(answerRun{Seen: newSeenIndex()}, markResult{Chunks: order}, graph.ProductCards{}, docs, answerTestDomain)
+				if len(got.Sources) != 1 || got.Sources[0].Title != tt.want {
+					t.Errorf("sources for %v = %s, want heading %q", order, answerJSON(t, got.Sources), tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnswerSingleDocumentPart(t *testing.T) {
+	docs := map[string]graph.ChunkDocument{
+		"chunk-a": {DocumentID: "doc-a", Title: "Acme Manual p005 005", Source: "acme-manual-p005-005",
+			SourceKind: "file", Domain: answerTestDomain},
+	}
+	got := buildMarkedAnswer(answerRun{Seen: newSeenIndex()}, markResult{Chunks: []string{"chunk-a"}}, graph.ProductCards{}, docs, answerTestDomain)
+	if len(got.Sources) != 1 || got.Sources[0].Kind != "part" || len(got.Sources[0].Documents) != 1 {
+		t.Fatalf("sources = %s", answerJSON(t, got.Sources))
+	}
+	if doc := got.Sources[0].Documents[0]; doc.Label != "p. 5" || doc.DocumentID != "doc-a" {
+		t.Errorf("source document = %+v, want p. 5 for doc-a", doc)
+	}
+}
+
+func TestAnswerDocumentPartExtensionSeparatesKeys(t *testing.T) {
+	docs := map[string]graph.ChunkDocument{
+		"chunk-a": {DocumentID: "doc-a", Source: "manual.pdf-p001-008", SourceKind: "file", Domain: answerTestDomain},
+		"chunk-b": {DocumentID: "doc-b", Source: "manual-p009-016.pdf", SourceKind: "file", Domain: answerTestDomain},
+	}
+	keys := map[string]string{
+		"chunk-a": `part:"catalog":"manual.pdf":""`,
+		"chunk-b": `part:"catalog":"manual":".pdf"`,
+	}
+	for _, order := range [][]string{{"chunk-a", "chunk-b"}, {"chunk-b", "chunk-a"}} {
+		got := buildMarkedAnswer(answerRun{Seen: newSeenIndex()}, markResult{Chunks: order}, graph.ProductCards{}, docs, answerTestDomain)
+		if len(got.Sources) != 2 || got.Sources[0].Key != keys[order[0]] || got.Sources[1].Key != keys[order[1]] {
+			t.Errorf("sources for %v = %s, want separate keys in order", order, answerJSON(t, got.Sources))
+		}
 	}
 }
 

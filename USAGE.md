@@ -687,6 +687,16 @@ in `products`. `comparison` is null when `products` has fewer than two
 cards. `as_of` reports the active feature release and domain store watermarks
 at product card hydration.
 
+Structured answers group cited parts of a split file under one entry in
+`sources`. Each part's page-range link opens that part, and each card shows
+the ranges it cites. Name file sources like `acme-catalogue-p001-008` or
+`acme-catalogue-p001-008.pdf`. The final name segment must end in lowercase
+`-pSTART-END` before an optional extension of one to five ASCII letters or
+digits. Use three to six decimal digits per bound and pages from 1 to 100000
+in ascending order, with equal bounds allowed. Sources containing `?` or
+`#` are excluded. The document's domain, source prefix, base name and
+extension must all match to group the parts.
+
 Each card's `texts` array (in either list) contains record attribute texts copied from the
 fitted tool results the model received from `get_product`, product `search`
 hits, and query-mode `find_products`. The `features` field carries audited

@@ -1299,9 +1299,33 @@
     return passage.document_title || passage.source || passage.document_id;
   }
 
-  function answerCardDetails(card, features, passages) {
+  function answerPassageSource(passage) {
+    return {
+      kind: "passage", title: passageTitle(passage),
+      documents: [{ document_id: passage.document_id, passage_ids: [passage.chunk_id] }],
+    };
+  }
+
+  function answerCardSources(card, sources, passages) {
+    const ids = card.passage_ids || [];
+    if (sources == null) {
+      return ids.map((id) => passages.get(id)).filter(Boolean).map(answerPassageSource);
+    }
+    // Match by passage IDs, not by key: source keys are opaque.
+    const selected = new Set(ids);
+    return sources.map((source) => ({
+      ...source, documents: source.documents.filter((doc) => (doc.passage_ids || []).some((id) => selected.has(id))),
+    })).filter((source) => source.documents.length);
+  }
+
+  function partDocumentLink(doc) {
+    const link = documentLink(doc.document_id, doc.label);
+    link.title = doc.title;
+    return link;
+  }
+
+  function answerCardDetails(card, features, sources) {
     const notes = card.texts || [];
-    const sources = (card.passage_ids || []).map((id) => passages.get(id)).filter(Boolean);
     const omitted = (card.features_omitted || 0) + (card.texts_omitted || 0);
     const counts = [
       features.length && answerCount(features.length, "more spec"),
@@ -1331,9 +1355,18 @@
     if (sources.length) {
       details.append(el("h5", "", "Sources"));
       const list = el("ul", "answer-card-sources");
-      for (const passage of sources) {
+      for (const source of sources) {
         const item = el("li");
-        item.append(documentLink(passage.document_id, passageTitle(passage)));
+        if (source.kind === "part") {
+          item.append(document.createTextNode(source.title));
+          for (const doc of source.documents) {
+            const line = el("div");
+            line.append(partDocumentLink(doc));
+            item.append(line);
+          }
+        } else {
+          item.append(documentLink(source.documents[0].document_id, source.title));
+        }
         list.append(item);
       }
       details.append(list);
@@ -1341,14 +1374,14 @@
     return details;
   }
 
-  function renderAnswerProducts(title, entries, passages, boxes) {
+  function renderAnswerProducts(title, entries, boxes) {
     const section = answerSection(title, entries.length);
     if (!entries.length) {
       section.append(el("p", "muted answer-empty", "No products cited."));
       return section;
     }
     const grid = el("div", "answer-grid");
-    for (const { card, article } of entries) {
+    for (const { card, article, sources } of entries) {
       const heading = el("h4");
       const title = card.title || card.product_id;
       const link = answerExternalLink(card.link, title);
@@ -1361,7 +1394,7 @@
       if (category) article.append(el("p", "answer-card-meta muted", category));
       const features = card.features || [];
       if (features.length) article.append(answerSpecs(features.slice(0, 4)));
-      const details = answerCardDetails(card, features.slice(4), passages);
+      const details = answerCardDetails(card, features.slice(4), sources);
       if (details) article.append(details);
 
       const tick = el("input");
@@ -1434,33 +1467,49 @@
     return section;
   }
 
-  function renderAnswerPassages(passages, titles) {
+  function renderAnswerSources(sources, passages, titles) {
     const section = answerSection("Sources");
     section.className = "answer-sources";
-    passages.forEach((passage, index) => {
+    sources.forEach((source, index) => {
       const entry = el("details", "answer-source");
       entry.open = index === 0;
       const summary = el("summary");
-      summary.append(documentLink(passage.document_id, passageTitle(passage)));
-      const date = passage.document_date ? new Date(passage.document_date) : null;
-      if (date && !Number.isNaN(date.getTime())) {
-        const time = el("time", "muted", date.toLocaleDateString("en-GB", {
-          day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
-        }));
-        time.dateTime = passage.document_date;
-        summary.append(time);
+      const members = source.documents.map((doc) => ({
+        doc, passages: doc.passage_ids.map((id) => passages.get(id)).filter(Boolean),
+      }));
+      if (source.kind === "part") {
+        summary.append(document.createTextNode(source.title));
+      } else {
+        summary.append(documentLink(members[0].doc.document_id, source.title));
+        const documentDate = members[0].passages[0]?.document_date;
+        const date = documentDate ? new Date(documentDate) : null;
+        if (date && !Number.isNaN(date.getTime())) {
+          const time = el("time", "muted", date.toLocaleDateString("en-GB", {
+            day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+          }));
+          time.dateTime = documentDate;
+          summary.append(time);
+        }
       }
-      const linked = new Set((passage.links || []).map(({ product_id }) => product_id));
+      const linked = new Set(members.flatMap((member) => member.passages)
+        .flatMap((passage) => (passage.links || []).map(({ product_id }) => product_id)));
       if (linked.size) {
         summary.append(el("span", "muted answer-source-links",
           "Linked to: " + Array.from(linked, (id) => titles.get(id) || id).join(", "),
         ));
       }
       entry.append(summary);
-      if (passage.excerpts?.length) {
+      for (const member of members) {
+        if (source.kind === "part") {
+          const line = el("p");
+          line.append(partDocumentLink(member.doc));
+          entry.append(line);
+        }
+        const excerpts = member.passages.flatMap((passage) => passage.excerpts || []);
+        if (!excerpts.length) continue;
         const body = el("div", "answer-excerpts");
         body.tabIndex = 0;
-        for (const excerpt of passage.excerpts) {
+        for (const excerpt of excerpts) {
           const part = el("div", "answer-excerpt");
           renderMarkdownInto(part, excerpt.text);
           body.append(part);
@@ -1545,7 +1594,7 @@
     if (incomplete) return incomplete;
     const products = res.products?.length ?? 0;
     const alternatives = res.alternatives?.length ?? 0;
-    const sources = res.passages?.length ?? 0;
+    const sources = res.sources?.length ?? res.passages?.length ?? 0;
     const counts = [
       products && answerCount(products, "product"),
       alternatives && answerCount(alternatives, "alternative"),
@@ -1587,15 +1636,16 @@
     const reading = el("div", "answer-reading");
     const products = res.products || [];
     const alternatives = res.alternatives || [];
+    const passages = res.passages || [];
+    const byChunk = new Map(passages.map((passage) => [passage.chunk_id, passage]));
+    const sources = res.sources ?? passages.map(answerPassageSource);
     const entries = [...products, ...alternatives].map((card, index) => {
       const article = el("article", "answer-card");
       article.id = "answer-card-" + index;
       article.tabIndex = -1;
-      return { card, article };
+      return { card, article, sources: answerCardSources(card, res.sources, byChunk) };
     });
     const titles = new Map(entries.map(({ card }) => [card.product_id, card.title]));
-    const passages = res.passages || [];
-    const byChunk = new Map(passages.map((passage) => [passage.chunk_id, passage]));
     const boxes = [];
 
     const summary = el("section", "answer-summary");
@@ -1608,10 +1658,10 @@
       const warnings = res.warnings.map((code) => answerWarnings.get(code) || code);
       summary.append(el("p", "answer-warnings muted", "Warnings: " + warnings.join(", ")));
     }
-    reading.append(summary, renderAnswerProducts("Products", entries.slice(0, products.length), byChunk, boxes));
-    if (alternatives.length) reading.append(renderAnswerProducts("Alternatives", entries.slice(products.length), byChunk, boxes));
+    reading.append(summary, renderAnswerProducts("Products", entries.slice(0, products.length), boxes));
+    if (alternatives.length) reading.append(renderAnswerProducts("Alternatives", entries.slice(products.length), boxes));
     if (res.comparison?.rows.length) reading.append(renderAnswerComparison(res.comparison, titles));
-    if (passages.length) reading.append(renderAnswerPassages(passages, titles));
+    if (sources.length) reading.append(renderAnswerSources(sources, byChunk, titles));
 
     const dropped = res.dropped || {};
     const trace = res.trace || {};
