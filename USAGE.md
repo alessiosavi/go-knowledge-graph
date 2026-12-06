@@ -826,9 +826,11 @@ cannot identify one, the sidecar reports an `ambiguous_relation` diagnostic
 with candidate entity indexes for both endpoints. Ingest binds the relation
 when each endpoint has one candidate or all of its candidates share the same
 span, text and document scope. It selects the highest-scoring candidate on
-each side, breaking ties by lowest index. Other ambiguous relations stay
-withheld. Ingest counts both outcomes in `gkg_ambiguous_relations_total`
-with `outcome="bound"` or `outcome="withheld"`.
+each side, breaking ties by lowest index. Matching relation candidates keep
+the highest score. Other ambiguous relations stay withheld. Golden evaluation
+and threshold sweeps apply the same binding before scoring. Ingest counts
+both outcomes in `gkg_ambiguous_relations_total` with `outcome="bound"` or
+`outcome="withheld"`.
 
 The documentation, code, mail, meeting and demo thresholds are tuned on their
 golden sets against the GLiNER sidecar: the highest values on the best F1

@@ -6,18 +6,20 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/extract"
 )
 
-// bindAmbiguousRelations restores relation candidates when each endpoint's
-// mentions identify one entity. Appending preserves the original candidate
-// indexes, and copying keeps the provider's raw replay input intact.
-func bindAmbiguousRelations(result extract.ChunkResult, docScoped map[string]bool) (extract.ChunkResult, int, int) {
+// BindAmbiguousRelations restores relation candidates when each endpoint's
+// mentions identify one entity. It keeps the strongest score for each match
+// while preserving original candidate indexes and the raw provider slices.
+// It returns the result and the counts of bound and withheld diagnostics.
+func BindAmbiguousRelations(result extract.ChunkResult, entities []extract.Label) (extract.ChunkResult, int, int) {
 	if len(result.Diagnostics) == 0 {
 		return result, 0, 0
 	}
+	docScoped := documentScopedLabels(entities)
 	type candidateKey struct {
 		label      string
 		head, tail int
 	}
-	var seen map[candidateKey]struct{}
+	var bestIndex map[candidateKey]int
 	var bound, withheld int
 	result.Diagnostics = slices.DeleteFunc(slices.Clone(result.Diagnostics), func(d extract.Diagnostic) bool {
 		if d.Type != "ambiguous_relation" {
@@ -29,17 +31,24 @@ func bindAmbiguousRelations(result extract.ChunkResult, docScoped map[string]boo
 			withheld++
 			return false
 		}
-		if seen == nil {
+		if bestIndex == nil {
 			result.Candidates = slices.Clone(result.Candidates)
-			seen = make(map[candidateKey]struct{}, len(result.Candidates))
-			for _, c := range result.Candidates {
-				seen[candidateKey{c.Label, c.Head, c.Tail}] = struct{}{}
+			bestIndex = make(map[candidateKey]int, len(result.Candidates))
+			for i, c := range result.Candidates {
+				key := candidateKey{c.Label, c.Head, c.Tail}
+				if best, ok := bestIndex[key]; !ok || c.Score > result.Candidates[best].Score {
+					bestIndex[key] = i
+				}
 			}
 		}
 		key := candidateKey{d.Label, head, tail}
-		if _, ok := seen[key]; !ok {
+		if i, ok := bestIndex[key]; ok {
+			if d.Score > result.Candidates[i].Score {
+				result.Candidates[i].Score = d.Score
+			}
+		} else {
+			bestIndex[key] = len(result.Candidates)
 			result.Candidates = append(result.Candidates, extract.Candidate{Label: d.Label, Head: head, Tail: tail, Score: d.Score})
-			seen[key] = struct{}{}
 		}
 		bound++
 		return true

@@ -30,3 +30,17 @@ func TestAssessReplayBindsAmbiguousRelation(t *testing.T) {
 		t.Errorf("replay modified raw provider slices: candidates = %+v, diagnostics = %+v", backing, raw.Diagnostics)
 	}
 }
+
+func TestAssessReplayKeepsStrongestAmbiguousRelation(t *testing.T) {
+	chunk := graph.Chunk{ID: "catalogue-chunk", Text: ambiguousRelationText}
+	raw := ambiguousRelationFixture(chunk.ID)
+	weak := raw.Diagnostics[0]
+	weak.Score = 0.08
+	raw.Diagnostics = []extract.Diagnostic{weak, raw.Diagnostics[0]}
+	cfg := config.IngestConfig{StoreFloor: 0.15, AssertFloor: 0.5}
+
+	got := AssessReplay(cfg, CheckedPreset{}, graph.Document{ID: "catalogue-doc"}, chunk, raw, "test", WriteMode{Hygiene: true}, true)
+	if len(got.Winners) != 1 || got.Winners[0].Rel != "made_by" || got.Winners[0].Confidence != 0.85 {
+		t.Fatalf("winners = %+v, want one made_by winner at 0.85", got.Winners)
+	}
+}

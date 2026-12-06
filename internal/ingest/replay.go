@@ -50,7 +50,7 @@ type ReplayAssessment struct {
 // selection on a frozen chunk. It needs no pipeline or graph connection.
 func AssessReplay(cfg config.IngestConfig, preset CheckedPreset, doc graph.Document, c graph.Chunk, raw extract.ChunkResult, version string, mode WriteMode, includeWinners bool) ReplayAssessment {
 	docScoped := documentScopedLabels(preset.Entities)
-	resolved, _, _ := bindAmbiguousRelations(raw, docScoped)
+	resolved, _, _ := BindAmbiguousRelations(raw, preset.Entities)
 	var cleaned hygiene.Result
 	var trace hygiene.Trace
 	if mode.Hygiene {

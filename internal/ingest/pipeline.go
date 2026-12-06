@@ -681,7 +681,7 @@ func (p *Pipeline) Process(ctx context.Context, docID string) error {
 		}
 		cleanResults := func(results []extract.ChunkResult) {
 			for _, r := range results {
-				resolved, bound, withheld := bindAmbiguousRelations(r, docScoped)
+				resolved, bound, withheld := BindAmbiguousRelations(r, req.Entities)
 				if p.metrics != nil {
 					p.metrics.AmbiguousRelations(bound, withheld)
 				}
