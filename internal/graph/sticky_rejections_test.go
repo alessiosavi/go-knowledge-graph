@@ -219,3 +219,53 @@ func TestChunkWritesExpireStickyRejections(t *testing.T) {
 	checkIDs(audits, 1, 2)
 	checkIDs(edges, 1)
 }
+
+func TestPutChunksExpiresRejectionsOnRestoredVersion(t *testing.T) {
+	st := graphtest.Store(t)
+	uri := os.Getenv(graphtest.URIEnv)
+	ctx := t.Context()
+	source := uniqueSource(t)
+	original := testUpsert(t, st, "file", source, "hash-a")
+	replacement := testUpsert(t, st, "file", source, "hash-b")
+	t.Cleanup(func() {
+		for _, id := range []string{original.ID, replacement.ID} {
+			if err := st.DeleteDocument(context.Background(), id); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	chunks := []graph.Chunk{{Seq: 0, Text: "Dravin coat by Kelmora Atelier.", Hash: "chunk-hash-a"}}
+	if err := st.PutChunks(ctx, original.ID, chunks); err != nil {
+		t.Fatal(err)
+	}
+	chunkID := graph.ChunkID(original.ID, 0)
+	if err := st.WriteFactAudit(ctx, graph.FactAudit{
+		HeadKey: "dravin coat", Rel: "made_by", TailKey: "kelmora atelier",
+		DocID: original.ID, ChunkID: chunkID, JudgeVerdict: "refuted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Supersede(ctx, original.ID, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	chunkCount := fmt.Sprintf("MATCH (c:Chunk {id: '%s'}) RETURN count(c) AS n", chunkID)
+	auditCount := fmt.Sprintf("MATCH (r:RejectedFact {doc_id: '%s', chunk_id: '%s'}) RETURN count(r) AS n", original.ID, chunkID)
+	if n := rawCount(t, uri, chunkCount); n != 0 {
+		t.Fatalf("superseded chunk count = %d, want 0", n)
+	}
+	if n := rawCount(t, uri, auditCount); n != 1 {
+		t.Fatalf("superseded chunk audit count = %d, want 1", n)
+	}
+	if restored := testUpsert(t, st, "file", source, "hash-a"); restored.Noop || restored.ID != original.ID {
+		t.Fatalf("restore returned %+v, want reprocessing of %s", restored, original.ID)
+	}
+	if err := st.PutChunks(ctx, original.ID, chunks); err != nil {
+		t.Fatal(err)
+	}
+	if n := rawCount(t, uri, chunkCount); n != 1 {
+		t.Errorf("restored chunk count = %d, want 1", n)
+	}
+	if n := rawCount(t, uri, auditCount); n != 0 {
+		t.Errorf("restored chunk audit count = %d, want 0", n)
+	}
+}

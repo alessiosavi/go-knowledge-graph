@@ -351,17 +351,20 @@ func (s *Store) PutChunks(ctx context.Context, docID string, chunks []Chunk) err
 			return nil
 		}
 		params := map[string]any{"docID": docID, "chunks": rows}
+		// Superseded versions can retain audits after their chunks are deleted.
 		if err := txRun(ctx, tx, `
 UNWIND $chunks AS c
-MATCH (ch:Chunk {id: c.id})
-WHERE CASE WHEN coalesce(ch.hash, '') <> '' AND c.hash <> '' THEN ch.hash <> c.hash
+OPTIONAL MATCH (ch:Chunk {id: c.id})
+WITH c, ch
+WHERE CASE WHEN ch IS NULL THEN true
+           WHEN coalesce(ch.hash, '') <> '' AND c.hash <> '' THEN ch.hash <> c.hash
            ELSE coalesce(ch.text, '') <> c.text END
-WITH collect(ch.id) AS changed
-WHERE size(changed) > 0
+WITH collect(c.id) AS expired
+WHERE size(expired) > 0
 MATCH (rf:RejectedFact {doc_id: $docID})
-WHERE rf.chunk_id IN changed
+WHERE rf.chunk_id IN expired
 DELETE rf`, params); err != nil {
-			return fmt.Errorf("graph: clear rejections on changed chunks: %w", err)
+			return fmt.Errorf("graph: clear rejections on changed or missing chunks: %w", err)
 		}
 		if err := txRun(ctx, tx, `
 MATCH (d:Document {id: $docID})
