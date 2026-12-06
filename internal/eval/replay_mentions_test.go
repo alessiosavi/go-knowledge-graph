@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/extract"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/ingest"
 )
 
@@ -143,6 +145,50 @@ func TestReplayMentionsWriteChunk(t *testing.T) {
 	if got := m.trailerCounts(); got != want {
 		t.Errorf("trailer counts = %+v, want %+v", got, want)
 	}
+}
+
+func TestReplayMentionsPreservesRawScoreForBoundRelation(t *testing.T) {
+	text := ambiguousProductName + " by " + ambiguousBrandName + "."
+	doc := graph.Document{ID: "doc"}
+	chunk := graph.Chunk{ID: "root", DocID: doc.ID, Text: text}
+	provider := &ambiguousRelationProvider{}
+	results, err := provider.Extract(t.Context(), extract.Request{
+		Chunks: []extract.RequestChunk{{ID: chunk.ID, Text: chunk.Text}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := results[0]
+	raw.Candidates = []extract.Candidate{{Label: "made_by", Head: 0, Tail: 2, Score: 0.08}}
+	cfg := config.IngestConfig{StoreFloor: 0.15, AssertFloor: 0.5}
+	assessed := ingest.AssessReplay(cfg, ingest.CheckedPreset{}, doc, chunk, raw, "test", ingest.WriteMode{Hygiene: true}, false)
+	if len(assessed.Occurrences) != 1 {
+		t.Fatalf("prediction occurrences = %+v, want one", assessed.Occurrences)
+	}
+	if got := assessed.Occurrences[0]; got.Relation != "made_by" || got.Score != 0.85 {
+		t.Errorf("prediction occurrence = %+v, want made_by at 0.85", got)
+	}
+
+	var output bytes.Buffer
+	m := replayMentions{enc: json.NewEncoder(&output)}
+	assessment := replayAssessment{raw: raw, ReplayAssessment: assessed}
+	if err := m.writeChunk(sampleDocument{DocID: doc.ID}, sampleChunk{ChunkID: chunk.ID}, assessment, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The chunk and its three entity rows precede the relation rows.
+	rows := bytes.SplitN(output.Bytes(), []byte("\n"), 5)
+	if len(rows) != 5 {
+		t.Fatalf("missing relation rows in mentions output:\n%s", output.Bytes())
+	}
+	assertReplayMentionsRows(t, rows[4],
+		`{"type":"relation","chunk_id":"root","index":0,"label":"made_by","score":0.08,
+		  "head":{"index":0,"start":0,"end":11,"label":"product"},
+		  "tail":{"index":2,"start":15,"end":30,"label":"brand"},
+		  "disposition":"kept","low_confidence":false,"stored_winner":true}`,
+		`{"type":"ambiguous_relation","chunk_id":"root","index":0,"label":"made_by","score":0.85,
+		  "head_candidates":[{"index":0,"start":0,"end":11,"label":"product"}],
+		  "tail_candidates":[{"index":1,"start":15,"end":30,"label":"organization"},{"index":2,"start":15,"end":30,"label":"brand"}]}`,
+	)
 }
 
 func TestReplayMentionsFailedBorrow(t *testing.T) {

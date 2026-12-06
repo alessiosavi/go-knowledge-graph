@@ -1026,7 +1026,9 @@ The file uses the following JSONL rows.
   `chunk_id`, `index`, `label`, `score`, `head` and `tail` (each with
   `index`, `start`, `end`, and `label`), `disposition` (`kept`,
   `floor:store_floor`, or `hygiene:<rule>`), `low_confidence`, and
-  `stored_winner`.
+  `stored_winner`. The `score` is the raw provider score, and `disposition`
+  and `stored_winner` come from the assessed occurrence, which uses the
+  strongest matching bound score when binding raises the candidate's score.
 - `ambiguous_relation` rows follow relations and have `type` set to
   `"ambiguous_relation"`. They carry `chunk_id`, `index`, `label`, `score`,
   `head_candidates`, and `tail_candidates`. The `index` is the diagnostic's

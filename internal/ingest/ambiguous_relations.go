@@ -9,6 +9,9 @@ import (
 // BindAmbiguousRelations restores relation candidates when each endpoint's
 // mentions identify one entity. It keeps the strongest score for each match
 // while preserving original candidate indexes and the raw provider slices.
+// Replay -mentions relation rows retain the raw provider score and take their
+// disposition and stored-winner flag from the assessed occurrence, which uses
+// the strongest matching bound score when binding raises the candidate's score.
 // It returns the result and the counts of bound and withheld diagnostics.
 func BindAmbiguousRelations(result extract.ChunkResult, entities []extract.Label) (extract.ChunkResult, int, int) {
 	if len(result.Diagnostics) == 0 {
