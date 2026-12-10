@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
@@ -25,10 +26,7 @@ type AnswerContext struct {
 	History    []HistoryTurn `json:"history,omitempty"`
 }
 
-type HistoryTurn struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
-}
+type HistoryTurn = conversation.HistoryTurn
 
 type answerOutcome string
 

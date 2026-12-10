@@ -140,11 +140,20 @@ func (s *Server) Handler() http.Handler {
 
 const ResponsesPath = "/v1/agent/responses"
 
+func isResponsesRequest(method, path string) bool {
+	if path == ResponsesPath {
+		return method == http.MethodPost || method == http.MethodDelete
+	}
+	id, ok := strings.CutPrefix(path, ResponsesPath+"/")
+	return ok && id != "" && !strings.Contains(id, "/") &&
+		(method == http.MethodGet || method == http.MethodHead || method == http.MethodDelete)
+}
+
 func (s *Server) withResponseCaller(next http.Handler) http.Handler {
 	key := s.cfg.Server.EdgeAssertionKey
 	configured := key != "" && key != s.cfg.Server.APIKey
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == ResponsesPath {
+		if isResponsesRequest(r.Method, r.URL.Path) {
 			identity := obs.ResponsePrincipal{Name: "direct", Source: obs.ResponseCallerDirect}
 			assertion := r.Header.Values("X-Gkg-Edge-Assertion")
 			caller := r.Header.Values("X-Gkg-Caller")

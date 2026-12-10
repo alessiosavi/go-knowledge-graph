@@ -1066,3 +1066,39 @@ func TestAgentLogMode(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentStateConfig(t *testing.T) {
+	for _, name := range []string{"GKG_AGENT_STATE", "GKG_AGENT_STATE_HOT_MB", "GKG_AGENT_STATE_RETENTION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaults, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults.Agent.State != config.AgentStateOff || defaults.Agent.StateHotMB != 64 || defaults.Agent.StateRetention != 720*time.Hour {
+		t.Fatalf("unexpected state defaults: %+v", defaults.Agent)
+	}
+	t.Setenv("GKG_AGENT_STATE", "memory")
+	t.Setenv("GKG_AGENT_STATE_HOT_MB", "32")
+	t.Setenv("GKG_AGENT_STATE_RETENTION", "48h")
+	cfg, err := config.Load("")
+	if err != nil || cfg.Agent.State != config.AgentStateMemory || cfg.Agent.StateHotMB != 32 || cfg.Agent.StateRetention != 48*time.Hour {
+		t.Fatalf("unexpected configured state: %+v (%v)", cfg.Agent, err)
+	}
+	for _, tc := range []struct{ key, value, detail string }{
+		{"GKG_AGENT_STATE", "sqlite", "sqlite is unavailable"},
+		{"GKG_AGENT_STATE", "invalid", "must be off, memory or sqlite"},
+		{"GKG_AGENT_STATE_HOT_MB", "0", "GKG_AGENT_STATE_HOT_MB"},
+		{"GKG_AGENT_STATE_RETENTION", "-1h", "GKG_AGENT_STATE_RETENTION"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), tc.detail) {
+				t.Fatalf("expected config error containing %q, got %v", tc.detail, err)
+			}
+		})
+	}
+}

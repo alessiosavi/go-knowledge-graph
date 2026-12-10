@@ -9,6 +9,7 @@ type responseRunState struct {
 	executed         int
 	calls            []EvidenceItem
 	usage            *responseUsage
+	conversation     *responseConversation
 }
 
 type responseUsage struct {

@@ -2,8 +2,7 @@ package agent
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -34,6 +33,9 @@ type responseHTTPRequest struct {
 	MaxProducts        json.RawMessage      `json:"max_products"`
 	MaxToolCalls       json.RawMessage      `json:"max_tool_calls"`
 	Generation         *responseGeneration  `json:"generation"`
+
+	previousID string
+	userKey    string
 }
 
 // These defined types use the strict decoder without the v1 unmarshaling methods.
@@ -54,7 +56,7 @@ func (c *responseHTTPContext) answerContext() *answerHTTPContext {
 
 var responseUserKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
-// ResponsesHandler serves the stateless, domain-scoped Responses route.
+// ResponsesHandler creates a domain-scoped response.
 func (s *Server) ResponsesHandler() http.Handler {
 	return s.loggedHTTPAsk(obs.AgentRouteResponses, func(w http.ResponseWriter, r *http.Request) error {
 		started := time.Now()
@@ -68,11 +70,11 @@ func (s *Server) ResponsesHandler() http.Handler {
 		if !ok {
 			return errAskRejected
 		}
-		if err := req.validate(s.generationCapabilities()); err != nil {
+		if err := req.validate(s.generationCapabilities(), s.conversations != nil); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
 		}
-		if bytes.Equal(req.Store, []byte("true")) {
+		if s.conversations == nil && bytes.Equal(req.Store, []byte("true")) {
 			writeError(w, http.StatusBadRequest, "store_unavailable", "responses are stateless in this release")
 			return errAskRejected
 		}
@@ -96,22 +98,29 @@ func (s *Server) ResponsesHandler() http.Handler {
 		if req.InstructionsMode != nil {
 			state.instructionsMode = *req.InstructionsMode
 		}
-		if includes["usage"] {
+		ctx := r.Context()
+		if s.conversations != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, s.timeout)
+			defer cancel()
+			if err := s.prepareResponseConversation(w, ctx, req, &state); err != nil {
+				return err
+			}
+		}
+		saving := state.conversation != nil && state.conversation.save
+		if saving || includes["usage"] {
 			state.usage = new(responseUsage)
 		}
-		if includes["tool_calls"] {
+		if saving || includes["tool_calls"] {
 			state.calls = []EvidenceItem{}
 		}
-		result, err := s.executeHTTPAnswer(w, r.Context(), AnswerRequest{
+		result, err := s.executeHTTPAnswer(w, ctx, AnswerRequest{
 			Question: req.Input, Domain: req.Domain, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
 		}, req.Context.answerContext(), &state, started)
 		if err != nil {
 			return err
 		}
-		var conversationID [12]byte
-		rand.Read(conversationID[:])
-		return writeJSON(w, http.StatusOK, projectResponse(result.answer, log.ID, "conv_"+hex.EncodeToString(conversationID[:]), started.Unix(),
-			result.requested, result.resolved, includes, state))
+		return s.writeCreatedResponse(w, ctx, req, result, state, includes, started)
 	})
 }
 
@@ -157,7 +166,7 @@ func rejectResponseNulls(body []byte) error {
 	}
 }
 
-func (r responseHTTPRequest) validate(caps generationCapabilities) error {
+func (r *responseHTTPRequest) validate(caps generationCapabilities, stateEnabled bool) error {
 	switch {
 	case strings.TrimSpace(r.Input) == "" || utf8.RuneCountInString(r.Input) > 8000:
 		return errors.New("input must be a nonblank string of at most 8000 characters")
@@ -169,14 +178,18 @@ func (r responseHTTPRequest) validate(caps generationCapabilities) error {
 		return fmt.Errorf("instructions may be at most %d bytes", maxCallerInstructionsBytes)
 	case r.InstructionsMode != nil && *r.InstructionsMode != instructionsAppend && *r.InstructionsMode != instructionsReplace:
 		return errors.New("instructions_mode must be append or replace")
-	case r.PreviousResponseID != nil:
+	case r.PreviousResponseID != nil && !stateEnabled:
 		return errors.New("previous_response_id is not supported yet")
 	case r.Store != nil && !bytes.Equal(r.Store, []byte("true")) && !bytes.Equal(r.Store, []byte("false")):
 		return errors.New("store must be a boolean")
 	}
+	if r.PreviousResponseID != nil {
+		if err := json.Unmarshal(r.PreviousResponseID, &r.previousID); err != nil || strings.TrimSpace(r.previousID) == "" {
+			return errors.New("previous_response_id must be a nonblank string")
+		}
+	}
 	if r.User != nil {
-		var user string
-		if err := json.Unmarshal(r.User, &user); err != nil || !responseUserKey.MatchString(user) {
+		if err := json.Unmarshal(r.User, &r.userKey); err != nil || !responseUserKey.MatchString(r.userKey) {
 			return errors.New("user must be 1 to 128 characters from A-Z, a-z, 0-9, '.', '_', ':' or '-'")
 		}
 	}

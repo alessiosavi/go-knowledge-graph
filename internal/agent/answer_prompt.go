@@ -73,10 +73,14 @@ func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, a
 		}
 	}
 	if response := answer.responses; response != nil {
+		ref, err := s.responseReference(ctx, answer, catalogue)
+		if err != nil {
+			return nil, "", err
+		}
 		prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
 			input: question, instructions: response.instructions, mode: response.instructionsMode,
 			maxProducts: answer.maxProducts, callLimit: callLimit,
-			reference: responsePromptReference{context: answer.conversation, catalogue: catalogue},
+			reference: ref,
 		})
 		return prompt.messages, prompt.finalSystem, err
 	}

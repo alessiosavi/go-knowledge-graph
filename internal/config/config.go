@@ -201,29 +201,37 @@ const (
 	AgentLogFull      = "full"
 )
 
+const (
+	AgentStateOff    = "off"
+	AgentStateMemory = "memory"
+)
+
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
 // POST /v1/agent/ask. Disabled by default; the endpoint answers 501 while
 // disabled and the web UI hides its ask panel.
 type AgentConfig struct {
-	Auth              string   `yaml:"auth"`
-	Temperature       *float64 `yaml:"temperature"`
-	MaxTokens         *int     `yaml:"max_tokens"`
-	ReasoningEfforts  []string `yaml:"reasoning_efforts"`
-	TopKEnabled       bool     `yaml:"top_k_enabled"`
-	Enabled           bool     `yaml:"enabled"`
-	AnswerEnabled     bool     `yaml:"answer_enabled"`
-	AnswerMaxProducts int      `yaml:"answer_max_products"`
-	Stream            bool     `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
-	BaseURL           string   `yaml:"base_url"`
-	APIKey            string   `yaml:"api_key"`
-	Model             string   `yaml:"model"`
-	Log               string   `yaml:"log"`
-	MaxSteps          int      `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
-	MaxCallsPerStep   int      `yaml:"max_calls_per_step"`
-	MaxToolCalls      int      `yaml:"max_tool_calls"`
-	TimeoutS          int      `yaml:"timeout_s"`         // whole-ask budget in seconds
-	ContextBudgetKB   int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
-	SearchProducts    int      `yaml:"search_products"`   // product slots in mixed search before applying the result limit
+	Auth              string        `yaml:"auth"`
+	Temperature       *float64      `yaml:"temperature"`
+	MaxTokens         *int          `yaml:"max_tokens"`
+	ReasoningEfforts  []string      `yaml:"reasoning_efforts"`
+	TopKEnabled       bool          `yaml:"top_k_enabled"`
+	Enabled           bool          `yaml:"enabled"`
+	AnswerEnabled     bool          `yaml:"answer_enabled"`
+	AnswerMaxProducts int           `yaml:"answer_max_products"`
+	Stream            bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
+	BaseURL           string        `yaml:"base_url"`
+	APIKey            string        `yaml:"api_key"`
+	Model             string        `yaml:"model"`
+	State             string        `yaml:"state"`
+	StateHotMB        int           `yaml:"state_hot_mb"`
+	StateRetention    time.Duration `yaml:"state_retention"`
+	Log               string        `yaml:"log"`
+	MaxSteps          int           `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
+	MaxCallsPerStep   int           `yaml:"max_calls_per_step"`
+	MaxToolCalls      int           `yaml:"max_tool_calls"`
+	TimeoutS          int           `yaml:"timeout_s"`         // whole-ask budget in seconds
+	ContextBudgetKB   int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
+	SearchProducts    int           `yaml:"search_products"`   // product slots in mixed search before applying the result limit
 
 	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
@@ -388,6 +396,9 @@ func defaults() Config {
 			Stream:            true,
 			BaseURL:           DefaultAgentBaseURL,
 			Model:             DefaultAgentModel,
+			State:             AgentStateOff,
+			StateHotMB:        64,
+			StateRetention:    720 * time.Hour,
 			Log:               AgentLogCalls,
 			MaxSteps:          6,
 			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
@@ -451,6 +462,19 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.SearchProducts < 1 || cfg.Agent.SearchProducts > 20 {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
+	}
+	switch cfg.Agent.State {
+	case AgentStateOff, AgentStateMemory:
+	case "sqlite":
+		return Config{}, errors.New("config: GKG_AGENT_STATE=sqlite is unavailable in this release")
+	default:
+		return Config{}, errors.New("config: GKG_AGENT_STATE must be off, memory or sqlite")
+	}
+	if cfg.Agent.StateHotMB <= 0 || cfg.Agent.StateHotMB > int(^uint(0)>>1)>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_HOT_MB must be a positive number of MiB")
+	}
+	if cfg.Agent.StateRetention <= 0 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_RETENTION must be a positive duration")
 	}
 	switch cfg.Agent.Log {
 	case AgentLogOff, AgentLogCalls, AgentLogFull:

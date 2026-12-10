@@ -20,6 +20,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
 	"github.com/alessiosavi/go-knowledge-graph/internal/markdown"
@@ -158,13 +159,14 @@ type graphStore interface {
 
 // Server owns the ask loop and its HTTP surface.
 type Server struct {
-	cfg      config.Config
-	store    graphStore
-	emb      search.QueryEmbedder
-	llm      *client
-	maxSteps int
-	timeout  time.Duration
-	metrics  *obs.Metrics
+	cfg           config.Config
+	store         graphStore
+	emb           search.QueryEmbedder
+	llm           *client
+	maxSteps      int
+	timeout       time.Duration
+	metrics       *obs.Metrics
+	conversations conversation.ConversationStore
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search

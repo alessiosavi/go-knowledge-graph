@@ -16,6 +16,7 @@ services:
   gkg:
     environment:
       GKG_AGENT_ANSWER_ENABLED: "true"
+      GKG_AGENT_STATE: memory
       # Leave time for the held renewal stream and expire before the stub delay.
       GKG_AGENT_TIMEOUT_S: &agent_timeout "20"
     depends_on:
