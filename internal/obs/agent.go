@@ -3,13 +3,16 @@ package obs
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/alessiosavi/GoGPUtils/redact"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
 )
@@ -59,8 +62,7 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 			l.model = config.DefaultAgentModel
 		}
 		l.refused = make(map[string]int)
-		l.credentials = []string{cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.Password, cfg.Extractor.OpenAI.APIKey,
-			cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey}
+		l.credentials = configuredAgentLogCredentials(cfg)
 		l.redact = agentLogRedactor(l.credentials...)
 	}
 	return context.WithValue(ctx, agentAskKey{}, l), l
@@ -72,6 +74,43 @@ func AgentAsk(ctx context.Context) *AgentAskLog {
 }
 
 func (l *AgentAskLog) enabled() bool { return l != nil && l.logger != nil }
+
+func configuredAgentLogCredentials(cfg config.Config) []string {
+	secrets := []string{
+		cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.User, cfg.Memgraph.Password,
+		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey,
+	}
+	for _, endpoint := range []string{
+		cfg.Memgraph.URI, cfg.Agent.BaseURL, cfg.Judge.BaseURL, cfg.Extractor.OpenAI.BaseURL,
+		cfg.Extractor.Sidecar.URL, cfg.Embedder.BaseURL, cfg.Embedder.QueryFURL,
+		cfg.Embedder.ProductFURL, cfg.Converter.URL,
+	} {
+		u, _ := url.Parse(endpoint)
+		secrets = appendURLCredentials(secrets, u)
+	}
+	proxy, _ := cfg.Ingest.FetchProxyURL()
+	return appendURLCredentials(secrets, proxy)
+}
+
+func appendURLCredentials(secrets []string, u *url.URL) []string {
+	if u == nil {
+		return secrets
+	}
+	if u.User != nil {
+		user := u.User.Username()
+		password, _ := u.User.Password()
+		if user != "" || password != "" {
+			basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+			secrets = append(secrets, user, password, basic)
+		}
+	}
+	for name, values := range u.Query() {
+		if strings.EqualFold(name, "key") || redact.IsSecretKey(name) {
+			secrets = append(secrets, values...)
+		}
+	}
+	return secrets
+}
 
 // agentLogRedactor also recognizes credentials escaped inside logged JSON text.
 func agentLogRedactor(secrets ...string) func(string) string {
@@ -107,12 +146,15 @@ func (l *AgentAskLog) Question(question, domain string) {
 }
 
 // NextStep counts tool-requesting model turns, including a fallback plan.
+// A zero limit leaves the budget state alone for calls on a tools-less turn.
 func (l *AgentAskLog) NextStep(maxSteps int) int {
 	if !l.enabled() {
 		return 0
 	}
 	l.steps++
-	l.stepBudget = l.steps >= maxSteps
+	if maxSteps > 0 {
+		l.stepBudget = l.steps >= maxSteps
+	}
 	return l.steps
 }
 

@@ -402,9 +402,10 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				raw = json.RawMessage(`{"error":"unencodable tool result"}`)
 			}
 			call.ResultBytes = len(raw)
+			call.Truncated = call.ResultBytes > toolResultCap
 			if answer != nil {
 				answer.Tools = append(answer.Tools, tc.Function.Name)
-				if len(raw) > toolResultCap {
+				if call.Truncated {
 					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
 				} else if err == nil && encErr == nil {
 					answer.Seen.record(tc.Function.Name, result)
@@ -419,7 +420,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				ev = append(ev, item)
 			}
 			copy := transcriptResult(raw)
-			call.Err, call.Truncated, call.Result = errors.Join(err, encErr), len(raw) > toolResultCap, copy
+			call.Err, call.Result = errors.Join(err, encErr), copy
 			log.ToolCall(ctx, call)
 			s.observeEvalEvidence(ctx, item, copy)
 			transcriptBytes += len(copy)
@@ -621,6 +622,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	if err != nil {
 		return AskResponse{}, err
 	}
+	logFinalToolRefusals(ctx, reply.ToolCalls)
 	return loopResponse(ctx, nil, reply, ev, 1), nil
 }
 
@@ -667,6 +669,7 @@ func (s *Server) contextBudgetReached(transcriptBytes int) bool {
 // deadline. Ordinary provider failures fall back to the bounded notice.
 func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []EvidenceItem, steps int, emit func(streamEvent) error) (AskResponse, error) {
 	reply, err := s.runTurn(ctx, req, emit)
+	logFinalToolRefusals(ctx, reply.ToolCalls)
 	if ctx.Err() != nil {
 		return AskResponse{}, ctx.Err()
 	}
@@ -695,6 +698,24 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 		return answerResponse("", ev, steps), nil
 	}
 	return loopResponse(ctx, answer, reply, ev, steps), nil
+}
+
+func logFinalToolRefusals(ctx context.Context, calls []toolCall) {
+	if len(calls) == 0 {
+		return
+	}
+	log := obs.AgentAsk(ctx)
+	step := log.NextStep(0)
+	if step == 0 {
+		return
+	}
+	err := errors.New("tool not available in final turn")
+	for i, call := range calls {
+		log.ToolCall(ctx, obs.AgentToolCall{
+			Step: step, Call: i + 1, Tool: call.Function.Name, Arguments: call.Function.Arguments,
+			Err: err, Refused: obs.RefusedToolNotAllowed,
+		})
+	}
 }
 
 type domainScopeKey struct{}

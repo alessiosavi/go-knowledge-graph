@@ -1,0 +1,74 @@
+package obs
+
+import (
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+)
+
+type agentLogSize struct{ lines, appBytes, dockerBytes int }
+
+func (s *agentLogSize) Write(line []byte) (int, error) {
+	record, err := json.Marshal(struct {
+		Log    string `json:"log"`
+		Stream string `json:"stream"`
+		Time   string `json:"time"`
+	}{string(line), "stderr", "2026-12-10T12:34:56.123456789Z"})
+	if err != nil {
+		return 0, err
+	}
+	s.lines++
+	s.appBytes += len(line)
+	s.dockerBytes += len(record) + 1
+	return len(line), nil
+}
+
+func TestAgentAskLogFixtureSizes(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, profile := range []struct {
+		name        string
+		turns       int
+		calls       int
+		resultBytes int
+	}{
+		{"representative", 2, 5, 2 << 10},
+		{"large", 30, 16, 32 << 10},
+	} {
+		const prefix = `{"chunks":[{"id":"lamp-product-page","text":"`
+		const suffix = `"}]}`
+		const text = "This floor lamp has a brushed steel base, an adjustable warm LED head, and a foot switch. "
+		bodyBytes := profile.resultBytes - len(prefix) - len(suffix)
+		result := prefix + strings.Repeat(text, bodyBytes/len(text)+1)[:bodyBytes] + suffix
+		for _, mode := range []string{config.AgentLogCalls, config.AgentLogFull} {
+			t.Run(profile.name+"/"+mode, func(t *testing.T) {
+				var size agentLogSize
+				slog.SetDefault(LogTo(&size))
+				var cfg config.Config
+				cfg.Agent.Log, cfg.Agent.Model, cfg.Agent.APIKey = mode, "fixture-model", "fixture-credential"
+				ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
+				ask.Question("Which adjustable floor lamp has a brushed steel base and a warm light for reading?", "fixture.example")
+				for range profile.turns {
+					step := ask.NextStep(30)
+					for i := 1; i <= profile.calls; i++ {
+						ask.ToolCall(ctx, AgentToolCall{
+							Step: step, Call: i, Tool: "search",
+							Arguments: `{"query":"brushed steel adjustable floor lamp","kind":"product","limit":5}`,
+							Duration:  125 * time.Millisecond, Result: result, ResultBytes: len(result),
+						})
+					}
+				}
+				ask.Answer("The brushed steel floor lamp fits: it has an adjustable warm LED head and a foot switch.", "answered")
+				ask.Finish(ctx, nil)
+				if size.lines != profile.turns*profile.calls+1 || size.dockerBytes <= size.appBytes {
+					t.Fatalf("unexpected fixture log counts: %+v", size)
+				}
+				t.Logf("%d log lines, %d app bytes/ask, %d modeled json-file bytes/ask", size.lines, size.appBytes, size.dockerBytes)
+			})
+		}
+	}
+}

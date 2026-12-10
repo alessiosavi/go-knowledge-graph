@@ -1124,6 +1124,32 @@ func TestAWSComposeEffectiveValues(t *testing.T) {
 		}
 	}
 }
+
+func TestAWSBoxEnvEmptyLogRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name, size, files, wantSize, wantFiles string
+	}{
+		{"both_empty", "", "", "50m", "10"},
+		{"empty_size", "", "5", "50m", "5"},
+		{"empty_files", "64m", "", "64m", "10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAWS(t)
+			h.write("source.env", "GKG_LOG_MAX_SIZE="+tc.size+"\nGKG_LOG_MAX_FILE="+tc.files+"\n")
+			h.ok("make-box-env.sh")
+			env := h.read("secrets.env")
+			if !strings.Contains(env, "GKG_LOG_MAX_SIZE="+tc.wantSize+"\n") || !strings.Contains(env, "GKG_LOG_MAX_FILE="+tc.wantFiles+"\n") {
+				t.Error("generated box env has the wrong log rotation")
+			}
+			model := renderCompose(t, filepath.Join(h.dir, "secrets.env"))
+			options := model.Services["gkg"].Logging.Options
+			if options["max-size"] != tc.wantSize || options["max-file"] != tc.wantFiles {
+				t.Errorf("rendered GKG log rotation = %s × %s, want %s × %s", options["max-size"], options["max-file"], tc.wantSize, tc.wantFiles)
+			}
+		})
+	}
+}
+
 func TestAWSDeployLogin(t *testing.T) {
 	for _, real := range []string{"0", "1"} {
 		h := newAWS(t)

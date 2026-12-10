@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -333,6 +335,185 @@ func TestAgentAskLogContextBudget(t *testing.T) {
 		"step_budget_reached": false, "context_budget_reached": true,
 		"refused_context_budget": float64(1), "tool_calls": float64(2),
 	})
+}
+
+func TestAgentAskLogConfiguredCredentials(t *testing.T) {
+	logs := captureAskLogs(t)
+	cfg := enabledCfg("")
+	const user, password = "proxy-fixture<User>", "proxy-fixture\"Password\\"
+	proxy := url.URL{Scheme: "http", Host: "proxy.example", User: url.UserPassword(user, password)}
+	cfg.Ingest.FetchProxy = proxy.String()
+	cfg.Server.APIKey = "fixture-server-key"
+	cfg.Agent.APIKey = "fixture-agent-key"
+	cfg.Memgraph.User = "fixture-graph-user"
+	cfg.Memgraph.Password = "fixture-graph-password"
+	cfg.Extractor.OpenAI.APIKey = "fixture-extractor-key"
+	cfg.Embedder.APIKey = "fixture-embedder-key"
+	cfg.Converter.APIKey = "fixture-converter-key"
+	cfg.Judge.APIKey = "fixture-judge-key"
+	cfg.Judge.BaseURL = "https://example.com/v1?api_key=fixture-judge-url-key&region=fixture-region"
+	basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+	secrets := []string{user, password, basic, cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.User, cfg.Memgraph.Password,
+		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey, "fixture-judge-url-key"}
+	type fixtureArguments struct {
+		Values []string `json:"values"`
+		Region string   `json:"region"`
+	}
+	args, err := json.Marshal(fixtureArguments{Values: secrets, Region: "fixture-region"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := newLLMStub(t, toolCallReply("first", "list_features", string(args)), contentReply(proxy.String()))
+	cfg.Agent.BaseURL = stub.srv.URL
+	s := NewServer(cfg, nil, nil)
+	s.store = &askLogStore{}
+	question := "Find a lamp. " + strings.Join(secrets, " ")
+	body, _ := json.Marshal(AskRequest{Question: question})
+	rr := postAsk(t, s.AskHandler(), string(body))
+	asks := logRecords(t, logs.String(), "agent ask")
+	calls := logRecords(t, logs.String(), "agent tool call")
+	if rr.Code != 200 || len(asks) != 1 || len(calls) != 1 {
+		t.Fatalf("status = %d, ask lines = %d, tool lines = %d", rr.Code, len(asks), len(calls))
+	}
+	var loggedArgs fixtureArguments
+	if err := json.Unmarshal([]byte(calls[0]["arguments"].(string)), &loggedArgs); err != nil {
+		t.Fatal("redacted arguments are invalid JSON")
+	}
+	if len(loggedArgs.Values) != len(secrets) {
+		t.Fatal("redaction changed the structure of the tool arguments")
+	}
+	for i, secret := range secrets {
+		if strings.Contains(asks[0]["question"].(string), secret) || strings.Contains(loggedArgs.Values[i], secret) {
+			t.Errorf("configured credential %d leaked", i)
+		}
+	}
+	if loggedArgs.Region != "fixture-region" {
+		t.Error("redaction changed an ordinary URL parameter")
+	}
+	if answer := asks[0]["answer"].(string); strings.Contains(answer, proxy.User.String()) || !strings.Contains(answer, "@proxy.example") {
+		t.Error("redaction did not preserve the proxy host while masking URL userinfo")
+	}
+}
+
+func TestAgentAskLogPreservesLiteralRedacted(t *testing.T) {
+	logs := captureAskLogs(t)
+	stub := newLLMStub(t, contentReply("The label says REDACTED."))
+	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+	rr := postAsk(t, s.AskHandler(), `{"question":"Does the label say REDACTED? My example is sekret-key."}`)
+	records := logRecords(t, logs.String(), "agent ask")
+	if rr.Code != 200 || len(records) != 1 {
+		t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
+	}
+	if question := records[0]["question"].(string); !strings.HasPrefix(question, "Does the label say REDACTED? My example is ") || strings.Contains(question, "sekret-key") {
+		t.Errorf("question did not preserve shopper text and redact the credential: %q", question)
+	}
+	if records[0]["answer"] != "The label says REDACTED." {
+		t.Errorf("answer = %q", records[0]["answer"])
+	}
+}
+
+func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
+	final := toolCallsReply(
+		scriptedCall{"final1", "list_features", `{"query":"one"}`},
+		scriptedCall{"final2", "search", `{"query":"two"}`},
+	)
+	for _, path := range []string{"budget", "plan"} {
+		t.Run(path, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			replies := []stubResponse{toolCallReply("first", "list_features", "{}"), final}
+			if path == "plan" {
+				replies = []stubResponse{
+					{status: http.StatusBadRequest},
+					contentReply(`{"tool_calls":[{"name":"list_features","arguments":{}}]}`),
+					final,
+				}
+			}
+			stub := newLLMStub(t, replies...)
+			cfg := enabledCfg(stub.srv.URL)
+			if path == "budget" {
+				cfg.Agent.MaxSteps = 1
+			}
+			s := NewServer(cfg, nil, nil)
+			s.store = &askLogStore{}
+			rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)
+			var response AskResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if rr.Code != 200 || response.Answer != NoAnswerText || len(response.Evidence) != 1 || response.Steps != 1 {
+				t.Fatalf("status = %d, unexpected response: %+v", rr.Code, response)
+			}
+			if request := stub.requests[len(stub.requests)-1]; request["tools"] != nil {
+				t.Fatal("final request included tools")
+			}
+			calls := logRecords(t, logs.String(), "agent tool call")
+			asks := logRecords(t, logs.String(), "agent ask")
+			if len(calls) != 3 || len(asks) != 1 {
+				t.Fatalf("tool lines = %d, ask lines = %d", len(calls), len(asks))
+			}
+			for i, tool := range []string{"list_features", "search"} {
+				wantLogFields(t, calls[i+1], map[string]any{
+					"step": float64(2), "call": float64(i + 1), "tool": tool,
+					"arguments": `{"query":"` + []string{"one", "two"}[i] + `"}`,
+					"refused":   obs.RefusedToolNotAllowed, "result_bytes": float64(0),
+					"transcript_truncated": false,
+				})
+			}
+			wantLogFields(t, asks[0], map[string]any{
+				"steps": float64(2), "tool_calls": float64(3), "refused_tool_not_allowed": float64(2),
+				"step_budget_reached": path == "budget",
+			})
+		})
+	}
+}
+
+func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
+	logs := captureAskLogs(t)
+	const partial = "The partial answer."
+	stub := newLLMStub(t).withStream(sseContent(partial), sseFinish("length"),
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n\n", sseDone)
+	cfg := enabledCfg(stub.srv.URL)
+	cfg.Agent.Stream = true
+	s := NewServer(cfg, nil, nil)
+	rr := postStream(t, s.StreamHandler(), "Find lamps.")
+	events := parseSSE(t, rr.Body.String())
+	if rr.Code != 200 || len(events) != 2 || events[0] != (sseEvent{"delta", `{"text":"The partial answer."}`}) || events[1].name != "done" {
+		t.Fatalf("status = %d, unexpected SSE events: %+v", rr.Code, events)
+	}
+	var done AskResponse
+	if err := json.Unmarshal([]byte(events[1].data), &done); err != nil || done.Answer != partial {
+		t.Fatalf("unexpected done event: %s", events[1].data)
+	}
+	records := logRecords(t, logs.String(), "agent ask")
+	if len(records) != 1 {
+		t.Fatalf("ask lines = %d", len(records))
+	}
+	wantLogFields(t, records[0], map[string]any{"outcome": "truncated", "answer": partial})
+}
+
+type oversizeAnswerLogStore struct{ *answerHTTPStore }
+
+func (s oversizeAnswerLogStore) DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error) {
+	return nil, errors.New(strings.Repeat("x", toolResultCap+1))
+}
+
+func TestAgentAskLogAnswerOversizeResult(t *testing.T) {
+	logs := captureAskLogs(t)
+	store := &answerHTTPStore{answerTestStore: &answerTestStore{}}
+	s, stub := newAnswerHTTPServer(t, store, 2, toolCallReply("first", "list_documents", "{}"), contentReply("Finished."))
+	s.store = oversizeAnswerLogStore{store}
+	s.cfg.Agent.Log = config.AgentLogFull
+	rr := postAnswer(t, s, validAnswerQuestion)
+	calls := logRecords(t, logs.String(), "agent tool call")
+	if rr.Code != 200 || len(calls) != 1 {
+		t.Fatalf("status = %d, tool lines = %d", rr.Code, len(calls))
+	}
+	msgs := requestMessages(t, stub.requests[1])
+	const wantResult = `{"error":"tool result exceeds the answer result budget; narrow the query"}`
+	if msgs[len(msgs)-1]["content"] != wantResult || calls[0]["result_bytes"].(float64) <= toolResultCap {
+		t.Fatalf("wrong provider result or original size = %v", calls[0]["result_bytes"])
+	}
+	wantLogFields(t, calls[0], map[string]any{"transcript_truncated": true, "result": wantResult})
 }
 
 func TestAgentAskLogFinalOutcomes(t *testing.T) {

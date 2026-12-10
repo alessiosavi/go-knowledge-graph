@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,8 +132,15 @@ func SecretRedactor(secrets ...string) func(string) string {
 		}
 	}
 	replace := redact.Exact(patterns...)
+	markerIsSecret := slices.Contains(patterns, redact.Marker)
 	return func(s string) string {
+		masked := replace(s)
+		// Exact uses a fixed marker. If the input contains that word, keep
+		// Exact's output to avoid mistaking original text for replacements.
+		if !markerIsSecret && strings.Contains(s, redact.Marker) {
+			return masked
+		}
 		// Keep the marker width used by callers that classify truncated previews.
-		return strings.ReplaceAll(replace(s), redact.Marker, "[redacted]")
+		return strings.ReplaceAll(masked, redact.Marker, "[redacted]")
 	}
 }
