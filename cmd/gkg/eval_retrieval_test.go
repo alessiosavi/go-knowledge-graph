@@ -191,7 +191,7 @@ func TestEvalRetrievalAgentKeepsLinkedParentExact(t *testing.T) {
 	}
 	path := filepath.Join(dir, "report.json")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"eval-retrieval", "--agent", "--questions", questions, "--domain", f.Parent, "--out", path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"eval-retrieval", "--agent", "--questions", questions, "--domain", f.Parent, "--exact-scope", "--out", path}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
 	}
 	b, err := os.ReadFile(path)

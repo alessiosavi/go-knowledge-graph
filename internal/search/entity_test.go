@@ -85,7 +85,7 @@ func TestEntityHitsBatchesAndFiltersVectorIDs(t *testing.T) {
 				},
 			}
 			const limit = 3
-			candidates, err := entityCandidates(context.Background(), st, fixedQueryVector{}, "query", limit, graph.Exact("scope"))
+			candidates, err := entityCandidates(context.Background(), st, fixedQueryVector{}, "query", limit, options{scope: graph.Exact("scope")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +118,7 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	hits, err := entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, graph.Exact("scope"))
+	hits, err := entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, options{scope: graph.Exact("scope")})
 	want := []Hit{{Domain: "scope", Kind: "entity", ID: "known", Title: "Known", Score: RRF(0) + RRF(0), mentions: 3}}
 	if err != nil || !slices.Equal(hits, want) {
 		t.Fatalf("entityCandidates = %+v, %v, want %+v, nil", hits, err, want)
@@ -129,7 +129,7 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	st.vector = []string{"known"}
 	st.lookups = nil
 	logs.Reset()
-	hits, err = entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, graph.Exact("scope"))
+	hits, err = entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, options{scope: graph.Exact("scope")})
 	if err != nil || !slices.Equal(hits, want) || len(st.lookups) != 0 || logs.Len() != 0 {
 		t.Fatalf("known-only vector hits = %+v, %v, lookups = %v, logs = %q, want %+v, nil and no lookups or logs", hits, err, st.lookups, logs.String(), want)
 	}
@@ -144,12 +144,12 @@ func TestEntityHitsPropagatesBatchTimeout(t *testing.T) {
 	}
 	for _, cause := range []error{graph.ErrQueryTimeout, context.DeadlineExceeded} {
 		st.err = fmt.Errorf("batch lookup: %w", cause)
-		hits, err := entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, graph.Scope{})
+		hits, err := entityCandidates(ctx, st, fixedQueryVector{}, "query", 3, options{})
 		if hits != nil || !errors.Is(err, cause) {
 			t.Errorf("entityCandidates returned %v, %v, want only an error wrapping %v", hits, err, cause)
 		}
 	}
-	hits, err := entityCandidates(t.Context(), st, fixedQueryVector{}, "query", 3, graph.Scope{})
+	hits, err := entityCandidates(t.Context(), st, fixedQueryVector{}, "query", 3, options{})
 	if err != nil || len(hits) != 1 || hits[0].ID != "known" || hits[0].Score != 2*RRF(0) {
 		t.Errorf("batch timeout without a search deadline returned %v, %v, want the fused known hit", hits, err)
 	}

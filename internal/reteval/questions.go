@@ -20,8 +20,12 @@ type QuestionSet struct {
 
 type Question struct {
 	ID          string       `json:"id"`
-	Stratum     string       `json:"stratum"`
+	Stratum     string       `json:"stratum,omitempty"`
 	Question    string       `json:"question"`
+	Language    string       `json:"language,omitempty"`
+	Slices      []string     `json:"slices,omitempty"`
+	Since       string       `json:"since,omitempty"`
+	Until       string       `json:"until,omitempty"`
 	Keywords    string       `json:"keywords,omitempty"`
 	Domain      string       `json:"domain,omitempty"`
 	Kinds       []string     `json:"kinds,omitempty"`
@@ -29,6 +33,7 @@ type Question struct {
 	Answer      []AnswerPart `json:"answer,omitempty"`
 	AnswerItems []AnswerItem `json:"answer_items,omitempty"`
 	Absent      []string     `json:"absent,omitempty"`
+	window      graph.DateWindow
 }
 
 type Anchor struct {
@@ -44,7 +49,7 @@ type AnswerItem struct {
 	Evidence []Anchor `json:"evidence"`
 }
 
-// Load reads and validates a schema-v1 question set.
+// Load reads and validates a schema-v1 or schema-v2 question set.
 func Load(path string) (QuestionSet, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -68,8 +73,8 @@ func Load(path string) (QuestionSet, error) {
 }
 
 func prepare(set QuestionSet) (QuestionSet, error) {
-	if set.Schema != 1 {
-		return QuestionSet{}, fmt.Errorf("reteval: schema must be 1")
+	if set.Schema != 1 && set.Schema != 2 {
+		return QuestionSet{}, fmt.Errorf("reteval: schema must be 1 or 2")
 	}
 	// Copy before applying defaults; Run must not mutate its caller's set.
 	set.Questions = append([]Question(nil), set.Questions...)
@@ -92,9 +97,24 @@ func prepare(set QuestionSet) (QuestionSet, error) {
 		if len(q.Kinds) == 0 {
 			q.Kinds = []string{"chunk", "auto"}
 		}
+		seenKinds := map[string]bool{}
 		for _, k := range q.Kinds {
 			if k != "chunk" && k != "auto" {
 				return fail(fmt.Sprintf("unsupported kind %q; kind must be chunk or auto", k))
+			}
+			if seenKinds[k] {
+				return fail(fmt.Sprintf("duplicate kind %q", k))
+			}
+			seenKinds[k] = true
+		}
+		window, err := graph.ParseDateWindow(q.Since, q.Until)
+		if err != nil {
+			return fail(err.Error())
+		}
+		q.window = window
+		if set.Schema == 2 {
+			if err := prepareV2(q); err != nil {
+				return fail(err.Error())
 			}
 		}
 		switch q.Stratum {
@@ -121,8 +141,8 @@ func prepare(set QuestionSet) (QuestionSet, error) {
 			anchors = append(anchors, item.Evidence...)
 		}
 		for _, a := range anchors {
-			if strings.TrimSpace(a.Quote) == "" {
-				return fail("anchor quote is required")
+			if strings.TrimSpace(a.Quote) == "" || (set.Schema == 2 && strings.TrimSpace(a.Source) == "") {
+				return fail("anchor requires a quote and, in schema 2, a source")
 			}
 		}
 		for _, a := range q.Answer {
@@ -137,6 +157,31 @@ func prepare(set QuestionSet) (QuestionSet, error) {
 		}
 	}
 	return set, nil
+}
+
+func prepareV2(q *Question) error {
+	if strings.TrimSpace(q.Language) == "" || q.Domain == "" || len(q.Slices) == 0 || len(q.Gold) == 0 {
+		return fmt.Errorf("schema 2 requires language, domain, slices and gold")
+	}
+	stratum := "single"
+	seen := map[string]bool{}
+	for _, label := range q.Slices {
+		switch label {
+		case "paraphrase", "cross-language", "exact-term", "narrow-scope", "date-window":
+		case "multi-hop":
+			stratum = "multi"
+		default:
+			return fmt.Errorf("unknown slice %q", label)
+		}
+		if seen[label] {
+			return fmt.Errorf("duplicate slice %q", label)
+		}
+		seen[label] = true
+	}
+	if q.Stratum == "" {
+		q.Stratum = stratum
+	}
+	return nil
 }
 
 func validNames(names []string) bool {

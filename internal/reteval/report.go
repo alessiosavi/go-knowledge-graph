@@ -15,12 +15,15 @@ type Stat struct {
 	N    int     `json:"n"`
 }
 type SearchResult struct {
-	Variant    string             `json:"variant"`
-	Kind       string             `json:"kind"`
-	Ranks      []int              `json:"ranks"`
-	Recall     map[string]float64 `json:"recall"`
-	MRR        float64            `json:"mrr"`
-	ItemRecall map[string]float64 `json:"item_recall,omitempty"`
+	Variant        string                    `json:"variant"`
+	Kind           string                    `json:"kind"`
+	Ranks          []int                     `json:"ranks"`
+	Recall         map[string]float64        `json:"recall"`
+	MRR            float64                   `json:"mrr"`
+	ItemRecall     map[string]float64        `json:"item_recall,omitempty"`
+	RanksAtK       map[string][]int          `json:"ranks_at_k,omitempty"`
+	EvidenceRecall map[string]float64        `json:"evidence_recall,omitempty"`
+	Legs           map[string]map[string]int `json:"legs,omitempty"`
 }
 type AgentResult struct {
 	Answer        string               `json:"answer"`
@@ -43,6 +46,10 @@ type QuestionResult struct {
 	ID          string         `json:"id"`
 	Stratum     string         `json:"stratum"`
 	Domain      string         `json:"domain,omitempty"`
+	Language    string         `json:"language,omitempty"`
+	Slices      []string       `json:"slices,omitempty"`
+	Since       string         `json:"since,omitempty"`
+	Until       string         `json:"until,omitempty"`
 	CrossDomain []string       `json:"cross_domain,omitempty"`
 	Search      []SearchResult `json:"search,omitempty"`
 	Agent       *AgentResult   `json:"agent,omitempty"`
@@ -52,13 +59,19 @@ type FailedQuestion struct {
 	Error string `json:"error"`
 }
 type Report struct {
-	Schema    int                        `json:"schema"`
-	Source    string                     `json:"source"`
-	Ks        []int                      `json:"ks"`
-	Questions []QuestionResult           `json:"questions"`
-	Invalid   map[string]string          `json:"invalid"`
-	Failed    []FailedQuestion           `json:"failed"`
-	Strata    map[string]map[string]Stat `json:"strata"`
+	Schema         int                        `json:"schema"`
+	Source         string                     `json:"source"`
+	Ks             []int                      `json:"ks"`
+	Questions      []QuestionResult           `json:"questions"`
+	Invalid        map[string]string          `json:"invalid"`
+	Failed         []FailedQuestion           `json:"failed"`
+	Strata         map[string]map[string]Stat `json:"strata"`
+	Arm            string                     `json:"arm,omitempty"`
+	SnapshotID     string                     `json:"snapshot_id,omitempty"`
+	ManifestHash   string                     `json:"manifest_sha256,omitempty"`
+	ExactScope     bool                       `json:"exact_scope"`
+	CandidateDepth int                        `json:"candidate_depth"`
+	LegOverrides   map[string]bool            `json:"leg_overrides,omitempty"`
 }
 
 // Markdown summarizes aggregate metrics and explicitly lists invalid questions.
@@ -108,10 +121,15 @@ func sortedKeys[V any](m map[string]V) []string {
 func aggregate(r *Report) {
 	values := map[string]map[string][]float64{}
 	for _, q := range r.Questions {
-		if values[q.Stratum] == nil {
-			values[q.Stratum] = map[string][]float64{}
+		groups := append([]string{q.Stratum}, q.Slices...)
+		add := func(key string, v float64) {
+			for _, group := range groups {
+				if values[group] == nil {
+					values[group] = map[string][]float64{}
+				}
+				values[group][key] = append(values[group][key], v)
+			}
 		}
-		add := func(key string, v float64) { values[q.Stratum][key] = append(values[q.Stratum][key], v) }
 		if q.Stratum != "null" {
 			for _, s := range q.Search {
 				prefix := s.Kind + "/" + s.Variant + "/"
@@ -121,6 +139,9 @@ func aggregate(r *Report) {
 				add(prefix+"mrr", s.MRR)
 				for k, v := range s.ItemRecall {
 					add(prefix+"item_recall@"+k, v)
+				}
+				for k, v := range s.EvidenceRecall {
+					add(prefix+"evidence_recall@"+k, v)
 				}
 			}
 		}

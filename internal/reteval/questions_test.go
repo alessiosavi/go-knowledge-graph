@@ -22,13 +22,18 @@ func questionFile(t *testing.T, v any) string {
 	return p
 }
 
-func TestLoadRejectsUnsupportedKinds(t *testing.T) {
-	for _, kind := range []string{"entity", "bogus"} {
-		t.Run(kind, func(t *testing.T) {
-			set := QuestionSet{Schema: 1, Questions: []Question{{ID: "acme-question", Stratum: "single", Question: "Who owns Zorbo?", Gold: []Anchor{{Quote: "Acme owns Zorbo"}}, Kinds: []string{"chunk", kind}}}}
+func TestLoadRejectsInvalidKinds(t *testing.T) {
+	for _, tc := range []struct{ kind, want string }{
+		{"entity", `unsupported kind "entity"`},
+		{"bogus", `unsupported kind "bogus"`},
+		{"chunk", `duplicate kind "chunk"`},
+		{"auto", `duplicate kind "auto"`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			set := QuestionSet{Schema: 1, Questions: []Question{{ID: "acme-question", Stratum: "single", Question: "Who owns Zorbo?", Gold: []Anchor{{Quote: "Acme owns Zorbo"}}, Kinds: []string{"chunk", "auto", tc.kind}}}}
 			_, err := Load(questionFile(t, set))
-			if err == nil || !strings.Contains(err.Error(), "acme-question") || !strings.Contains(err.Error(), kind) {
-				t.Fatalf("unsupported kind %q: err=%v", kind, err)
+			if err == nil || !strings.Contains(err.Error(), "acme-question") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %s for acme-question, got %v", tc.want, err)
 			}
 		})
 	}
@@ -103,5 +108,32 @@ func TestLoadDomain(t *testing.T) {
 	set := QuestionSet{Schema: 1, Questions: []Question{{ID: "q", Stratum: "null", Question: "Quillon?", Absent: []string{"Zorbo"}, Domain: "zorbotrips"}}}
 	if _, err := Load(questionFile(t, set)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadGoldV2(t *testing.T) {
+	row := map[string]any{
+		"id": "q", "question": "Quali sono le prove?", "language": "it",
+		"slices": []string{"cross-language", "multi-hop", "date-window"},
+		"domain": "manuals", "since": "2025-01-01", "until": "2025-12-31",
+		"gold": []map[string]string{{"source": "guide.pdf", "quote": "first"}, {"source": "guide.pdf", "quote": "second"}},
+	}
+	load := func() (QuestionSet, error) {
+		return Load(questionFile(t, map[string]any{"schema": 2, "questions": []any{row}}))
+	}
+	if set, err := load(); err != nil || len(set.Questions) != 1 || set.Questions[0].ID != "q" {
+		t.Fatalf("load v2 = %+v, %v", set, err)
+	}
+	for _, field := range []string{"language", "slices", "domain", "gold"} {
+		value := row[field]
+		delete(row, field)
+		if _, err := load(); err == nil {
+			t.Errorf("missing %s accepted", field)
+		}
+		row[field] = value
+	}
+	row["until"] = "2024-12-31"
+	if _, err := load(); err == nil {
+		t.Fatal("inverted date window accepted")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -110,8 +111,10 @@ func FuseRanks(legs [][]string) map[string]float64 {
 }
 
 type options struct {
-	scope  graph.Scope
-	window graph.DateWindow
+	scope        graph.Scope
+	window       graph.DateWindow
+	observeLeg   func(string, int)
+	legOverrides map[string]bool
 }
 
 // Option configures a search.
@@ -122,6 +125,25 @@ func InScope(scope graph.Scope) Option { return func(o *options) { o.scope = sco
 
 // InDateWindow restricts chunk hits by effective document date.
 func InDateWindow(w graph.DateWindow) Option { return func(o *options) { o.window = w } }
+
+// ObserveLegs reports each index read and the number of hits it contributes
+// before fusion. An attempted index read that fails contributes zero.
+func ObserveLegs(observe func(string, int)) Option {
+	return func(o *options) { o.observeLeg = observe }
+}
+
+// WithEvalLegOverrides carries eval-only read settings for future search
+// legs. The existing entity and chunk legs ignore these settings.
+func WithEvalLegOverrides(overrides map[string]bool) Option {
+	overrides = maps.Clone(overrides)
+	return func(o *options) { o.legOverrides = overrides }
+}
+
+func (o options) recordLeg(leg string, hits int) {
+	if o.observeLeg != nil {
+		o.observeLeg(leg, hits)
+	}
+}
 
 // Query searches entities, chunks or both. With an embedder, entity search
 // fuses text and vector hits. Chunks use text search.
@@ -153,7 +175,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	if kind == "chunk" {
 		return chunkHits(ctx, st, q, limit, opt)
 	}
-	hits, err := entityCandidates(ctx, st, emb, q, limit, opt.scope)
+	hits, err := entityCandidates(ctx, st, emb, q, limit, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -169,11 +191,14 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 
 // entityCandidates keeps both legs' hits until the final ranking, which can
 // also include chunks in auto mode.
-func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int, scope graph.Scope) ([]Hit, error) {
+func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int, opt options) ([]Hit, error) {
+	scope := opt.scope
 	recs, err := st.EntityTextSearchIn(ctx, q, scope, limit)
 	if err != nil {
+		opt.recordLeg("entity_text", 0)
 		return nil, fmt.Errorf("search: entity text leg: %w", err)
 	}
+	opt.recordLeg("entity_text", len(recs))
 	rows := make(map[string]graph.EntitySearchRow, len(recs))
 	textLeg := make([]string, 0, len(recs))
 	for _, r := range recs {
@@ -187,10 +212,14 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 		if !scope.All() {
 			vectorLimit *= 5
 		}
-		vecLeg, err := vectorLeg(ctx, st, emb, q, vectorLimit)
+		vecLeg, searched, err := vectorLeg(ctx, st, emb, q, vectorLimit)
 		if err != nil {
+			if searched {
+				opt.recordLeg("entity_vector", 0)
+			}
 			return nil, err
 		}
+		var kept []string
 		if len(vecLeg) > 0 {
 			var unknown []string
 			for _, id := range vecLeg {
@@ -202,6 +231,7 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 				resolved, err := st.EntitySearchRowsByID(ctx, unknown)
 				if err != nil {
 					if _, timed := ctx.Deadline(); timed && graph.IsQueryTimeout(ctx, err) {
+						opt.recordLeg("entity_vector", 0)
 						return nil, fmt.Errorf("search: vector entity lookup: %w", err)
 					}
 					slog.Warn("search: vector entity lookup failed", "err", err)
@@ -214,7 +244,7 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 				}
 			}
 			// Rank only resolved, in-domain ids in their original vector order.
-			kept := make([]string, 0, min(len(vecLeg), limit))
+			kept = make([]string, 0, min(len(vecLeg), limit))
 			for _, id := range vecLeg {
 				if len(kept) == limit {
 					break
@@ -226,6 +256,9 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 				kept = append(kept, id)
 			}
 			legs = append(legs, kept)
+		}
+		if searched {
+			opt.recordLeg("entity_vector", len(kept))
 		}
 	}
 
@@ -242,7 +275,7 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 
 // vectorLeg embeds the query and returns entity ids ordered by vector
 // distance. Failures skip the leg unless the search reaches its deadline.
-func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int) ([]string, error) {
+func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int) ([]string, bool, error) {
 	embedCtx := ctx
 	cancel := func() {}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -256,7 +289,7 @@ func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit
 	}
 	cancel()
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, fmt.Errorf("search: embedding: %w", context.DeadlineExceeded)
+		return nil, false, fmt.Errorf("search: embedding: %w", context.DeadlineExceeded)
 	}
 	if err != nil {
 		if shareExpired {
@@ -265,27 +298,29 @@ func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit
 		} else {
 			slog.Warn("search: embedding failed, text-only results", "err", err)
 		}
-		return nil, nil
+		return nil, false, nil
 	}
 	if len(vec) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	ids, err := st.EntityVectorSearch(ctx, vec, limit)
 	if err != nil {
 		if _, timed := ctx.Deadline(); timed && graph.IsQueryTimeout(ctx, err) {
-			return nil, fmt.Errorf("search: entity vector leg: %w", err)
+			return nil, true, fmt.Errorf("search: entity vector leg: %w", err)
 		}
 		slog.Warn("search: vector index unavailable, text-only results", "err", err)
-		return nil, nil
+		return nil, true, nil
 	}
-	return ids, nil
+	return ids, true, nil
 }
 
 func chunkHits(ctx context.Context, st Store, q string, limit int, opt options) ([]Hit, error) {
 	recs, err := st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
 	if err != nil {
+		opt.recordLeg("chunk_bm25", 0)
 		return nil, fmt.Errorf("search: chunk text leg: %w", err)
 	}
+	opt.recordLeg("chunk_bm25", len(recs))
 	leg := make([]string, 0, len(recs))
 	byID := make(map[string]Hit, len(recs))
 	for _, r := range recs {
