@@ -56,6 +56,15 @@ func answerJourneyStore() *answerHTTPStore {
 	}
 }
 
+func answerJourneyProductDetailsStore() *answerProductDetailsHTTPStore {
+	store := answerJourneyStore()
+	details := make(map[string]graph.ProductDetail, len(store.cards.Cards))
+	for _, card := range store.cards.Cards {
+		details[card.ID] = graph.ProductDetail{Product: card.Product, Features: card.Features}
+	}
+	return &answerProductDetailsHTTPStore{answerHTTPStore: store, details: details}
+}
+
 func performAnswerJourney(t *testing.T, s *Server, body string) AnswerResponse {
 	t.Helper()
 	rr := postAnswer(t, s, body)
@@ -151,10 +160,65 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 					t.Errorf("prompt is missing the %d-product limit or still mentions 5", tc.limit)
 				}
 			}
-			retrieval := fmt.Sprintf("open every product hit that may fit, up to %d. Request those get_product calls together in one turn before answering", tc.limit)
+			retrieval := fmt.Sprintf("open every product hit that may fit, up to %d. Request at most %d get_product calls per turn", tc.limit, cfg.Agent.ToolCallLimit())
 			if !strings.Contains(initial, retrieval) {
 				t.Errorf("initial prompt does not contain %q", retrieval)
 			}
+		})
+	}
+}
+
+func TestAnswerJourneyRetrievalToolCallLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		configuredLimit, wantLimit int
+	}{
+		{"one call per turn", 1, 1},
+		{"default", 0, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := answerJourneyProductDetailsStore()
+			calls := []scriptedCall{
+				{"open-a", "get_product", `{"id":"a"}`},
+				{"open-b", "get_product", `{"id":"b"}`},
+				{"open-c", "get_product", `{"id":"c"}`},
+			}
+			replies := []stubResponse{toolCallReply("find", "search", lampSearch)}
+			for batch := range slices.Chunk(calls, tc.wantLimit) {
+				replies = append(replies, toolCallsReply(batch...))
+			}
+			replies = append(replies, contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]], or Lamp C [["+lampC+"]]."))
+			s, stub := newAnswerTestServer(t, store, 6, replies...)
+			s.cfg.Agent.AnswerEnabled = true
+			s.cfg.Agent.MaxCallsPerStep = tc.configuredLimit
+
+			result := performAnswerJourney(t, s, validAnswerQuestion)
+			stub.srv.Close()
+			if result.Trace.Steps != len(replies)-1 || len(stub.requests) != len(replies) || len(result.Warnings) != 0 {
+				t.Fatalf("got %d model turns, trace %+v, and warnings %v, want %d turns including the answer", len(stub.requests), result.Trace, result.Warnings, len(replies))
+			}
+			prompt := requestMessages(t, stub.requests[0])[0]["content"].(string)
+			wantRule := fmt.Sprintf("open every product hit that may fit, up to 10. Request at most %d get_product calls per turn, with searches and other tool calls counting toward the same limit. Continue on the next turn until you have opened them or the tool budget runs out.", tc.wantLimit)
+			if !strings.Contains(prompt, wantRule) || strings.Contains(prompt, "all in one turn") || strings.Contains(prompt, "together in one turn") {
+				t.Errorf("system prompt must instruct the model to continue lookups within its budget, want %q", wantRule)
+			}
+			ids := []string{lampA, lampB, lampC}
+			toolResults := answerToolResults(t, stub, len(replies)-1)
+			for i, call := range calls {
+				detail := decodeAnswerToolResult[productDetailOut](t, toolResults[call.id])
+				if detail.ProductID != ids[i] {
+					t.Errorf("%s result = %s, want product %s", call.id, toolResults[call.id], ids[i])
+				}
+			}
+			if len(result.Products) != len(ids) || result.Dropped != (answerDropped{}) {
+				t.Fatalf("answer = %+v, want all %d products opened and marked", result, len(ids))
+			}
+			for i, card := range result.Products {
+				if card.ProductID != ids[i] {
+					t.Errorf("card %d = %s, want %s", i, card.ProductID, ids[i])
+				}
+			}
+			assertAnswerHydration(t, store.answerHTTPStore, ids, nil)
 		})
 	}
 }
@@ -179,6 +243,42 @@ func TestAnswerJourneyCompare(t *testing.T) {
 		}
 	}
 	assertAnswerHydration(t, store, []string{lampA, lampB}, []string{"chunk-a", "chunk-b"})
+}
+
+func TestAnswerJourneyCompareWithOneProductMarker(t *testing.T) {
+	store := answerJourneyProductDetailsStore()
+	s, stub := newAnswerTestServer(t, store, 1,
+		toolCallsReply(
+			scriptedCall{"open-a", "get_product", `{"id":"a"}`},
+			scriptedCall{"open-b", "get_product", `{"id":"b"}`},
+		),
+		contentReply("Lamp A [["+lampA+"]] weighs 120 g, while Lamp B weighs 180 g."),
+	)
+	s.cfg.Agent.AnswerEnabled = true
+	result := performAnswerJourney(t, s, `{"question":"Compare Lamp A and Lamp B by weight","domain":"catalog","max_products":1}`)
+	stub.srv.Close()
+	if strings.Join(strings.Fields(result.Summary), " ") != "Lamp A weighs 120 g, while Lamp B weighs 180 g." ||
+		len(result.Products) != 1 || result.Products[0].ProductID != lampA || result.Comparison != nil || result.Dropped != (answerDropped{}) {
+		t.Fatalf("answer = %+v, want a prose comparison with only the first product marked", result)
+	}
+	assertAnswerHydration(t, store.answerHTTPStore, []string{lampA}, nil)
+	if len(stub.requests) != 2 || !slices.Equal(result.Warnings, []string{"budget_final"}) {
+		t.Fatalf("want initial and budget-final turns, got %d requests and warnings %v", len(stub.requests), result.Warnings)
+	}
+	toolResults := answerToolResults(t, stub, 1)
+	for callID, productID := range map[string]string{"open-a": lampA, "open-b": lampB} {
+		if detail := decodeAnswerToolResult[productDetailOut](t, toolResults[callID]); detail.ProductID != productID {
+			t.Errorf("%s result = %s, want product %s", callID, toolResults[callID], productID)
+		}
+	}
+	initial := requestMessages(t, stub.requests[0])
+	final := requestMessages(t, stub.requests[1])
+	const wantRule = "Use at most 1 product markers. This cap takes precedence over the other product marker rules. If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers."
+	for _, msg := range []map[string]any{initial[0], final[len(final)-1]} {
+		if !strings.Contains(msg["content"].(string), wantRule) {
+			t.Errorf("%s prompt must instruct the model to compare both named products under the marker cap, want %q", msg["role"], wantRule)
+		}
+	}
 }
 
 func TestAnswerJourneyDocumentPartSources(t *testing.T) {

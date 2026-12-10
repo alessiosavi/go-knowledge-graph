@@ -316,6 +316,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
+	callLimit := s.cfg.Agent.ToolCallLimit()
 	defs := toolDefs()
 	userMsg := chatMessage{Role: "user", Content: ask.Question}
 	var msgs []chatMessage
@@ -333,7 +334,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
 		}
 		finalPrompt = answerFinalPrompt(evidenceRules, answer.maxProducts)
-		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules, answer.maxProducts)+systemRule, s.cfg.ProductText.Search, querySource)
+		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules, answer.maxProducts, callLimit)+systemRule, s.cfg.ProductText.Search, querySource)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
 		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
@@ -341,7 +342,6 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		})
 	}
 	msgs = append(msgs, userMsg)
-	callLimit := s.cfg.Agent.ToolCallLimit()
 	steps := 0
 	transcriptBytes := 0
 	for steps < s.maxSteps && !s.contextBudgetReached(transcriptBytes) {

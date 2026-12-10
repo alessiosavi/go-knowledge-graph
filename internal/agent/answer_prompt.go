@@ -12,7 +12,8 @@ const answerSelectionTrigger = "When the shopper asks for a kind of product or d
 
 const answerMarkerRule = "Use [[product_id]] for a product that answers the request. " +
 	answerSelectionTrigger + ", answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so. " +
-	"Use at most %d product markers. " +
+	"Use at most %d product markers. This cap takes precedence over the other product marker rules. " +
+	"If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers. " +
 	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
 	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
 	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
@@ -32,7 +33,8 @@ const answerRetrievalRules = "- When the shopper names or points to specific pro
 	"continue with chunk neighbours or a chunk search for the product; answer every point asked from what you read. " +
 	"If a point is not in what you read, say it is not documented. Do not estimate or round numbers you did not read.\n" +
 	"- " + answerSelectionTrigger + ", open every product hit that may fit, up to %d. " +
-	"Request those get_product calls together in one turn before answering, and mark only products you opened.\n"
+	"Request at most %d get_product calls per turn, with searches and other tool calls counting toward the same limit. " +
+	"Continue on the next turn until you have opened them or the tool budget runs out. Mark only products you opened.\n"
 
 const answerQuestionHeading = "New question:"
 const answerQuestionBoundary = `everything after the first line that is exactly "` + answerQuestionHeading + `"`
@@ -55,10 +57,10 @@ func answerFinalPrompt(evidenceRules string, maxProducts int) string {
 		evidenceRules + answerFinalPromptSuffix
 }
 
-func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts int) string {
+func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int) string {
 	return promptOpening + "- " + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
 		promptBeforeProductExample + answerProductExample + promptAfterProductExample +
-		fmt.Sprintf(answerRetrievalRules, maxProducts) + evidenceRules +
+		fmt.Sprintf(answerRetrievalRules, maxProducts, callLimit) + evidenceRules +
 		"- When the question names a period, pass since/until to search and list_documents." +
 		domainPromptSuffix(ctx)
 }
