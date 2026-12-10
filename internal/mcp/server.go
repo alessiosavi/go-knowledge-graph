@@ -50,6 +50,7 @@ func NewServer(cfg config.Config, store *graph.Store, in api.Submitter) *Server 
 	s.sdk = sdk
 	registerTools(s)
 	sdk.AddReceivingMiddleware(s.measureToolCalls)
+	sdk.AddReceivingMiddleware(s.logAgentAsk)
 	return s
 }
 

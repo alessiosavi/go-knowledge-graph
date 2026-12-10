@@ -1,10 +1,45 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
 )
+
+func TestOpenAPIAgentAskIDHeaders(t *testing.T) {
+	type reference struct {
+		Ref string `yaml:"$ref"`
+	}
+	type response struct {
+		reference `yaml:",inline"`
+		Headers   map[string]reference `yaml:"headers"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				Responses map[string]response `yaml:"responses"`
+			} `yaml:"post"`
+		} `yaml:"paths"`
+		Components struct {
+			Responses map[string]response `yaml:"responses"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/agent/ask", "/v1/agent/answer", "/v1/agent/ask/stream"} {
+		for _, status := range []string{"200", "400", "501", "502", "504"} {
+			res := spec.Paths[path].Post.Responses[status]
+			if name, ok := strings.CutPrefix(res.Ref, "#/components/responses/"); ok {
+				res = spec.Components.Responses[name]
+			}
+			if got := res.Headers["X-Gkg-Ask-Id"].Ref; got != "#/components/headers/AskId" {
+				t.Errorf("POST %s %s ask ID header reference = %q", path, status, got)
+			}
+		}
+	}
+}
 
 // The status schema documents what an empty domain means; an unquoted flow
 // scalar with a comma would truncate the sentence and add a stray key.

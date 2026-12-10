@@ -1616,6 +1616,54 @@ Names go only to `--out`. Stdout contains aggregates.
   [docs/known-limitations.md](docs/known-limitations.md) and the
   quickstart's troubleshooting section.
 
+### Agent request logs
+
+The ask, ask stream, and answer endpoints return `X-Gkg-Ask-Id` when the
+request reaches the agent handler, including errors. For SSE, the ID is
+available in the response headers before the first event. The server's
+`http` access record includes the same `ask_id`. MCP `ask` generates an ID
+for its agent logs. Response payloads retain their existing fields.
+
+The agent emits structured INFO records with `ask_id`, `route` (`ask`,
+`ask_stream`, `answer`, or `mcp_ask`), and `duration_ms`.
+
+| `msg` | Additional fields |
+|---|---|
+| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When `/answer` substitutes a budget notice for an oversized result, the log records that notice. |
+| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `error`, `timeout`, `canceled`, or `client_write_error` when SSE delivery fails to write or flush). |
+
+`GKG_AGENT_LOG=calls` is the default and emits both records. Set it to
+`full` to include result text, or `off` to keep only the ask ID and HTTP
+correlation. Logged text passes through the server's credential redactor:
+configured keys and passwords are masked; a username that comes with a
+password is not.
+Both logging modes that emit agent records include shopper text.
+
+Docker's `json-file` driver defaults to `GKG_LOG_MAX_SIZE=10m` and
+`GKG_LOG_MAX_FILE=3` per container. The box environment generator defaults
+to `50m` and `10`, including when the source settings are empty.
+
+The sizing fixture measures the JSON agent lines and models the extra
+`json-file` framing. The table shows one run. Timestamp and duration
+fields can vary slightly in size. The windows assume a nominal 500 MB per
+container, all of it available to these agent records, and steady traffic
+at the observed GCP rate of about 280 asks per 3.5 days (80/day) or 10×
+that rate (800/day).
+
+| Fixture | Mode | Agent bytes/ask | Modeled Docker bytes/ask | At 80/day | At 800/day |
+|---|---|---:|---:|---:|---:|
+| 10 calls, 2 KiB results | `calls` | 4,227 | 5,713 | ~1,094 days | ~109 days |
+| 10 calls, 2 KiB results | `full` | 24,926 | 26,652 | ~235 days | ~23 days |
+| 30 turns × 16 calls, 32 KiB results | `calls` | 176,759 | 242,165 | ~26 days | ~2.6 days |
+| 30 turns × 16 calls, 32 KiB results | `full` | 15,915,962 | 15,992,888 | ~9.4 hours | ~56 minutes |
+
+Other container logs and container replacement shorten the window. The
+large fixture stresses the logger with a result for every call. Normal
+requests have execution and transcript budgets, and full arguments are
+logged even for refused calls. Argument sizes and JSON escaping can
+increase the bytes per ask beyond these fixtures. To reproduce the sizing,
+run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -count=1 -v`.
+
 ### Domain-scoped reads
 
 `GET /v1/domains` returns `[{id, name, documents, products, products_bound}]` for the UI pickers;

@@ -245,6 +245,16 @@ func TestComposeRestartAndLogRotation(t *testing.T) {
 	}
 }
 
+func TestComposeLogRotationOverrides(t *testing.T) {
+	model := renderCompose(t, writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key",
+		"GKG_LOG_MAX_SIZE=50m", "GKG_LOG_MAX_FILE=10"))
+	for name, service := range model.Services {
+		if service.Logging.Driver != "" && (service.Logging.Options["max-size"] != "50m" || service.Logging.Options["max-file"] != "10") {
+			t.Errorf("%s log rotation does not use the overrides", name)
+		}
+	}
+}
+
 func TestComposeMemoryBudget(t *testing.T) {
 	model := defaultCompose(t)
 	if model.Services["edge"].MemLimit != 704<<20 || model.Services["memgraph"].MemLimit != 1344<<20 || !slices.Contains(model.Services["memgraph"].Command, "--memory-limit=832") {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // streamPing is the SSE heartbeat interval; tests override it.
@@ -32,6 +33,13 @@ const streamEventsBuf = 64
 // streaming off the endpoint stays SSE but emits tool and done events only.
 func (s *Server) StreamHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, log := s.startHTTPAsk(w, r, obs.AgentRouteAskStream)
+		askErr := errAskRejected
+		finishLog := func(err error) {
+			log.Finish(r.Context(), err)
+		}
+		finish := finishLog
+		defer func() { finish(askErr) }()
 		if !s.cfg.Agent.Enabled {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return
@@ -44,6 +52,7 @@ func (s *Server) StreamHandler() http.Handler {
 		defer cancel()
 		scope, err := s.resolveRequestScope(ctx, req.Domain)
 		if err != nil {
+			askErr = err
 			if o := evalObservation(ctx); o != nil {
 				o.Err = err
 			}
@@ -52,6 +61,7 @@ func (s *Server) StreamHandler() http.Handler {
 		}
 		ctx, err = s.llm.prepareStream(withScope(ctx, scope))
 		if err != nil {
+			askErr = err
 			if o := evalObservation(r.Context()); o != nil {
 				o.Err = err
 			}
@@ -65,24 +75,37 @@ func (s *Server) StreamHandler() http.Handler {
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
-		_ = rc.Flush()
+		flush := func(writeErr error) error {
+			if writeErr == nil {
+				writeErr = rc.Flush()
+			}
+			if writeErr != nil {
+				return errors.Join(obs.ErrAgentClientWrite, writeErr)
+			}
+			return nil
+		}
+		if askErr = flush(nil); askErr != nil {
+			return
+		}
 
 		type askResult struct {
 			resp AskResponse
 			err  error
 		}
 		events := make(chan streamEvent, streamEventsBuf)
-		done := make(chan askResult, 1)
-		if evalObservation(ctx) != nil {
-			// Wait for the observations and ledger settlement even when
-			// the local HTTP client disconnects early.
-			defer func() {
-				for range done {
-				}
-			}()
+		done := make(chan askResult)
+		stopped := make(chan error, 1)
+		workerDone := make(chan struct{})
+		finish = func(err error) {
+			cancel()
+			stopped <- err
+			if evalObservation(ctx) != nil {
+				// Wait for observations and ledger settlement in eval.
+				<-workerDone
+			}
 		}
 		go func() {
-			defer close(done)
+			defer close(workerDone)
 			emit := func(ev streamEvent) error {
 				select {
 				case events <- ev:
@@ -92,14 +115,16 @@ func (s *Server) StreamHandler() http.Handler {
 				}
 			}
 			resp, err := s.runWithEvents(ctx, req, askEvents{tool: emit, delta: emit})
-			done <- askResult{resp: resp, err: err}
+			select {
+			case done <- askResult{resp: resp, err: err}:
+				// The handler owns the terminal log after receiving the result.
+			case err := <-stopped:
+				finishLog(err)
+			}
 		}()
 
 		writeEvent := func(name string, payload any) error {
-			if err := sseWrite(w, name, payload); err != nil {
-				return err
-			}
-			return rc.Flush()
+			return flush(sseWrite(w, name, payload))
 		}
 
 		ticker := time.NewTicker(streamPing)
@@ -107,34 +132,40 @@ func (s *Server) StreamHandler() http.Handler {
 		for {
 			select {
 			case <-r.Context().Done():
+				askErr = r.Context().Err()
 				return
 			case <-ticker.C:
-				if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
-					return
-				}
-				if err := rc.Flush(); err != nil {
+				_, err := io.WriteString(w, ": ping\n\n")
+				if askErr = flush(err); askErr != nil {
 					return
 				}
 			case ev := <-events:
-				if err := writeEvent(ev.Kind, eventPayload(ev)); err != nil {
+				if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
 					return
 				}
 			case res := <-done:
+				finish = finishLog
 				// Drain the events queued before the result so nothing is
 				// reordered past the terminal frame.
 				for {
 					select {
 					case ev := <-events:
-						if err := writeEvent(ev.Kind, eventPayload(ev)); err != nil {
+						if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
 							return
 						}
 					default:
 						if res.err != nil {
 							slog.Warn("agent: ask stream failed", "err", res.err)
 							kind, detail := classifyStreamError(res.err)
-							_ = writeEvent("error", errorBody{Error: kind, Detail: detail})
+							if askErr = writeEvent("error", errorBody{Error: kind, Detail: detail}); askErr == nil {
+								askErr = res.err
+							}
 						} else {
-							_ = writeEvent("done", res.resp)
+							askErr = writeEvent("done", res.resp)
+							if askErr == nil {
+								// A client gone before the terminal frame did not receive it.
+								askErr = r.Context().Err()
+							}
 						}
 						return
 					}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // AnswerRequest is an in-process question scoped to one domain.
@@ -29,13 +30,13 @@ type HistoryTurn struct {
 	Text string `json:"text"`
 }
 
-type answerOutcome uint8
+type answerOutcome string
 
 const (
-	outcomeAnswered answerOutcome = iota
-	outcomeNoAnswer
-	outcomeFinalTurnFailed
-	outcomeTruncated
+	outcomeAnswered        answerOutcome = "answered"
+	outcomeNoAnswer        answerOutcome = "no_answer"
+	outcomeFinalTurnFailed answerOutcome = "final_turn_failed"
+	outcomeTruncated       answerOutcome = "truncated"
 )
 
 type answerRun struct {
@@ -115,19 +116,20 @@ func staticAuthFailure(err error) bool {
 	return errors.As(err, &provider) && (provider.status == http.StatusUnauthorized || provider.status == http.StatusForbidden)
 }
 
-func loopResponse(answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+	outcome := outcomeAnswered
+	switch {
+	case strings.TrimSpace(reply.Content) == "":
+		outcome = outcomeNoAnswer
+	case reply.FinishReason == "length":
+		outcome = outcomeTruncated
+	}
+	obs.AgentAsk(ctx).Answer(reply.Content, string(outcome))
 	if answer == nil {
 		return answerResponse(reply.Content, evidence, steps)
 	}
 	answer.Text = reply.Content
 	answer.Steps = steps
-	switch {
-	case strings.TrimSpace(reply.Content) == "":
-		answer.Outcome = outcomeNoAnswer
-	case reply.FinishReason == "length":
-		answer.Outcome = outcomeTruncated
-	default:
-		answer.Outcome = outcomeAnswered
-	}
+	answer.Outcome = outcome
 	return AskResponse{Steps: steps}
 }

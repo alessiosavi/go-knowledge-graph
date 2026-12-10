@@ -17,6 +17,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // responseCap bounds one provider response (4 MiB, matching the other
@@ -319,6 +320,7 @@ func (c *client) authorize(req *http.Request) (func(string) string, error) {
 		}
 	}
 	req.Header.Set("Authorization", value)
+	obs.AgentAsk(ctx).RememberAuthorization(value)
 	return llmauth.Redactor(value), nil
 }
 
@@ -526,7 +528,8 @@ func (c *client) doStream(ctx context.Context, body []byte, keepReasoning bool, 
 // streamWireChunk is one SSE frame of a chat-completions stream.
 type streamWireChunk struct {
 	Choices []struct {
-		Delta struct {
+		FinishReason json.RawMessage `json:"finish_reason"`
+		Delta        struct {
 			Content          string          `json:"content"`
 			ReasoningContent string          `json:"reasoning_content"`
 			ExtraContent     json.RawMessage `json:"extra_content"`
@@ -587,13 +590,14 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 	limited := &io.LimitedReader{R: body, N: streamRawCap + 1}
 	reader := bufio.NewReader(limited)
 	var (
-		content   strings.Builder
-		reasoning strings.Builder
-		extra     json.RawMessage
-		calls     = map[int]*toolCall{}
-		order     []int
-		frames    int
-		assembled int
+		content      strings.Builder
+		reasoning    strings.Builder
+		extra        json.RawMessage
+		finishReason string
+		calls        = map[int]*toolCall{}
+		order        []int
+		frames       int
+		assembled    int
 	)
 	for {
 		line, readErr := reader.ReadString('\n')
@@ -613,7 +617,10 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					}
 					return value
 				}
-				reply := chatReply{Content: content.String(), ReasoningContent: reasoning.String(), ExtraContent: validateExtra(extra)}
+				reply := chatReply{
+					Content: content.String(), ReasoningContent: reasoning.String(),
+					ExtraContent: validateExtra(extra), FinishReason: finishReason,
+				}
 				slices.Sort(order)
 				for _, i := range order {
 					call := *calls[i]
@@ -641,7 +648,14 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
 				}
 				if len(chunk.Choices) > 0 {
-					delta := chunk.Choices[0].Delta
+					choice := chunk.Choices[0]
+					if len(choice.FinishReason) != 0 {
+						var reason string
+						if json.Unmarshal(choice.FinishReason, &reason) == nil && reason != "" {
+							finishReason = reason
+						}
+					}
+					delta := choice.Delta
 					assembled += len(delta.Content) + len(delta.ExtraContent)
 					if keepReasoning {
 						assembled += len(delta.ReasoningContent)

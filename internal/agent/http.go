@@ -9,7 +9,23 @@ import (
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
+
+var errAskRejected = errors.New("agent request rejected")
+
+func (s *Server) startHTTPAsk(w http.ResponseWriter, r *http.Request, route string) (*http.Request, *obs.AgentAskLog) {
+	ctx, log := obs.StartAgentAsk(r.Context(), s.cfg, route)
+	w.Header().Set(obs.AgentAskIDHeader, log.ID)
+	return r.WithContext(ctx), log
+}
+
+func (s *Server) loggedHTTPAsk(route string, serve func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, log := s.startHTTPAsk(w, r, route)
+		log.Finish(r.Context(), serve(w, r))
+	})
+}
 
 // errorBody is the JSON error shape shared with the REST surface.
 type errorBody struct {
@@ -17,10 +33,10 @@ type errorBody struct {
 	Detail string `json:"detail"`
 }
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
+func writeJSON(w http.ResponseWriter, code int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }
 
 func writeError(w http.ResponseWriter, code int, kind, detail string) {
@@ -49,7 +65,9 @@ func writeAgentRequestDecodeError(w http.ResponseWriter, err error) {
 // JSON error response itself when the request is unusable.
 func (s *Server) decodeAskQuestion(w http.ResponseWriter, r *http.Request) (AskRequest, bool) {
 	var req AskRequest
-	if !decodeAgentRequest(w, r, &req) {
+	ok := decodeAgentRequest(w, r, &req)
+	obs.AgentAsk(r.Context()).Question(req.Question, req.Domain)
+	if !ok {
 		return AskRequest{}, false
 	}
 	req, err := normalizeAskQuestion(req, s.generationCapabilities())
@@ -76,14 +94,14 @@ func normalizeAskQuestion(req AskRequest, caps generationCapabilities) (AskReque
 // the REST bearer policy (like /mcp). While the agent is disabled the
 // endpoint answers 501.
 func (s *Server) AskHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, r *http.Request) error {
 		if !s.cfg.Agent.Enabled {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
-			return
+			return errAskRejected
 		}
 		req, ok := s.decodeAskQuestion(w, r)
 		if !ok {
-			return
+			return errAskRejected
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
@@ -91,15 +109,15 @@ func (s *Server) AskHandler() http.Handler {
 		scope, err := s.resolveRequestScope(ctx, req.Domain)
 		if err != nil {
 			writeAskError(w, err)
-			return
+			return err
 		}
 		resp, err := s.runWithEvents(withScope(ctx, scope), req, askEvents{})
 		if err != nil {
 			slog.Warn("agent: ask failed", "err", err)
 			writeAskError(w, err)
-			return
+			return err
 		}
-		writeJSON(w, http.StatusOK, resp)
+		return writeJSON(w, http.StatusOK, resp)
 	})
 }
 

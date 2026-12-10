@@ -42,6 +42,13 @@ func TestAttemptRedactorRedactsUTF8NormalizedAuthorization(t *testing.T) {
 	}
 }
 
+func TestSecretRedactorMasksConfiguredMarker(t *testing.T) {
+	replace := SecretRedactor("REDACTED")
+	if got := replace("The credential is REDACTED."); got != "The credential is [redacted]." {
+		t.Errorf("configured marker echoed in %q", got)
+	}
+}
+
 func TestVertexStatusKeepsPermanentClassWhenBodyIsIncomplete(t *testing.T) {
 	for _, tc := range []struct {
 		name string
