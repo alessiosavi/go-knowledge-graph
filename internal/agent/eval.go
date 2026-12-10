@@ -24,6 +24,28 @@ func WithEvalExactScope(ctx context.Context) context.Context {
 	return context.WithValue(ctx, evalExactScopeKey{}, struct{}{})
 }
 
+type evalSearchLegsKey struct{}
+
+// WithEvalSearchLegOverrides passes request-local read settings to search.
+func WithEvalSearchLegOverrides(ctx context.Context, overrides map[string]bool) context.Context {
+	if len(overrides) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, evalSearchLegsKey{}, search.WithEvalLegOverrides(overrides))
+}
+
+func evalSearchOptions(ctx context.Context, opts []search.Option) []search.Option {
+	if override, ok := ctx.Value(evalSearchLegsKey{}).(search.Option); ok {
+		opts = append(opts, override)
+	}
+	if o := evalObservation(ctx); o != nil {
+		legs := map[string]int{}
+		o.SearchLegs = append(o.SearchLegs, legs)
+		opts = append(opts, search.ObserveLegs(func(leg string, hits int) { legs[leg] = hits }))
+	}
+	return opts
+}
+
 // NewEvalServer builds the same ask agent with evaluation-only options.
 func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, options ...EvalOption) *Server {
 	s := NewServer(cfg, store, emb)
@@ -100,6 +122,7 @@ type EvalObservation struct {
 	Err                   error
 	AnswerText            string // Final reply before citation markers are removed, for answer mode only.
 	NamedProducts         *EvalNamedProducts
+	SearchLegs            []map[string]int
 }
 
 type evalObservationKey struct{}

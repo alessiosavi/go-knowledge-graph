@@ -30,6 +30,38 @@ type productSearchToolStore struct {
 	chunkRead        int
 }
 
+func TestAgentEvalSearchLegsDistinguishCachedPassage(t *testing.T) {
+	st := &productSearchToolStore{
+		vectorIDs: []string{"entity-a", "entity-b"},
+		entities:  []graph.EntitySearchRow{{ID: "entity-a", Domain: "dental"}, {ID: "entity-b", Domain: "dental"}},
+		chunks:    []graph.ChunkSearchRow{{ID: "passage", Text: "The implant kit includes a drill."}},
+		products: func(context.Context, string, string, int) ([]graph.Product, error) {
+			return []graph.Product{{ID: "one", ProductID: "example.com:1"}}, nil
+		},
+	}
+	server := &Server{store: st, emb: productSearchTestEmbedder{}}
+	var observation EvalObservation
+	ctx := WithEvalObservation(withDomain(t.Context(), "dental"), &observation)
+	result, err := server.toolSearch(ctx, json.RawMessage(`{"query":"implant kit","kind":"auto","limit":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := result.(searchOut).Hits
+	if len(hits) != 2 || hits[1].ID != "passage" {
+		t.Fatalf("recovered passage missing: %+v", hits)
+	}
+	reads, reused := 0, 0
+	for _, legs := range observation.SearchLegs {
+		if _, ok := legs["chunk_bm25"]; ok {
+			reads++
+		}
+		reused += legs["chunk_bm25_cached"]
+	}
+	if st.chunkRead != 1 || reads != st.chunkRead || reused != 1 {
+		t.Errorf("physical reads=%d, observed reads=%d, cached hits=%d, telemetry=%v", st.chunkRead, reads, reused, observation.SearchLegs)
+	}
+}
+
 func (*productSearchToolStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
 	return graph.Exact(slug), nil
 }

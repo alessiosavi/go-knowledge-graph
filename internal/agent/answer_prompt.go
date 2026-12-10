@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
 const answerProductExample = "shop.example:123"
@@ -51,6 +53,21 @@ const answerEvidenceRules = answerEvidenceBeforeBoundary + "conversation context
 const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNamedProductsPreambles + ", " + answerQuestionBoundary + answerEvidenceAfterBoundary
 
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
+
+func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int) (string, string) {
+	rules, querySource, systemRule := answerEvidenceRules, answerSearchQuerySource, ""
+	if cfg.Agent.AnswerNamedProducts {
+		rules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
+		systemRule = answerNamedProductsSystemRule
+	}
+	system := withProductSearchRule(answerSystemPrompt(ctx, rules, maxProducts, callLimit)+systemRule, cfg.ProductText.Search, querySource)
+	return system, answerFinalPrompt(rules, maxProducts)
+}
+
+// EvalAnswerPrompts returns the prompts for the configured limits before request-specific scope is inserted.
+func EvalAnswerPrompts(cfg config.Config) (system, final string) {
+	return configuredAnswerPrompts(context.Background(), cfg, cfg.Agent.AnswerProductLimit(), cfg.Agent.ToolCallLimit())
+}
 
 func answerFinalPrompt(evidenceRules string, maxProducts int) string {
 	return finalPromptOpening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +

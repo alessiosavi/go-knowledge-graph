@@ -184,7 +184,7 @@ func TestEvidenceCitedExactChunkID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &AgentResult{Evidence: []agent.EvidenceItem{{Result: json.RawMessage(tc.result)}}}
 			g := resolvedGold{anchors: [][]string{{"acme-c1"}}}
-			if err := scoreAgent(context.Background(), nil, Question{Stratum: "single"}, g, a); err != nil {
+			if err := scoreAgent(context.Background(), nil, Question{Stratum: "single"}, g, graph.Scope{}, a); err != nil {
 				t.Fatal(err)
 			}
 			if a.EvidenceCited == nil || *a.EvidenceCited != tc.want {

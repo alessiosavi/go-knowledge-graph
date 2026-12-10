@@ -1093,12 +1093,27 @@ type GoldChunk struct{ ChunkID, DocID, Source, Domain string }
 // ChunksContaining returns every case-sensitive substring match in done
 // documents. An empty domain searches all domains.
 func (s *Store) ChunksContaining(ctx context.Context, quote, domain string) ([]GoldChunk, error) {
+	return s.chunksContaining(ctx, quote, domain, DateWindow{})
+}
+
+// ChunksContainingInWindow applies the same effective date bounds as chunk search.
+func (s *Store) ChunksContainingInWindow(ctx context.Context, quote string, window DateWindow) ([]GoldChunk, error) {
+	return s.chunksContaining(ctx, quote, "", window)
+}
+
+func (s *Store) chunksContaining(ctx context.Context, quote, domain string, window DateWindow) ([]GoldChunk, error) {
+	params := map[string]any{"done": string(StatusDone), "quote": quote, "domain": domain}
+	dateFilters := window.dateFilters("d", params)
+	whereDate := ""
+	if len(dateFilters) != 0 {
+		whereDate = "\n  AND " + strings.Join(dateFilters, " AND ")
+	}
 	recs, err := s.runRead(ctx, `
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE d.status = $done AND ch.text CONTAINS $quote
-  AND ($domain = '' OR d.domain = $domain)
+  AND ($domain = '' OR d.domain = $domain)`+whereDate+`
 RETURN ch.id AS chunk_id, d.id AS doc_id, d.source AS source, d.domain AS domain
-ORDER BY ch.id`, map[string]any{"done": string(StatusDone), "quote": quote, "domain": domain})
+ORDER BY ch.id`, params)
 	if err != nil {
 		return nil, fmt.Errorf("graph: chunks containing: %w", err)
 	}

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,38 +20,53 @@ import (
 type Asker interface {
 	Ask(ctx context.Context, req agent.AskRequest) (agent.AskResponse, error)
 }
+type Store interface {
+	GoldStore
+	DoneChunkTexts(ctx context.Context, domain string, visit func(string, string) error) error
+}
+
 type Deps struct {
-	Store    *graph.Store
+	Store    Store
 	Embedder search.QueryEmbedder
 	Agent    Asker
 }
 type Options struct {
-	Domain     string
-	Agent      bool
-	ReplayPath string
-	Ks         []int
+	Domain         string
+	ExactScope     bool
+	Agent          bool
+	ReplayPath     string
+	Ks             []int
+	CandidateDepth int
+	SnapshotID     string
+	Manifest       *Manifest
+	Arm            string
+	LegOverrides   map[string]bool
 }
 
-// Run resolves gold against the current store, evaluates search, and optionally
-// scores agent answers. Replay never calls the agent provider.
+// Run evaluates search on a frozen manifest or a legacy schema-v1 question
+// set. Replay never calls the agent provider.
 func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, error) {
-	if opt.Domain != "" && !graph.ValidDomain(opt.Domain) {
-		return Report{}, errors.New("reteval: invalid domain slug")
-	}
-	set.Questions = slices.Clone(set.Questions)
-	for i := range set.Questions {
-		if opt.Domain != "" {
-			set.Questions[i].Domain = opt.Domain
-		}
-	}
-	set, err := prepare(set)
+	set, err := prepareRunSet(set, opt)
 	if err != nil {
 		return Report{}, err
+	}
+	var frozen map[string]ManifestRow
+	var manifestHash string
+	if opt.Manifest != nil {
+		frozen, manifestHash, err = opt.Manifest.forRun(set, opt)
+		if err != nil {
+			return Report{}, err
+		}
+		if opt.Arm == "" {
+			opt.Arm = "baseline"
+		}
+	} else if set.Schema == 2 || opt.Arm != "" || opt.SnapshotID != "" || len(opt.LegOverrides) != 0 {
+		return Report{}, errors.New("reteval: schema 2 and named arms require a frozen manifest")
 	}
 	if opt.Agent || opt.ReplayPath != "" {
 		var missing []string
 		for _, q := range set.Questions {
-			if (q.Stratum == "single" || q.Stratum == "multi") && len(q.Answer) == 0 {
+			if (frozen == nil || frozen[q.ID].ID != "") && (q.Stratum == "single" || q.Stratum == "multi") && len(q.Answer) == 0 {
 				missing = append(missing, q.ID)
 			}
 		}
@@ -71,7 +86,17 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 	if ks[0] <= 0 {
 		return Report{}, errors.New("reteval: k must be positive")
 	}
-	r := Report{Schema: 1, Source: "live", Ks: ks, Questions: []QuestionResult{}, Invalid: map[string]string{}, Failed: []FailedQuestion{}, Strata: map[string]map[string]Stat{}}
+	if opt.CandidateDepth < 0 || (opt.CandidateDepth > 0 && opt.CandidateDepth < ks[len(ks)-1]) {
+		return Report{}, errors.New("reteval: candidate depth must be zero or at least the largest k")
+	}
+	r := Report{Schema: 1, Source: "live", Ks: ks, Questions: []QuestionResult{}, Invalid: map[string]string{}, Failed: []FailedQuestion{}, Strata: map[string]map[string]Stat{},
+		Arm: opt.Arm, SnapshotID: opt.SnapshotID, ManifestHash: manifestHash, ExactScope: opt.ExactScope,
+		CandidateDepth: opt.CandidateDepth, LegOverrides: maps.Clone(opt.LegOverrides)}
+	if opt.Manifest != nil {
+		for id, reason := range opt.Manifest.Invalid {
+			r.Invalid[id] = reason
+		}
+	}
 	var replay map[string]*AgentResult
 	if opt.ReplayPath != "" {
 		replay, err = loadReplay(opt.ReplayPath)
@@ -82,65 +107,41 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 	} else if opt.Agent && d.Agent == nil {
 		return Report{}, errors.New("reteval: --agent requires an agent")
 	}
+	scopes := make(map[string]graph.Scope)
+	override := search.WithEvalLegOverrides(opt.LegOverrides)
 	for _, q := range set.Questions {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
-		g, err := resolveGold(ctx, d.Store, q)
-		if err != nil {
-			return Report{}, fmt.Errorf("reteval: question %s: %w", q.ID, err)
-		}
-		if g.invalid != "" {
-			r.Invalid[q.ID] = g.invalid
+		row, included := frozen[q.ID]
+		if frozen != nil && !included {
+			if r.Invalid[q.ID] == "" {
+				r.Invalid[q.ID] = "row is outside the manifest"
+			}
 			continue
 		}
-		if q.Stratum == "null" {
-			for _, term := range q.Absent {
-				hits, err := search.Query(ctx, d.Store, nil, term, "chunk", 1, search.InScope(graph.Exact(q.Domain)))
-				if err != nil {
-					return Report{}, err
-				}
-				if len(hits) > 0 {
-					g.invalid = fmt.Sprintf("absent term has text-search hits: %q", term)
-					break
-				}
+		scope, err := questionScope(ctx, d.Store, q.Domain, opt.ExactScope, scopes)
+		if err != nil {
+			return Report{}, err
+		}
+		if frozen == nil {
+			var problem string
+			row, problem, err = resolveGold(ctx, d.Store, q, scope, false, false)
+			if err != nil {
+				return Report{}, fmt.Errorf("reteval: question %s: %w", q.ID, err)
 			}
-			if g.invalid != "" {
-				r.Invalid[q.ID] = g.invalid
+			if problem != "" {
+				r.Invalid[q.ID] = problem
 				continue
 			}
 		}
-		qr := QuestionResult{ID: q.ID, Stratum: q.Stratum, Domain: q.Domain, CrossDomain: g.crossDomain}
+		g := row.gold()
+		qr := QuestionResult{ID: q.ID, Stratum: q.Stratum, Domain: q.Domain, CrossDomain: g.crossDomain,
+			Language: q.Language, Slices: q.Slices, Since: q.Since, Until: q.Until}
 		if q.Stratum != "null" {
-			variants := []struct{ name, text string }{{"question", q.Question}}
-			if strings.TrimSpace(q.Keywords) != "" {
-				variants = append(variants, struct{ name, text string }{"keywords", q.Keywords})
-			}
-			for _, v := range variants {
-				for _, kind := range q.Kinds {
-					hits, err := search.Query(ctx, d.Store, d.Embedder, v.text, kind, ks[len(ks)-1], search.InScope(graph.Exact(q.Domain)))
-					if err != nil {
-						return Report{}, fmt.Errorf("reteval: %s/%s/%s: %w", q.ID, kind, v.name, err)
-					}
-					ranked := make([]string, len(hits))
-					for i, h := range hits {
-						if h.Kind == "chunk" {
-							ranked[i] = h.ID
-						}
-					} // Entity hits still occupy ranks.
-					s := SearchResult{Kind: kind, Variant: v.name, Ranks: anchorRanks(g.anchors, ranked), Recall: map[string]float64{}, MRR: MRR(g.anchors, ranked)}
-					if q.Stratum == "global" {
-						s.ItemRecall = map[string]float64{}
-					}
-					for _, k := range ks {
-						key := strconv.Itoa(k)
-						s.Recall[key] = RecallAtK(g.anchors, ranked, k)
-						if s.ItemRecall != nil {
-							s.ItemRecall[key] = ItemRecallAtK(g.items, ranked, k)
-						}
-					}
-					qr.Search = append(qr.Search, s)
-				}
+			qr.Search, err = runSearches(ctx, d, q, g, ks, opt.CandidateDepth, scope, override)
+			if err != nil {
+				return Report{}, err
 			}
 		}
 		var a *AgentResult
@@ -152,7 +153,11 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 			a = &AgentResult{Answer: stored.Answer, Evidence: stored.Evidence, Steps: stored.Steps, LatencyMS: stored.LatencyMS}
 		} else if opt.Agent {
 			start := time.Now()
-			resp, err := d.Agent.Ask(agent.WithEvalExactScope(ctx), agent.AskRequest{Question: q.Question, Domain: q.Domain})
+			askCtx := agent.WithEvalSearchLegOverrides(ctx, opt.LegOverrides)
+			if opt.ExactScope {
+				askCtx = agent.WithEvalExactScope(askCtx)
+			}
+			resp, err := d.Agent.Ask(askCtx, agent.AskRequest{Question: q.Question, Domain: q.Domain})
 			if err != nil {
 				r.Failed = append(r.Failed, FailedQuestion{ID: q.ID, Error: err.Error()})
 				continue
@@ -160,7 +165,7 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 			a = &AgentResult{Answer: resp.Answer, Evidence: resp.Evidence, Steps: resp.Steps, LatencyMS: time.Since(start).Milliseconds()}
 		}
 		if a != nil {
-			if err := scoreAgent(ctx, d.Store, q, g, a); err != nil {
+			if err := scoreAgent(ctx, d.Store, q, g, scope, a); err != nil {
 				return Report{}, err
 			}
 			qr.Agent = a
@@ -198,7 +203,7 @@ func loadReplay(path string) (map[string]*AgentResult, error) {
 	return out, nil
 }
 
-func scoreAgent(ctx context.Context, st *graph.Store, q Question, g resolvedGold, a *AgentResult) error {
+func scoreAgent(ctx context.Context, st Store, q Question, g resolvedGold, scope graph.Scope, a *AgentResult) error {
 	a.NeedsReview = Abstained(a.Answer)
 	if len(q.Answer) > 0 {
 		v := AnswerPartRecall(q.Answer, a.Answer)
@@ -258,16 +263,22 @@ func scoreAgent(ctx context.Context, st *graph.Store, q Question, g resolvedGold
 	}
 	found := make([]bool, len(extra))
 	if len(extra) > 0 {
-		if err := st.DoneChunkTexts(ctx, q.Domain, func(_ string, text string) error {
-			folded := Fold(text)
-			for i, name := range extra {
-				if strings.Contains(folded, Fold(name)) {
-					found[i] = true
+		domains := scope.Domains
+		if scope.All() {
+			domains = []string{""}
+		}
+		for _, domain := range domains {
+			if err := st.DoneChunkTexts(ctx, domain, func(_ string, text string) error {
+				folded := Fold(text)
+				for i, name := range extra {
+					if strings.Contains(folded, Fold(name)) {
+						found[i] = true
+					}
 				}
+				return nil
+			}); err != nil {
+				return err
 			}
-			return nil
-		}); err != nil {
-			return err
 		}
 	}
 	absent := 0
