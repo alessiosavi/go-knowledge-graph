@@ -693,7 +693,8 @@ model text. `products` contains cards for products the answer cites, including
 matches and products the shopper asked about. Fit is unverified. When the
 question describes a need rather than naming or pointing to a product, the
 agent is prompted to open every hit that may fit, up to the effective product
-limit, by requesting the product lookups together in one turn. It is prompted
+limit, requesting at most GKG_AGENT_MAX_CALLS_PER_STEP tool calls per turn and
+continuing on later turns until it has opened them. It is prompted
 to cite each opened product that fits, subject to the shopper's requested
 count. The tool budgets can end retrieval earlier. A reply can include cards
 even when `summary` says nothing meets the request. Read `summary` for the
