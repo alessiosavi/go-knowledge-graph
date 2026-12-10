@@ -10,6 +10,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	mcpgo "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -53,8 +54,46 @@ func (s *Server) SetAsker(asker Asker) {
 		Description: "Prefer ask for natural-language questions about the graph. It answers in one call and spends the server's LLM budget each time. Use search, get_entity, get_chunks, or traverse for targeted lookups.",
 	}, func(ctx context.Context, req *mcpgo.CallToolRequest, args askArgs) (*mcpgo.CallToolResult, askOut, error) {
 		out, err := handleAsk(ctx, req, args, asker)
+		if err == nil {
+			obs.AgentAsk(ctx).UseAskerResult(out.Answer, out.Steps)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			res := &mcpgo.CallToolResult{Content: []mcpgo.Content{
+				&mcpgo.TextContent{Text: "the agent timed out before answering"},
+			}}
+			res.SetError(err)
+			return res, out, nil
+		}
 		return nil, out, err
 	})
+}
+
+// Wrap the SDK dispatch so even requests rejected by its input schema have
+// an ask ID and terminal record.
+func (s *Server) logAgentAsk(next mcpgo.MethodHandler) mcpgo.MethodHandler {
+	return func(ctx context.Context, method string, req mcpgo.Request) (mcpgo.Result, error) {
+		call, ok := req.(*mcpgo.CallToolRequest)
+		if !ok || call.Params == nil || call.Params.Name != "ask" {
+			return next(ctx, method, req)
+		}
+		if _, registered := s.tools["ask"]; !registered {
+			return next(ctx, method, req)
+		}
+		ctx, log := obs.StartAgentAsk(ctx, s.cfg, obs.AgentRouteMCPAsk)
+		var args askArgs
+		_ = json.Unmarshal(call.Params.Arguments, &args)
+		log.Question(args.Question, args.Domain)
+		res, err := next(ctx, method, req)
+		cause := err
+		if result, ok := res.(*mcpgo.CallToolResult); cause == nil && ok && result != nil && result.IsError {
+			cause = result.GetError()
+			if cause == nil {
+				cause = errors.New("MCP ask failed")
+			}
+		}
+		log.Finish(ctx, cause)
+		return res, err
+	}
 }
 
 func handleAsk(ctx context.Context, req *mcpgo.CallToolRequest, args askArgs, asker Asker) (askOut, error) {
@@ -77,9 +116,6 @@ func handleAsk(ctx context.Context, req *mcpgo.CallToolRequest, args askArgs, as
 		}
 	}
 	result, err := asker.Ask(ctx, question, args.Domain, progress)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return askOut{}, errors.New("the agent timed out before answering")
-	}
 	if err != nil {
 		return askOut{}, err
 	}

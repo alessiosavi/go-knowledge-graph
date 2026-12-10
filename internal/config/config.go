@@ -196,6 +196,9 @@ const (
 
 	// MaxAnswerProducts is both the default and the largest supported product cap.
 	MaxAnswerProducts = 10
+	AgentLogOff       = "off"
+	AgentLogCalls     = "calls"
+	AgentLogFull      = "full"
 )
 
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
@@ -214,6 +217,7 @@ type AgentConfig struct {
 	BaseURL           string   `yaml:"base_url"`
 	APIKey            string   `yaml:"api_key"`
 	Model             string   `yaml:"model"`
+	Log               string   `yaml:"log"`
 	MaxSteps          int      `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
 	MaxCallsPerStep   int      `yaml:"max_calls_per_step"`
 	MaxToolCalls      int      `yaml:"max_tool_calls"`
@@ -384,6 +388,7 @@ func defaults() Config {
 			Stream:            true,
 			BaseURL:           DefaultAgentBaseURL,
 			Model:             DefaultAgentModel,
+			Log:               AgentLogCalls,
 			MaxSteps:          6,
 			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
 			MaxToolCalls:      defaultAgentMaxToolCalls,
@@ -446,6 +451,11 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.SearchProducts < 1 || cfg.Agent.SearchProducts > 20 {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
+	}
+	switch cfg.Agent.Log {
+	case AgentLogOff, AgentLogCalls, AgentLogFull:
+	default:
+		return Config{}, errors.New("config: GKG_AGENT_LOG must be off, calls or full")
 	}
 	if cfg.Agent.AnswerMaxProducts < 1 || cfg.Agent.AnswerMaxProducts > MaxAnswerProducts {
 		return Config{}, fmt.Errorf("config: GKG_AGENT_ANSWER_MAX_PRODUCTS must be between 1 and %d", MaxAnswerProducts)

@@ -145,15 +145,17 @@ func (s *Server) withResponseCaller(next http.Handler) http.Handler {
 	configured := key != "" && key != s.cfg.Server.APIKey
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == ResponsesPath {
-			request := obs.ResponseRequest{ID: obs.NewAgentResponseID(), Caller: "direct"}
+			identity := "direct"
 			assertion := r.Header.Values("X-Gkg-Edge-Assertion")
 			caller := r.Header.Values("X-Gkg-Caller")
 			if configured && len(assertion) == 1 && len(caller) == 1 && caller[0] != "" &&
 				subtle.ConstantTimeCompare([]byte(assertion[0]), []byte(key)) == 1 {
-				request.Caller = caller[0]
+				identity = caller[0]
 			}
-			w.Header().Set(obs.AskIDHeader, request.ID)
-			r = r.WithContext(obs.WithResponseRequest(r.Context(), request))
+			// Start the ask before auth so bearer rejections also carry its ID.
+			ctx, ask := obs.StartAgentAsk(obs.WithResponseCaller(r.Context(), identity), s.cfg, obs.AgentRouteResponses)
+			w.Header().Set(obs.AgentAskIDHeader, ask.ID)
+			r = r.WithContext(ctx)
 		}
 		next.ServeHTTP(w, r)
 	})

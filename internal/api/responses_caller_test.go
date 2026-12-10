@@ -31,9 +31,11 @@ func TestResponsesCallerAttestation(t *testing.T) {
 			s := NewServer(cfg, nil, nil)
 			var access bytes.Buffer
 			h := s.withResponseCaller(obs.RequestLogger(obs.LogTo(&access))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				identity, ok := obs.ResponseRequestFrom(r.Context())
-				if !ok || identity.Caller != tc.want || identity.ID != w.Header().Get(obs.AskIDHeader) {
-					t.Errorf("unexpected context identity %+v", identity)
+				if caller := obs.ResponseCaller(r.Context()); caller != tc.want {
+					t.Errorf("context caller = %q, want %q", caller, tc.want)
+				}
+				if ask := obs.AgentAsk(r.Context()); ask == nil || ask.ID != w.Header().Get(obs.AgentAskIDHeader) {
+					t.Error("ask ID in context does not match the response header")
 				}
 				w.WriteHeader(http.StatusNoContent)
 			})))
@@ -49,7 +51,7 @@ func TestResponsesCallerAttestation(t *testing.T) {
 				AskID  string `json:"ask_id"`
 			}
 			if err := json.Unmarshal(access.Bytes(), &record); err != nil || record.Caller != tc.want ||
-				record.AskID != w.Header().Get(obs.AskIDHeader) || strings.Contains(access.String(), key) {
+				record.AskID == "" || record.AskID != w.Result().Header.Get(obs.AgentAskIDHeader) || strings.Contains(access.String(), key) {
 				t.Fatalf("unexpected access record %s (%v)", access.Bytes(), err)
 			}
 		})

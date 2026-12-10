@@ -84,6 +84,11 @@ URL, mode or key, which Compose wires for the box), and the repo's
 `EMBED_BATCH_SIZE` settings. Agent and embedder are enabled; use the same
 providers as the local installation. Multiline dotenv values are unsupported.
 
+`make box-env` also copies `GKG_LOG_MAX_SIZE` and `GKG_LOG_MAX_FILE` from the
+source file, defaulting to `50m` and `10` on boxes. Docker applies these limits
+per container. See [agent request logs](../USAGE.md#agent-request-logs) for
+log contents and correlation.
+
 `GKG_CONVERTER_TIMEOUT_S` is gkg's HTTP timeout to docling. Unset or 0 uses
 300 seconds. `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait. Unset
 or 0 uses `max(10, HTTP timeout - 20)` seconds. Compose gives

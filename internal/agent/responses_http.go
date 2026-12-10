@@ -55,52 +55,47 @@ var responseUserKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // ResponsesHandler serves the stateless, domain-scoped Responses route.
 func (s *Server) ResponsesHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.loggedHTTPAsk(obs.AgentRouteResponses, func(w http.ResponseWriter, r *http.Request) error {
 		started := time.Now()
-		request, ok := obs.ResponseRequestFrom(r.Context())
-		if !ok {
-			// The eval runner invokes the handler directly, outside the REST mux.
-			request = obs.ResponseRequest{ID: obs.NewAgentResponseID(), Caller: "direct"}
-			r = r.WithContext(obs.WithResponseRequest(r.Context(), request))
-		}
-		w.Header().Set(obs.AskIDHeader, request.ID)
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
-			return
+			return errAskRejected
 		}
 		req, ok := decodeResponseRequest(w, r)
+		log := obs.AgentAsk(r.Context())
+		log.Question(req.Input, req.Domain)
 		if !ok {
-			return
+			return errAskRejected
 		}
 		if err := req.validate(s.generationCapabilities()); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
+			return err
 		}
 		if bytes.Equal(req.Store, []byte("true")) {
 			writeError(w, http.StatusBadRequest, "store_unavailable", "responses are stateless in this release")
-			return
+			return errAskRejected
 		}
 		includes, err := parseResponseIncludes(req.Include)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_include", err.Error())
-			return
+			return err
 		}
 		maxProducts, err := responseLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
+			return err
 		}
 		maxToolCalls, err := responseLimit(req.MaxToolCalls, "max_tool_calls", s.cfg.Agent.ResponseToolCallLimit())
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
+			return err
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		ctx, stores, conversation, ok := s.prepareAnswer(w, ctx, req.Domain, req.Context.answerContext())
-		if !ok {
-			return
+		ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, req.Context.answerContext())
+		if err != nil {
+			return err
 		}
 		state := responseRunState{instructions: req.Instructions, maxToolCalls: maxToolCalls}
 		if req.InstructionsMode != nil {
@@ -115,20 +110,20 @@ func (s *Server) ResponsesHandler() http.Handler {
 		run, err := s.runStructuredAnswer(ctx, AnswerRequest{
 			Question: req.Input, Domain: req.Domain, Context: conversation, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
 		}, stores, &state)
-		if writeAnswerRunError(w, ctx, err) {
-			return
+		if err := writeAnswerRunError(w, ctx, err); err != nil {
+			return err
 		}
 		var requested []string
 		if conversation != nil {
 			requested = conversation.ProductIDs
 		}
-		answer, resolved, ok := s.hydrateAnswer(w, ctx, req.Domain, run, requested, started)
-		if !ok {
-			return
+		answer, resolved, err := s.hydrateAnswer(w, ctx, req.Domain, run, requested, started)
+		if err != nil {
+			return err
 		}
 		var conversationID [12]byte
 		rand.Read(conversationID[:])
-		writeJSON(w, http.StatusOK, projectResponse(answer, request.ID, "conv_"+hex.EncodeToString(conversationID[:]), started.Unix(),
+		return writeJSON(w, http.StatusOK, projectResponse(answer, log.ID, "conv_"+hex.EncodeToString(conversationID[:]), started.Unix(),
 			requested, resolved, includes, state))
 	})
 }

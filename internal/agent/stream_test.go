@@ -19,6 +19,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // sseEvent is one parsed event of an SSE response body.
@@ -459,7 +460,113 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 	}
 }
 
+type streamAskLogSink chan []byte
+
+func (sink streamAskLogSink) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte(`"msg":"agent ask"`)) {
+		select {
+		case sink <- bytes.Clone(data):
+		default:
+			return 0, errors.New("stream ask log sink is full")
+		}
+	}
+	return len(data), nil
+}
+
+type failingStreamWriter struct {
+	*httptest.ResponseRecorder
+	writeErr    error
+	failFlushAt int
+	flushes     int
+}
+
+func (w *failingStreamWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *failingStreamWriter) FlushError() error {
+	w.flushes++
+	if w.flushes == w.failFlushAt {
+		return errors.New("fixture client flush failure")
+	}
+	w.ResponseRecorder.Flush()
+	return nil
+}
+
+func TestStreamHandlerLiveClientWriteError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		writeErr    error
+		failFlushAt int
+		wantFlushes int
+	}{
+		{"write", context.DeadlineExceeded, 0, 1},
+		{"initial_flush", nil, 1, 1},
+		{"event_flush", nil, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			stub := newLLMStub(t, contentReply("Finished."))
+			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: tc.writeErr, failFlushAt: tc.failFlushAt}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
+			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.StreamHandler())
+			h.ServeHTTP(w, req)
+			if req.Context().Err() != nil || w.Code != http.StatusOK {
+				t.Fatalf("request context = %v, status = %d", req.Context().Err(), w.Code)
+			}
+			if w.flushes != tc.wantFlushes {
+				t.Errorf("flush attempts = %d, want %d", w.flushes, tc.wantFlushes)
+			}
+			records := logRecords(t, logs.String(), "agent ask")
+			if len(records) != 1 {
+				t.Fatalf("ask lines = %d, want 1", len(records))
+			}
+			wantLogFields(t, records[0], map[string]any{
+				"ask_id": w.Header().Get(askIDHeaderTest), "route": "ask_stream", "outcome": "client_write_error",
+			})
+		})
+	}
+}
+
+// cancelOnDoneWriter cancels the request when the terminal frame is buffered,
+// as when the client disconnects just before the answer is delivered.
+type cancelOnDoneWriter struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnDoneWriter) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("event: done\n")) {
+		w.cancel()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T) {
+	logs := captureAskLogs(t)
+	stub := newLLMStub(t, contentReply("Finished."))
+	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := &cancelOnDoneWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
+	s.StreamHandler().ServeHTTP(w, req)
+	records := logRecords(t, logs.String(), "agent ask")
+	if len(records) != 1 {
+		t.Fatalf("ask lines = %d, want 1", len(records))
+	}
+	wantLogFields(t, records[0], map[string]any{"outcome": "canceled"})
+}
+
 func TestStreamHandlerClientCanceled(t *testing.T) {
+	logs := make(streamAskLogSink, 2)
+	previous := slog.Default()
+	slog.SetDefault(obs.LogTo(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -504,6 +611,19 @@ func TestStreamHandlerClientCanceled(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the stream handler did not exit after the client canceled")
+	}
+	select {
+	case data := <-logs:
+		records := logRecords(t, string(data), "agent ask")
+		if len(records) != 1 || resp.Header.Get(askIDHeaderTest) == "" {
+			t.Fatalf("cancel log = %s, response headers = %v", data, resp.Header)
+		}
+		wantLogFields(t, records[0], map[string]any{
+			"ask_id": resp.Header.Get(askIDHeaderTest), "route": "ask_stream", "outcome": "canceled",
+			"question": "cancel me",
+		})
+	case <-time.After(2 * time.Second):
+		t.Fatal("the canceled stream never produced an ask log")
 	}
 }
 
