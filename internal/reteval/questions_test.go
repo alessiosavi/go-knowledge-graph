@@ -105,3 +105,30 @@ func TestLoadDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadGoldV2(t *testing.T) {
+	row := map[string]any{
+		"id": "q", "question": "Quali sono le prove?", "language": "it",
+		"slices": []string{"cross-language", "multi-hop", "date-window"},
+		"domain": "manuals", "since": "2025-01-01", "until": "2025-12-31",
+		"gold": []map[string]string{{"source": "guide.pdf", "quote": "first"}, {"source": "guide.pdf", "quote": "second"}},
+	}
+	load := func() (QuestionSet, error) {
+		return Load(questionFile(t, map[string]any{"schema": 2, "questions": []any{row}}))
+	}
+	if set, err := load(); err != nil || len(set.Questions) != 1 || set.Questions[0].ID != "q" {
+		t.Fatalf("load v2 = %+v, %v", set, err)
+	}
+	for _, field := range []string{"language", "slices", "domain", "gold"} {
+		value := row[field]
+		delete(row, field)
+		if _, err := load(); err == nil {
+			t.Errorf("missing %s accepted", field)
+		}
+		row[field] = value
+	}
+	row["until"] = "2024-12-31"
+	if _, err := load(); err == nil {
+		t.Fatal("inverted date window accepted")
+	}
+}

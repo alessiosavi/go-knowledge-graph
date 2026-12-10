@@ -1642,9 +1642,82 @@ retired selector and `resolved_via: "merged"` when a redirect reaches a live
 entity in scope. A redirect whose survivor is missing or outside the request
 scope returns not found.
 
-`gkg eval-retrieval --questions questions.json --domain zorbo` applies that
-scope to all questions, including gold resolution and null checks. Without
-`--domain`, each question's optional `domain` is used.
+### Evaluate retrieval on a frozen graph
+
+Author a schema-2 JSON object with a `questions` array. Use the full stored
+document source and a case-sensitive substring of the gold chunk in each
+anchor. Label each row with its question language and one or more slices from
+`paraphrase`, `cross-language`, `exact-term`, `multi-hop`, `narrow-scope`,
+and `date-window`.
+
+```json
+{
+  "schema": 2,
+  "questions": [{
+    "id": "manual-17",
+    "question": "Quali erano i requisiti nel 2025?",
+    "language": "it",
+    "slices": ["cross-language", "date-window"],
+    "domain": "manuals",
+    "since": "2025-01-01",
+    "until": "2025-12-31",
+    "gold": [{"source": "manuals/guide-p001-010.pdf", "quote": "Requirements for 2025"}]
+  }]
+}
+```
+
+`since` and `until` are optional ISO dates or RFC 3339 timestamps. A date-only
+`until` includes the whole UTC day. Gold resolution and chunk search both use
+the effective document date. Questions can also set `kinds` (`chunk` and
+`auto` by default) and `keywords` for a second query variant. Schema-1 files
+still support the `single`, `multi`, `global` and `null` strata and source
+suffix matching.
+
+Restore the graph with its search indexes and assign the restore a snapshot
+ID. Keep the restore frozen for validation and all arms. The CLI records the
+supplied ID. Validate once and reuse the resulting manifest for every arm.
+
+```sh
+gkg eval-retrieval validate --questions gold.json --snapshot corpus-2026-12-10 \
+  --out valid-rows.json
+gkg eval-retrieval --questions gold.json --manifest valid-rows.json \
+  --snapshot corpus-2026-12-10 --arm baseline --k 5,10,20 --out baseline.json
+gkg eval-retrieval --questions gold.json --manifest valid-rows.json \
+  --snapshot corpus-2026-12-10 --arm candidate --k 5,10,20 --out candidate.json
+gkg eval-retrieval compare --manifest valid-rows.json --baseline baseline.json \
+  --treatment candidate.json --seed 13 --out comparison.json
+```
+
+Validation reports unresolved and ambiguous anchors and writes the snapshot
+ID, gold digest, scope and valid row IDs with their resolved chunk IDs and
+sources. Each run scores only those IDs. A manifest is required for schema 2
+and named retrieval arms. Runs include the question's domain and its immediate
+children, like the agent. Use `--exact-scope` on validation and both runs to
+restrict them to the root. `--domain` overrides every row's domain when
+supplied consistently at validation and run time.
+
+Each requested K gets its own search. To hold the search limit constant, pass
+`--candidate-depth N` with N at least as large as the largest K. The run then
+searches once at N and scores each K from that list. Reports include anchor
+recall, ranks and the hit counts for index reads that ran at each K. The
+current legs are `entity_text`, `entity_vector` and `chunk_bm25`. An attempted
+leg with zero hits has a count of zero. Multi-hop `evidence_recall` is one
+when every gold anchor is retrieved by K and zero otherwise.
+
+Arm names label the reports. Repeat `--leg name=true|false` to attach
+request-local read overrides. The current legs ignore these overrides. The
+dense chunk leg can consume its own key when it is implemented.
+
+Comparison reports treatment-minus-baseline recall deltas and paired
+percentile 95% confidence intervals by slice, kind, query variant and K.
+It requires the same manifest, scope mode, cutoffs and candidate depth. The
+bootstrap resamples document families using the repository's page-range part
+naming convention. `--part-suffix REGEXP` replaces that rule with a pattern
+for the terminal source suffix to strip. A question with gold in several
+families keeps those families in the same resampling cluster. The report
+includes the size of each slice and its number of sampled clusters. Use
+`--resamples` and `--seed` to control the bootstrap. Keep development runs
+family-disjoint from the sealed holdout.
 
 ### Run frozen asks with `gkg eval-agent`
 
@@ -1670,33 +1743,49 @@ configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.
 The command checks JSON, unique nonempty IDs and boolean `sse` fields for every
 row and validates only the selected asks against the configured agent.
-A successful invocation closes its ledger run once every selected ID has
-an answer row. Resume an interrupted invocation with the same `--run-id`,
-`--out` and `--only` selection. Resume skips IDs already recorded for the
-same arm, model and manifest.
+A completed invocation closes its ledger run once every selected ID has an
+attempt row. Resume with the same `--run-id`, `--out` and `--only` selection.
+The runner syncs every completed attempt before handling cancellation, a
+ledger stop or a permanent provider failure. Recorded failures count as
+attempts and are skipped on resume. Exit `0` means all selected attempts are
+recorded. Exit `2` means a refusal or a permanent failure. Exit `4` means the
+ledger stopped the run. A stop before the next request leaves that ID pending.
 
-Answer rows include model-visible tool evidence, per-call usage and SSE event
-counts. Exit `0` means all selected asks were recorded, including model
-failures. Exit `2` means a refusal or permanent auth failure, including a
-provider 401 or 403 on the static arm. Exit `4` means
-the ledger stopped the run before an answer row could be recorded for that ask.
+`--route answer` runs each question through the production structured answer
+handler (`POST /v1/agent/answer`) in process. It requires both
+`GKG_AGENT_ENABLED` and `GKG_AGENT_ANSWER_ENABLED` and a `--snapshot` ID.
+Answer-route questions need a `domain` and can carry a `context` object with
+`product_ids` and `history`. The handler uses the domain and its immediate
+children by default. Pass `--exact-scope` to restrict the answer to the root.
+The default ask route uses exact scope.
 
-`--route ask` is the default and behaves as above. `--route answer` runs each
-question through the structured answer endpoint (`POST /v1/agent/answer`) in
-process instead, and needs both `GKG_AGENT_ENABLED` and
-`GKG_AGENT_ANSWER_ENABLED`; otherwise it exits before opening the output or
-the ledger. Answer-route questions need a `domain`, may carry a `context`
-object (`product_ids`, `history`) passed to the endpoint as is, and ignore
-`sse`. Each answer-route row holds the resume fields (`id`, `arm`, `model`,
-`manifest`) plus `route`, `http_status`, the complete JSON `response`,
-`pre_cleaning_reply` (the agent's reply before its citation markers are
-removed), `visible_evidence` (the tool results as the model saw them) and
-`ms`. It has no per-call usage, `error_class` or SSE counts; the ledger still
-meters every provider call. Invalid requests are recorded with their 4xx
-status. A permanent provider auth failure stops the run without recording that
-question, so a resume retries it. Use a separate `--out` and `--run-id` for
-each route: resume refuses a file whose rows carry another route (rows without
-`route` are ask rows).
+For an answer A/B, use the same provider arm and settings across the two
+retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and
+label the treatment with `--arm NAME`. Use a separate output and run ID for
+each arm. `--valid-rows valid-rows.json` filters matching question IDs from
+the answer JSONL using the retrieval manifest. Supply the same snapshot and
+scope mode used to validate that manifest. `--manifest SHA` remains the
+frozen evaluation manifest ID used by the provider ledger.
+
+```sh
+gkg eval-agent --route answer --questions answer-questions.jsonl \
+  --snapshot corpus-2026-12-10 --valid-rows valid-rows.json \
+  --arm baseline --provider-arm DS --out answers-baseline.jsonl \
+  --manifest "$MANIFEST_SHA" --ledger ledger-DS.jsonl \
+  --ledger-genesis "$LEDGER_GENESIS_SHA" --run-id answer-baseline --allotment 2.5
+```
+
+Each answer row includes the HTTP status, parsed JSON response, pre-cleaning
+reply, visible tool evidence, search leg hit counts per search call, provider
+call usage and elapsed milliseconds. Failed responses carry an error class.
+For an invalid JSON body, `response` is null and `response_text` retains any
+body that was received. The provider ledger still accounts for usage.
+
+Answer resume checks the snapshot, arm, model, route, ledger manifest and
+settings hash. The settings hash covers the selected requests, model and
+prompt configuration, scope, valid-row manifest and leg overrides. Existing
+ask runs can continue in their original format without `--snapshot`. Use a
+fresh output file and run ID for older answer outputs without resume metadata.
 
 ## Product feature observations
 

@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 func TestAbstainedStepLimitFallback(t *testing.T) {
 	for _, answer := range []string{agent.NoAnswerText, strings.ToUpper(agent.NoAnswerText)} {
 		a := &AgentResult{Answer: answer}
-		if err := scoreAgent(context.Background(), nil, Question{Stratum: "null"}, resolvedGold{}, a); err != nil {
+		if err := scoreAgent(context.Background(), nil, Question{Stratum: "null"}, resolvedGold{}, graph.Scope{}, a); err != nil {
 			t.Fatal(err)
 		}
 		if a.Abstained == nil || !*a.Abstained || !a.NeedsReview {

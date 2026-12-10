@@ -1,0 +1,202 @@
+package reteval
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+)
+
+type gateStore struct {
+	vectorLimits []int
+	chunkScopes  []graph.Scope
+	window       graph.DateWindow
+	anchors      map[string][]graph.GoldChunk
+}
+
+func (s *gateStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
+	return graph.Scope{Root: slug, Domains: []string{slug, "child"}}, nil
+}
+
+func (s *gateStore) ChunksContainingInWindow(_ context.Context, quote string, w graph.DateWindow) ([]graph.GoldChunk, error) {
+	s.window = w
+	return s.anchors[quote], nil
+}
+
+func (*gateStore) DoneChunkTexts(context.Context, string, func(string, string) error) error {
+	return nil
+}
+
+func (*gateStore) EntityTextSearchIn(context.Context, string, graph.Scope, int) ([]graph.EntitySearchRow, error) {
+	return []graph.EntitySearchRow{{ID: "z-entity", Domain: "parent"}}, nil
+}
+
+func (s *gateStore) ChunkTextSearchInWindow(_ context.Context, _ string, scope graph.Scope, _ int, w graph.DateWindow) ([]graph.ChunkSearchRow, error) {
+	s.chunkScopes = append(s.chunkScopes, scope)
+	s.window = w
+	if scope.Contains("child") {
+		return []graph.ChunkSearchRow{{ID: "a-gold", Domain: "child"}}, nil
+	}
+	return nil, nil
+}
+
+func (s *gateStore) EntityVectorSearch(_ context.Context, _ []float64, limit int) ([]string, error) {
+	s.vectorLimits = append(s.vectorLimits, limit)
+	ids := []string{"foreign-1", "foreign-2", "foreign-3", "foreign-4", "foreign-5", "z-entity"}
+	return ids[:min(limit, len(ids))], nil
+}
+
+func (*gateStore) EntitySearchRowsByID(context.Context, []string) ([]graph.EntitySearchRow, error) {
+	return nil, nil
+}
+
+type gateEmbedder struct{}
+
+func (gateEmbedder) EmbedQuery(context.Context, string) ([]float64, error) { return []float64{1}, nil }
+
+func TestGateManifestAndRetrieval(t *testing.T) {
+	st := &gateStore{anchors: map[string][]graph.GoldChunk{
+		"gold": {{ChunkID: "a-gold", Source: "guide-p001-010.pdf", Domain: "child"}},
+		"duplicate": {
+			{ChunkID: "d1", Source: "guide-p001-010.pdf", Domain: "parent"},
+			{ChunkID: "d2", Source: "guide-p001-010.pdf", Domain: "child"},
+		},
+	}}
+	q := Question{ID: "valid", Question: "fixture query", Language: "en", Slices: []string{"paraphrase"},
+		Domain: "parent", Since: "2025-01-01", Kinds: []string{"auto"},
+		Gold: []Anchor{{Source: "guide-p001-010.pdf", Quote: "gold"}}}
+	bad := q
+	bad.ID = "invalid"
+	bad.Gold = []Anchor{{Source: q.Gold[0].Source, Quote: "missing"}, {Source: q.Gold[0].Source, Quote: "duplicate"}}
+	set := QuestionSet{Schema: 2, Questions: []Question{q, bad}}
+	opt := Options{SnapshotID: "frozen", Arm: "baseline", Ks: []int{1, 2}}
+	m, err := Validate(t.Context(), st, set, opt)
+	if err != nil || len(m.Rows) != 1 || m.Rows[0].ID != "valid" || m.Rows[0].Anchors[0][0].ChunkID != "a-gold" ||
+		!strings.Contains(m.Invalid["invalid"], "unresolved") || !strings.Contains(m.Invalid["invalid"], "ambiguous") {
+		t.Fatalf("manifest = %+v, %v", m, err)
+	}
+	opt.Manifest = &m
+	st.anchors = nil // Both arms consume the frozen IDs without re-resolving gold.
+	run := func(depth int) SearchResult {
+		t.Helper()
+		opt.CandidateDepth = depth
+		r, err := Run(t.Context(), Deps{Store: st, Embedder: gateEmbedder{}}, set, opt)
+		if err != nil || len(r.Questions) != 1 || r.Questions[0].ID != "valid" {
+			t.Fatalf("run = %+v, %v", r, err)
+		}
+		return r.Questions[0].Search[0]
+	}
+	got := run(0)
+	if !slices.Equal(st.vectorLimits, []int{5, 10}) || got.Recall["1"] != 1 || got.Recall["2"] != 1 ||
+		got.Legs["1"]["entity_text"] != 1 || got.Legs["1"]["entity_vector"] != 0 ||
+		got.Legs["2"]["entity_vector"] != 1 || got.Legs["1"]["chunk_bm25"] != 1 {
+		t.Fatalf("per-K limits %v, result %+v", st.vectorLimits, got)
+	}
+	st.vectorLimits = nil
+	if got := run(2); !slices.Equal(st.vectorLimits, []int{10}) || got.Recall["1"] != 0 {
+		t.Fatalf("fixed-depth limits %v, result %+v", st.vectorLimits, got)
+	}
+	expected, _ := graph.ParseDateWindow(q.Since, "")
+	if st.window != expected || !st.chunkScopes[0].Contains("child") {
+		t.Fatalf("window=%v scopes=%v", st.window, st.chunkScopes)
+	}
+	opt.ExactScope = true
+	if _, err := Run(t.Context(), Deps{Store: st}, set, opt); err == nil {
+		t.Fatal("accepted a manifest built with a different scope mode")
+	}
+	opt.Manifest, opt.CandidateDepth = nil, 0
+	st.anchors = map[string][]graph.GoldChunk{"gold": {{ChunkID: "a-gold", Source: q.Gold[0].Source, Domain: "child"}}}
+	if exact, err := Validate(t.Context(), st, set, opt); err != nil || len(exact.Rows) != 0 || !strings.Contains(exact.Invalid["valid"], "unresolved") {
+		t.Fatalf("exact manifest=%+v err=%v", exact, err)
+	}
+	set.Schema = 1
+	opt.Arm, opt.SnapshotID = "", ""
+	set.Questions = []Question{{ID: "exact", Stratum: "single", Domain: "parent", Question: q.Question,
+		Gold: []Anchor{{Quote: "root"}}, Kinds: []string{"chunk"}}}
+	st.anchors["root"] = []graph.GoldChunk{{ChunkID: "root", Source: "root.pdf", Domain: "parent"}}
+	if _, err := Run(t.Context(), Deps{Store: st}, set, opt); err != nil || st.chunkScopes[len(st.chunkScopes)-1].Contains("child") {
+		t.Fatalf("exact run scopes=%v err=%v", st.chunkScopes, err)
+	}
+}
+
+func TestGatePairedBootstrap(t *testing.T) {
+	deltas := [][]float64{{1, 1}, {-1}, {0}, {1}}
+	first := pairedBootstrap(deltas, 1000, 29)
+	if second := pairedBootstrap(deltas, 1000, 29); !reflect.DeepEqual(first, second) || first.Mean != .4 ||
+		first.N != 5 || first.Lo >= first.Mean || first.Hi <= first.Mean {
+		t.Fatalf("first=%+v second=%+v", first, second)
+	}
+}
+
+func TestGateCompareManifest(t *testing.T) {
+	st := &gateStore{anchors: map[string][]graph.GoldChunk{
+		"first":  {{ChunkID: "a-gold", Source: "guide-p001-010.pdf", Domain: "child"}},
+		"second": {{ChunkID: "b-gold", Source: "guide-p011-020.pdf", Domain: "child"}},
+		"third":  {{ChunkID: "c-gold", Source: "other.pdf", Domain: "parent"}},
+	}}
+	question := func(id string, labels []string, anchors ...Anchor) Question {
+		return Question{ID: id, Domain: "parent", Language: "en", Question: "fixture query",
+			Slices: labels, Gold: anchors, Kinds: []string{"chunk"}}
+	}
+	first, second, third := Anchor{Source: "guide-p001-010.pdf", Quote: "first"},
+		Anchor{Source: "guide-p011-020.pdf", Quote: "second"}, Anchor{Source: "other.pdf", Quote: "third"}
+	set := QuestionSet{Schema: 2, Questions: []Question{
+		question("first", []string{"paraphrase"}, first),
+		question("second", []string{"paraphrase", "cross-language"}, second),
+		question("third", []string{"exact-term"}, third),
+		question("both", []string{"multi-hop"}, first, third),
+	}}
+	opt := Options{SnapshotID: "frozen", Ks: []int{1}}
+	m, err := Validate(t.Context(), st, set, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt.Manifest = &m
+	run := func(arm string) Report {
+		t.Helper()
+		opt.Arm = arm
+		r, err := Run(t.Context(), Deps{Store: st}, set, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	base, treat := run("base"), run("treat")
+	opt.LegOverrides = map[string]bool{"chunk_dense": true}
+	withOverride := run("override")
+	if !reflect.DeepEqual(base.Questions, withOverride.Questions) || !withOverride.LegOverrides["chunk_dense"] {
+		t.Fatal("future read override changed results or was omitted from the report")
+	}
+	if got := base.Questions[3].Search[0]; got.Recall["1"] != .5 || got.EvidenceRecall["1"] != 0 {
+		t.Fatalf("multi-hop result = %+v", got)
+	}
+	treat.Questions[1].Search[0].Recall["1"] = 1
+	got, err := Compare(m, base, treat, 1000, 29, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat := got.Slices["paraphrase"]["chunk/question/recall@1"]; stat.Mean != .5 || stat.Lo != .5 || stat.Hi != .5 ||
+		stat.N != 2 || stat.Families != 1 {
+		t.Fatalf("paired statistic = %+v", stat)
+	}
+	if stat := got.Slices["cross-language"]["chunk/question/recall@1"]; stat.Mean != 1 || stat.N != 1 {
+		t.Fatalf("overlapping slice statistic = %+v", stat)
+	}
+	if _, ok := got.Slices["multi-hop"]["chunk/question/evidence_recall@1"]; !ok {
+		t.Fatal("missing paired complete-evidence metric")
+	}
+	if repeated, err := Compare(m, base, treat, 1000, 29, ""); err != nil || !reflect.DeepEqual(repeated, got) {
+		t.Fatalf("comparison changed at fixed seed: %+v, %v", repeated, err)
+	}
+	custom, err := Compare(m, base, treat, 1000, 29, "-p011-020")
+	if err != nil || custom.Slices["paraphrase"]["chunk/question/recall@1"].Families != 2 {
+		t.Fatalf("custom families = %+v, %v", custom, err)
+	}
+	treat.Questions = treat.Questions[:3]
+	if _, err := Compare(m, base, treat, 1000, 29, ""); err == nil {
+		t.Fatal("comparison accepted a missing manifest row")
+	}
+}

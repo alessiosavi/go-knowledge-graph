@@ -126,6 +126,12 @@ func (f *agentEvalFixture) setLedger(t *testing.T, arm, model string) {
 func (f agentEvalFixture) args(flags ...string) []string {
 	args := []string{"eval-agent", "--questions", f.questions, "--out", f.out, "--arm", "DS", "--manifest", f.manifest,
 		"--ledger", f.ledger, "--ledger-genesis", f.genesis, "--run-id", f.runID, "--allotment", f.allotment}
+	for i := 0; i+1 < len(flags); i++ {
+		if flags[i] == "--route" && flags[i+1] == "answer" {
+			args = append(args, "--snapshot", "answer-fixture")
+			break
+		}
+	}
 	return append(args, flags...)
 }
 
@@ -443,15 +449,10 @@ func TestEvalAgentAnswerDisabledFailsFast(t *testing.T) {
 	}
 }
 
-func TestEvalAgentAnswerPermanentAuthNotRecorded(t *testing.T) {
-	const id = "retry-question"
-	const reply = "A lamp is available."
-	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, i int, _ agentEvalWireRequest) {
-		if i == 0 {
-			http.Error(w, "credential rejected", http.StatusUnauthorized)
-			return
-		}
-		agentEvalReply(w, reply)
+func TestEvalAgentAnswerPermanentAuthRecorded(t *testing.T) {
+	const id = "failed-question"
+	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
+		http.Error(w, "credential rejected", http.StatusUnauthorized)
 	})
 	q := agentEvalQuestion(id, false)
 	q["domain"] = evalAnswerTestDomain
@@ -463,8 +464,9 @@ func TestEvalAgentAnswerPermanentAuthNotRecorded(t *testing.T) {
 		!strings.Contains(stderr.String(), "auth") {
 		t.Errorf("exit = %d, stderr = %q, want a permanent authentication failure", code, stderr.String())
 	}
-	if rows := readJudgeEvalRows(t, f.out); len(rows) != 0 {
-		t.Errorf("permanent failure recorded %d answer rows, want 0", len(rows))
+	row := agentEvalRows(t, f, 1)[0]
+	if row["id"] != id || row["http_status"] != float64(http.StatusBadGateway) || row["error_class"] != "auth" {
+		t.Errorf("permanent failure record = %v", row)
 	}
 	if ledger := readJudgeEvalRows(t, f.ledger); len(ledger) != 4 || ledger[1]["kind"] != "allot" ||
 		ledger[2]["kind"] != "reserve" || ledger[2]["id"] != id || ledger[2]["attempt"] != float64(1) ||
@@ -473,13 +475,11 @@ func TestEvalAgentAnswerPermanentAuthNotRecorded(t *testing.T) {
 	}
 
 	f.dispatch(t, 0, "--route", "answer")
-	row := agentEvalRows(t, f, 1)[0]
-	if n := len(script.sent()); n != 2 || row["id"] != id || row["http_status"] != float64(http.StatusOK) || row["pre_cleaning_reply"] != reply {
-		t.Fatalf("want a successful resumed answer after two provider sends, got %d sends and row %v", n, row)
+	if len(script.sent()) != 1 || !reflect.DeepEqual(agentEvalRows(t, f, 1)[0], row) {
+		t.Fatal("resuming the answer run retried or rewrote the recorded failure")
 	}
-	if ledger := readJudgeEvalRows(t, f.ledger); len(ledger) != 7 || ledger[4]["kind"] != "reserve" || ledger[4]["id"] != id ||
-		ledger[4]["attempt"] != float64(2) || ledger[5]["kind"] != "settle" || ledger[6]["kind"] != "close" {
-		t.Fatalf("want a second attempt and a closed run after resume, got %v", ledger)
+	if ledger := readJudgeEvalRows(t, f.ledger); len(ledger) != 5 || ledger[4]["kind"] != "close" {
+		t.Fatalf("want the resumed run to close without another attempt, got %v", ledger)
 	}
 }
 
@@ -761,7 +761,11 @@ func TestEvalAgentLedgerStop(t *testing.T) {
 				f.allotment, wantSends = "20.1", 0
 			}
 			f.dispatch(t, 4)
-			agentEvalRows(t, f, 0)
+			if name == "start" {
+				agentEvalRows(t, f, 0)
+			} else if row := agentEvalRows(t, f, 1)[0]; row["id"] != "stopped" || row["error_class"] == nil {
+				t.Fatalf("started attempt was not recorded as failed: %v", row)
+			}
 			if n := len(script.sent()); n != wantSends {
 				t.Fatalf("provider saw %d sends, want %d", n, wantSends)
 			}
@@ -850,9 +854,9 @@ func TestEvalAgentInterruptedBlock(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ledger-stop subprocess: %v\n%s", err, out)
 	}
-	first := agentEvalRows(t, f, 1)[0]
-	if first["id"] != "a" || len(script.sent()) != 2 {
-		t.Fatalf("interrupted block left row %v and sent %d requests", first, len(script.sent()))
+	recorded := agentEvalRows(t, f, 2)
+	if recorded[0]["id"] != "a" || recorded[1]["id"] != "b" || recorded[1]["error_class"] == nil || len(script.sent()) != 2 {
+		t.Fatalf("interrupted block left rows %v and sent %d requests", recorded, len(script.sent()))
 	}
 	before := readJudgeEvalRows(t, f.ledger)
 	if len(before) != 6 || before[5]["id"] != "b" {
@@ -865,17 +869,12 @@ func TestEvalAgentInterruptedBlock(t *testing.T) {
 	}
 
 	f.dispatch(t, 0, flags...)
-	rows := agentEvalRows(t, f, 2)
-	sent := script.sent()
-	if !reflect.DeepEqual(rows[0], first) || rows[1]["id"] != "b" || len(sent) != 3 ||
-		len(sent[2].Messages) < 2 || sent[2].Messages[1].Content != "Question b" {
-		t.Fatalf("resume wrote %v and sent %d requests", rows, len(sent))
+	if rows := agentEvalRows(t, f, 2); !reflect.DeepEqual(rows, recorded) || len(script.sent()) != 2 {
+		t.Fatalf("resume changed recorded rows or sent more requests: %v", rows)
 	}
 	after := readJudgeEvalRows(t, f.ledger)
-	if len(after) != len(before)+3 || !reflect.DeepEqual(after[:len(before)], before) ||
-		after[6]["kind"] != "reserve" || after[6]["id"] != "b" || after[6]["attempt"] != float64(2) ||
-		after[7]["kind"] != "settle" || after[7]["id"] != "b" ||
-		after[8]["kind"] != "close" || after[8]["run_id"] != f.runID {
+	if len(after) != len(before)+1 || !reflect.DeepEqual(after[:len(before)], before) ||
+		after[6]["kind"] != "close" || after[6]["run_id"] != f.runID {
 		t.Fatalf("wrong ledger after resume: %v", after)
 	}
 }

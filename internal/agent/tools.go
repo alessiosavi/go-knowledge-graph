@@ -477,7 +477,8 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		regularStore = &withPassages
 	}
 	if kind != "product" {
-		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, search.InScope(scope), search.InDateWindow(window))
+		opts := evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
+		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -512,7 +513,8 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		if passage == -1 && len(withPassages.passages) != 0 {
 			// Entity rank fusion can put every passage below auto's cutoff.
 			// Reuse its chunk rows to recover the best passage.
-			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, search.InScope(scope), search.InDateWindow(window))
+			opts := evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
+			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, opts...)
 			if err != nil {
 				return nil, err
 			}

@@ -41,21 +41,29 @@ func anchorRanks(anchors [][]string, ranked []string) []int {
 }
 
 func RecallAtK(anchors [][]string, ranked []string, k int) float64 {
-	if len(anchors) == 0 {
+	return recallFromRanks(anchorRanks(anchors, ranked), k)
+}
+
+func recallFromRanks(ranks []int, k int) float64 {
+	if len(ranks) == 0 {
 		return 0
 	}
 	n := 0
-	for _, r := range anchorRanks(anchors, ranked) {
+	for _, r := range ranks {
 		if r > 0 && r <= k {
 			n++
 		}
 	}
-	return float64(n) / float64(len(anchors))
+	return float64(n) / float64(len(ranks))
 }
 
 func MRR(anchors [][]string, ranked []string) float64 {
+	return mrrFromRanks(anchorRanks(anchors, ranked))
+}
+
+func mrrFromRanks(ranks []int) float64 {
 	first := 0
-	for _, r := range anchorRanks(anchors, ranked) {
+	for _, r := range ranks {
 		if r > 0 && (first == 0 || r < first) {
 			first = r
 		}
@@ -118,6 +126,10 @@ func BootstrapCI(values []float64, resamples int, seed uint64) (lo, hi float64) 
 		}
 		means[i] /= float64(len(values))
 	}
+	return percentileCI(means)
+}
+
+func percentileCI(means []float64) (float64, float64) {
 	slices.Sort(means)
 	percentile := func(p float64) float64 {
 		idx := p * float64(len(means)-1)

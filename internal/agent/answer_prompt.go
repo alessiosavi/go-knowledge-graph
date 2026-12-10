@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
 const answerProductExample = "shop.example:123"
@@ -48,6 +50,20 @@ const answerFinalPromptPrefix = finalPromptOpening + answerMarkerRule + "\n" + "
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
 const answerFinalPrompt = answerFinalPromptPrefix + answerEvidenceRules + answerFinalPromptSuffix
 const answerNamedProductsFinalPrompt = answerFinalPromptPrefix + answerNamedProductsEvidenceRules + answerFinalPromptSuffix
+
+func configuredAnswerPrompts(ctx context.Context, cfg config.Config) (string, string) {
+	rules, querySource, final, systemRule := answerEvidenceRules, answerSearchQuerySource, answerFinalPrompt, ""
+	if cfg.Agent.AnswerNamedProducts {
+		rules, querySource, final = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource, answerNamedProductsFinalPrompt
+		systemRule = answerNamedProductsSystemRule
+	}
+	return withProductSearchRule(answerSystemPrompt(ctx, rules)+systemRule, cfg.ProductText.Search, querySource), final
+}
+
+// EvalAnswerPrompts returns the configured prompts before request-specific scope is inserted.
+func EvalAnswerPrompts(cfg config.Config) (system, final string) {
+	return configuredAnswerPrompts(context.Background(), cfg)
+}
 
 func answerSystemPrompt(ctx context.Context, evidenceRules string) string {
 	return promptOpening + "- " + answerMarkerRule + "\n" + "- " + answerMarkerExample + "\n" +

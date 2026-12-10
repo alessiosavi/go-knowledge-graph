@@ -893,7 +893,7 @@ commands:
       replay stored chunks with the sidecar and optionally export exact judge payloads
   eval-sample -domain SLUG -out FILE [-docs N -seed S]  export done documents and stored chunks read-only
   eval-sample -from FILE.jsonl -domain SLUG -out FILE   build a replay sample from external text
-  eval-agent  run frozen questions through the metered ask agent
+  eval-agent  run frozen questions through the metered ask or answer agent
   eval-settings  print the eval settings projection, overrides, asserted fields and hash
   preset check FILE [-stoplist FILE]  validate a label and hygiene preset
   features check R.json  validate a product feature registry and print its digest and counts
@@ -910,7 +910,7 @@ commands:
       scan done documents for active catalogue identifiers
   products delete-store S
   products unbind S
-  eval-retrieval  evaluate retrieval and optional live or replayed agent answers
+  eval-retrieval [validate|compare]  validate gold, measure retrieval, or compare arms
   domain    list, inspect, evaluate and administer domains through serve
   judge     backfill or audit facts, evaluate judge v2, or run the paired judge eval
   quality   report read-only graph quality metrics and optional private hygiene samples
