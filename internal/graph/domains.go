@@ -212,7 +212,8 @@ ON CREATE SET n.name=$name,n.created_at=$at,n.created_by=$by
 SET n.tok=$tok
 WITH n
 MATCH (d:Document {id:$doc})
-SET d.domain=$domain,d.domain_tok=$tok,d.name_profile=$profile`, map[string]any{"domain": a.Domain, "name": a.DomainName, "at": r.At.UTC().Format(timeLayout), "by": a.CreatedBy, "tok": tok, "doc": a.DocID, "profile": profileProperties(a.Profile)}); err != nil {
+SET d.chunk_dispatch_epoch=CASE WHEN coalesce(d.domain,'') <> $domain THEN coalesce(d.chunk_dispatch_epoch,0)+1 ELSE d.chunk_dispatch_epoch END,
+    d.domain=$domain,d.domain_tok=$tok,d.name_profile=$profile`, map[string]any{"domain": a.Domain, "name": a.DomainName, "at": r.At.UTC().Format(timeLayout), "by": a.CreatedBy, "tok": tok, "doc": a.DocID, "profile": profileProperties(a.Profile)}); err != nil {
 			return err
 		}
 		if err := txRun(ctx, tx, `MATCH (:Document {id:$doc})-[:HAS_CHUNK]->(c:Chunk) SET c.domain=$domain,c.domain_tok=$tok`, map[string]any{"doc": a.DocID, "domain": a.Domain, "tok": tok}); err != nil {
@@ -511,7 +512,7 @@ func (s *Store) MoveDocument(ctx context.Context, docID, slug, opID, action, by 
 		params := map[string]any{"doc": docID, "domain": slug, "tok": tok, "op": opID, "action": action, "by": by, "previous": previous, "at": time.Now().UTC().Format(timeLayout)}
 		for _, q := range []string{
 			`MERGE (n:Domain {id:$domain}) ON CREATE SET n.name=$domain,n.created_at=$at,n.created_by='admin',n.product_guard=1 SET n.tok=$tok`,
-			`MATCH (d:Document {id:$doc}) SET d.domain=$domain,d.domain_tok=$tok`,
+			`MATCH (d:Document {id:$doc}) SET d.domain=$domain,d.domain_tok=$tok,d.chunk_dispatch_epoch=coalesce(d.chunk_dispatch_epoch,0)+1`,
 			`MATCH (:Document {id:$doc})-[:HAS_CHUNK]->(c:Chunk) SET c.domain=$domain,c.domain_tok=$tok`,
 			`CREATE (:DomainDecision {op_id:$op,doc_id:$doc,domain:$domain,previous_domain:$previous,action:$action,by:$by,at:$at,top:[],params:{},note:''})`,
 		} {

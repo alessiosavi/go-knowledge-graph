@@ -1677,6 +1677,9 @@ An empty list disables chunk embedding and dense passage retrieval. Add each
 approved child explicitly. Search still resolves the requested domain and its
 immediate children, and applies the effective date window before dense ranks.
 The worker checks the owning domain at selection, dispatch and commit.
+Serving processes publish their configured approval list when they start.
+Use the same list for REST and standalone MCP. Retire processes with old
+configuration before rolling out an allowlist change.
 
 Use the configured shared embedder and provide a measured initial index
 capacity with `GKG_CHUNK_VECTORS_CAPACITY`. Set
@@ -1691,7 +1694,9 @@ The gkg startup check runs after Memgraph has recovered its own indexes.
 1. Start in `backfill` with the approved domains and watch
    `gkg_chunk_vector_coverage` for eligible, embedded, pending and parked
    counts. Check failures, estimated embedded tokens and admission refusals
-   at `/metrics`. Backfill yields to ingest and advances through
+   at `/metrics`. A database lease gives one worker dispatch ownership.
+   While ingest is busy, backfill processes at most one input per five
+   seconds and advances through
    `backfilling`, `validating` and `ready` after reaching 99% coverage.
    Transient failures back off across restarts. Three permanent rejections
    park an unchanged input. Changing the title or text makes it pending again.
@@ -1769,7 +1774,8 @@ children, like the agent. Use `--exact-scope` on validation and both runs to
 restrict them to the root. `--domain` overrides every row's domain when
 supplied consistently at validation and run time.
 
-Each requested K gets its own search. To hold the search limit constant, pass
+Each requested K uses the REST and MCP ranking with that limit. For a
+fixed-depth experiment, pass
 `--candidate-depth N` with N at least as large as the largest K. The run then
 searches once at N and scores each K from that list. Reports include anchor
 recall, ranks and the hit counts for index reads that ran at each K. The

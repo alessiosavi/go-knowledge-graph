@@ -575,8 +575,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
-	defer startChunkVectorWorker(ctx, chunkWorker)()
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
+	defer startChunkVectorWorker(ctx, chunkWorker)()
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
 	workers.Start(ctx)

@@ -6,6 +6,7 @@ type chunkVectorMetrics struct {
 	coverage                   *prometheus.GaugeVec
 	failures, tokens, refusals prometheus.Counter
 	underfills                 prometheus.Counter
+	possibleUnapprovedDispatch prometheus.Counter
 }
 
 func newChunkVectorMetrics(reg *prometheus.Registry) chunkVectorMetrics {
@@ -23,11 +24,15 @@ func newChunkVectorMetrics(reg *prometheus.Registry) chunkVectorMetrics {
 		refusals: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gkg_chunk_vector_admission_refusals_total", Help: "Chunk vector allocations refused by memory admission.",
 		}),
+		possibleUnapprovedDispatch: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gkg_chunk_vector_possible_unapproved_dispatch_total",
+			Help: "Document dispatches whose approval epoch changed around outbound handoff.",
+		}),
 		underfills: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "gkg_chunk_vector_underfills_total", Help: "Dense reads yielding fewer eligible chunks than requested.",
 		}),
 	}
-	reg.MustRegister(m.coverage, m.failures, m.tokens, m.refusals, m.underfills)
+	reg.MustRegister(m.coverage, m.failures, m.tokens, m.refusals, m.underfills, m.possibleUnapprovedDispatch)
 	return m
 }
 
@@ -45,3 +50,7 @@ func (m *Metrics) ChunkVectorBatch(failed, tokens int) {
 
 func (m *Metrics) ChunkVectorAdmissionRefused() { m.chunkVectors.refusals.Inc() }
 func (m *Metrics) ChunkVectorUnderfill()        { m.chunkVectors.underfills.Inc() }
+
+func (m *Metrics) ChunkVectorPossibleUnapprovedDispatch() {
+	m.chunkVectors.possibleUnapprovedDispatch.Inc()
+}

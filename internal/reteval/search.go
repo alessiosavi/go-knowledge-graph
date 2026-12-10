@@ -37,9 +37,16 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 						limit = depth
 					}
 					var err error
-					ranked, legs, err = searchAt(ctx, d, v.text, kind, limit, scope, q.window, override)
+					var hits []search.Hit
+					hits, legs, err = searchAt(ctx, d, v.text, kind, limit, scope, q.window, override)
 					if err != nil {
 						return nil, fmt.Errorf("reteval: %s/%s/%s at k=%d: %w", q.ID, kind, v.name, k, err)
+					}
+					ranked = make([]string, len(hits))
+					for i, hit := range hits {
+						if hit.Kind == "chunk" {
+							ranked[i] = hit.ID
+						}
 					}
 				}
 				key := strconv.Itoa(k)
@@ -67,18 +74,12 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 	return results, nil
 }
 
-func searchAt(ctx context.Context, d Deps, query, kind string, limit int, scope graph.Scope, window graph.DateWindow, override search.Option) ([]string, map[string]int, error) {
+func searchAt(ctx context.Context, d Deps, query, kind string, limit int, scope graph.Scope, window graph.DateWindow, override search.Option) ([]search.Hit, map[string]int, error) {
 	legs := map[string]int{}
 	observe := search.ObserveLegs(func(leg string, hits int) { legs[leg] = hits })
-	hits, err := search.Query(ctx, d.Store, d.Embedder, query, kind, limit, search.InScope(scope), search.InDateWindow(window), override, observe, search.ReservePassage(nil))
+	hits, err := search.Query(ctx, d.Store, d.Embedder, query, kind, limit, search.InScope(scope), search.InDateWindow(window), override, observe)
 	if err != nil {
 		return nil, nil, err
 	}
-	ranked := make([]string, len(hits))
-	for i, h := range hits {
-		if h.Kind == "chunk" {
-			ranked[i] = h.ID
-		}
-	}
-	return ranked, legs, nil
+	return hits, legs, nil
 }

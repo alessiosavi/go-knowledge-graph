@@ -150,9 +150,13 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		var shared bool
 		future, shared = emb.(*QueryEmbedding)
 		if !shared {
-			embedCtx, cancel := vectorBudget(ctx, 500*time.Millisecond)
+			var maximum time.Duration
+			if dense != nil {
+				maximum = 500 * time.Millisecond
+			}
+			embedCtx, cancel := vectorBudget(ctx, maximum)
 			defer cancel()
-			future = NewQueryEmbedding(embedCtx, emb, q)
+			future = newQueryEmbedding(embedCtx, emb, q, 0)
 		}
 		future.start()
 	}
@@ -265,7 +269,7 @@ func entityCandidates(ctx context.Context, st Store, future *QueryEmbedding, q s
 
 	legs := [][]string{textLeg}
 	if future != nil {
-		embedCtx, cancel := vectorBudget(ctx, queryProviderTimeout)
+		embedCtx, cancel := vectorBudget(ctx, 0)
 		vec, err := future.Wait(embedCtx)
 		cancel()
 		if err == nil && len(vec) != 0 {

@@ -100,7 +100,8 @@ WHERE coalesce(d.title, '') = '' AND row.title <> '' AND ($domain = '' OR d.doma
 UNWIND $rows AS row
 MATCH (d:Document {id: row.id})
 WHERE coalesce(d.title, '') = '' AND ($domain = '' OR d.domain = $domain)
-SET d.title = row.title, d.title_source = row.origin
+SET d.title = row.title, d.title_source = row.origin,
+    d.chunk_input_revision = coalesce(d.chunk_input_revision,0)+1
 RETURN row.origin AS origin, count(*) AS applied`, params)
 		if err != nil {
 			return err

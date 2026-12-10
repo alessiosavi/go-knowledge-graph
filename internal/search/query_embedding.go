@@ -17,17 +17,28 @@ type QueryEmbedding struct {
 	done     chan struct{}
 	vec      []float64
 	err      error
+	timeout  time.Duration
 }
 
 const queryProviderTimeout = 1500 * time.Millisecond
 
 func NewQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string) *QueryEmbedding {
-	return &QueryEmbedding{parent: ctx, emb: emb, query: query, done: make(chan struct{})}
+	return newQueryEmbedding(ctx, emb, query, queryProviderTimeout)
+}
+
+func newQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string, timeout time.Duration) *QueryEmbedding {
+	return &QueryEmbedding{parent: ctx, emb: emb, query: query, done: make(chan struct{}), timeout: timeout}
 }
 
 func (f *QueryEmbedding) start() {
 	f.once.Do(func() {
-		ctx, cancel := context.WithTimeout(f.parent, queryProviderTimeout)
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if f.timeout == 0 {
+			ctx, cancel = context.WithCancel(f.parent)
+		} else {
+			ctx, cancel = context.WithTimeout(f.parent, f.timeout)
+		}
 		f.provider = ctx
 		go func() {
 			defer cancel()
@@ -88,7 +99,13 @@ func vectorReadContext(ctx context.Context) (context.Context, context.CancelFunc
 
 func vectorBudget(ctx context.Context, maximum time.Duration) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Deadline(); ok {
-		maximum = min(maximum, time.Until(deadline)/2)
+		half := time.Until(deadline) / 2
+		if maximum == 0 {
+			return context.WithTimeout(ctx, half)
+		}
+		maximum = min(maximum, half)
+	} else if maximum == 0 {
+		maximum = queryProviderTimeout
 	}
 	return context.WithTimeout(ctx, maximum)
 }

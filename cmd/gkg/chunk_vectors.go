@@ -39,7 +39,7 @@ func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config
 	if metrics != nil {
 		underfill = metrics.ChunkVectorUnderfill
 	}
-	if err := st.PrepareChunkVectors(ctx, c, space, cfg.Embedder.Dim, write, evalDense, admit, underfill); err != nil {
+	if err := st.PrepareChunkVectors(ctx, c, space, cfg.Embedder.Dim, serve, evalDense, admit, underfill); err != nil {
 		return nil, err
 	}
 	if !write {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http/httptrace"
 )
 
 // ChunkInputBytes is a conservative input-token bound for prefix v1.
@@ -20,18 +21,18 @@ type ChunkEntry struct {
 	Permanent bool
 }
 
-// ChunkBatcher is an optional document-embedding capability. Whole-request
-// errors and unclassified entries are retried without penalizing a chunk.
+// ChunkBatcher embeds one bounded request. Handoff runs when the request
+// has been written to the transport, including a possible partial write.
 type ChunkBatcher interface {
 	ChunkBatchLimits() ChunkBatchLimits
-	EmbedChunkBatch(context.Context, []string) ([]ChunkEntry, error)
+	EmbedChunkBatch(context.Context, []string, func()) ([]ChunkEntry, error)
 }
 
 func (f *Furls) ChunkBatchLimits() ChunkBatchLimits {
 	return ChunkBatchLimits{Inputs: f.BatchOnceLimit(), InputBytes: ChunkInputBytes, RequestBytes: 32768}
 }
 
-func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string) ([]ChunkEntry, error) {
+func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string, handoff func()) ([]ChunkEntry, error) {
 	limits := f.ChunkBatchLimits()
 	bytes := 0
 	for _, text := range texts {
@@ -42,6 +43,11 @@ func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string) ([]ChunkEnt
 	}
 	if bytes > limits.RequestBytes {
 		return nil, fmt.Errorf("embed: chunk request exceeds batch token budget")
+	}
+	if handoff != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { handoff() },
+		})
 	}
 	entries, err := f.EmbedBatchOnce(ctx, texts)
 	if err != nil {

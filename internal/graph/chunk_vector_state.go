@@ -100,7 +100,7 @@ func chunkStateFromRows(rows []*neo4j.Record) ChunkVectorState {
 
 // PrepareChunkVectors runs once before serving reads or starting workers.
 // Frozen eval callers pass write=false and never provision a missing index.
-func (s *Store) PrepareChunkVectors(ctx context.Context, cfg config.ChunkVectorConfig, space string, dim int, write, eval bool, admit ChunkVectorAdmission, underfill func()) error {
+func (s *Store) PrepareChunkVectors(ctx context.Context, cfg config.ChunkVectorConfig, space string, dim int, serving, eval bool, admit ChunkVectorAdmission, underfill func()) error {
 	state, err := s.ChunkVectorState(ctx)
 	if err != nil {
 		return err
@@ -108,13 +108,23 @@ func (s *Store) PrepareChunkVectors(ctx context.Context, cfg config.ChunkVectorC
 	if err := state.checkSpace(space); err != nil {
 		return err
 	}
-	if len(cfg.Domains) == 0 || !write && !eval && !cfg.Reads() {
+	domains := slices.Clone(cfg.Domains)
+	slices.Sort(domains)
+	domains = slices.Compact(domains)
+	if domains == nil {
+		domains = []string{}
+	}
+	cfg.Domains = domains
+	write := serving && cfg.Writes() && len(domains) > 0
+	if len(domains) == 0 || !write && !eval && !cfg.Reads() {
+		if serving && state.Phase != "" {
+			return s.setChunkVectorApproval(ctx, domains)
+		}
 		return nil
 	}
 	if space == "" || dim <= 0 || admit == nil {
 		return fmt.Errorf("graph: chunk vectors require a configured shared embedder and memory admission")
 	}
-	cfg.Domains = slices.Clone(cfg.Domains)
 	s.chunkVectors = chunkVectorRuntime{
 		cfg: cfg, generation: ChunkVectorGeneration(space), space: space, dimension: dim, admit: admit, underfill: underfill,
 	}
@@ -149,15 +159,32 @@ func (s *Store) PrepareChunkVectors(ctx context.Context, cfg config.ChunkVectorC
 	if state.Phase == "" {
 		err = s.runWrite(ctx, `
 MERGE (m:GkgMeta {id:'chunk_vectors'})
-ON CREATE SET m.space=$space, m.target_generation=$generation, m.phase='backfilling'`,
-			map[string]any{"space": space, "generation": s.chunkVectors.generation})
+ON CREATE SET m.space=$space, m.target_generation=$generation, m.phase='backfilling',
+              m.approved_domains=$domains, m.approval_epoch=1`,
+			map[string]any{"space": space, "generation": s.chunkVectors.generation, "domains": domains})
 		if err != nil {
+			return err
+		}
+	}
+	if serving {
+		if err := s.setChunkVectorApproval(ctx, domains); err != nil {
 			return err
 		}
 	}
 	s.chunkVectors.read = cfg.Reads()
 	s.chunkVectors.eval = eval
 	return nil
+}
+
+// Serving processes publish their configured approval before starting work.
+// A frozen eval only consumes the recorded approval.
+func (s *Store) setChunkVectorApproval(ctx context.Context, domains []string) error {
+	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+		return txRun(ctx, tx, chunkVectorMeta+`
+WHERE m.approved_domains IS NULL OR m.approved_domains <> $domains
+SET m.approved_domains=$domains, m.approval_epoch=coalesce(m.approval_epoch,0)+1`,
+			map[string]any{"domains": domains})
+	})
 }
 
 func (s *Store) chunkVectorIndexCapacity(ctx context.Context) (int, error) {
@@ -213,11 +240,26 @@ func (s *Store) ChunkVectorMemoryBytes(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return trackedMemoryBytes(rows)
+}
+
+func trackedMemoryBytes(rows []*neo4j.Record) (int64, error) {
+	var display string
 	for _, row := range rows {
-		if len(row.Keys) != 2 || row.Values[0] != "memory_tracked" {
+		if len(row.Keys) != 2 || row.Values[0] != "memory_tracked" && row.Values[0] != "memory_tracked_bytes" {
 			continue
 		}
-		return parseTrackedMemory(getString(row, row.Keys[1]))
+		switch value := row.Values[1].(type) {
+		case int64:
+			if value >= 0 {
+				return value, nil
+			}
+		case string:
+			display = value
+		}
+	}
+	if display != "" {
+		return parseTrackedMemory(display)
 	}
 	return 0, fmt.Errorf("graph: SHOW STORAGE INFO did not report memory_tracked")
 }
@@ -237,13 +279,20 @@ func parseTrackedMemory(value string) (int64, error) {
 		if !ok {
 			continue
 		}
-		n, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+		number = strings.TrimSpace(number)
+		if unit.bytes == 1 {
+			if n, err := strconv.ParseInt(number, 10, 64); err == nil && n >= 0 {
+				return n, nil
+			}
+		}
+		n, err := strconv.ParseFloat(number, 64)
 		if err != nil || n < 0 {
 			break
 		}
 		if unit.bytes > 1 {
-			// Printed units may be rounded. Reserve one unit for them.
-			n++
+			// The formatter rounds to the nearest displayed decimal.
+			_, decimals, _ := strings.Cut(number, ".")
+			n += 0.5 * math.Pow10(-len(decimals))
 		}
 		size := math.Ceil(n * unit.bytes)
 		if size < float64(math.MaxInt64) {

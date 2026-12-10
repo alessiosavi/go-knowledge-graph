@@ -14,6 +14,8 @@ const ChunkVectorMaxAttempts = 3
 type ChunkVectorInput struct {
 	ID, Text, Fingerprint string
 	Attempts              int
+	approvalEpoch         int
+	dispatchEpoch         int
 }
 
 type ChunkVectorResult struct {
@@ -38,7 +40,8 @@ SET ch.embedding = null, ch.embed_input_sha256 = null, ch.embed_generation = nul
     ch.embed_failed_sha256 = null, ch.embed_failed_generation = null, ch.embed_failure_attempts = null
 `
 
-const chunkEligible = `d.status <> 'superseded' AND d.domain IN $approved AND ch.doc_id = d.id AND ch.text <> ''`
+const chunkInputEligible = `d.status <> 'superseded' AND d.domain IN $approved AND ch.doc_id = d.id AND ch.text <> ''`
+const chunkEligible = chunkInputEligible + ` AND d.domain IN m.approved_domains`
 const chunkIndexed = `coalesce(ch.embed_generation, '') = $generation AND ch.embed_input_sha256 IS NOT NULL AND ch.embedding IS NOT NULL`
 const chunkParked = `coalesce(ch.embed_failed_generation, '') = $generation AND ch.embed_failed_sha256 IS NOT NULL AND coalesce(ch.embed_failure_attempts, 0) >= $max_attempts`
 const chunkWritable = `m.target_generation = $generation AND
@@ -68,6 +71,8 @@ RETURN `+chunkInputColumns+` ORDER BY id LIMIT $limit`, params)
 }
 
 const chunkInputColumns = `ch.id AS id, d.title AS title, ch.text AS text,
+       coalesce(m.approval_epoch,0) AS approval_epoch,
+       coalesce(d.chunk_dispatch_epoch,0) AS dispatch_epoch,
        ch.embed_failed_sha256 AS failed_fingerprint,
        CASE WHEN ch.embed_failed_generation = $generation THEN coalesce(ch.embed_failure_attempts,0) ELSE 0 END AS attempts`
 
@@ -75,7 +80,10 @@ func chunkInputs(rows []*neo4j.Record, space string) []ChunkVectorInput {
 	out := make([]ChunkVectorInput, 0, len(rows))
 	for _, row := range rows {
 		text, fingerprint := chunkVectorInput(getString(row, "title"), getString(row, "text"), space)
-		input := ChunkVectorInput{ID: getString(row, "id"), Text: text, Fingerprint: fingerprint}
+		input := ChunkVectorInput{
+			ID: getString(row, "id"), Text: text, Fingerprint: fingerprint,
+			approvalEpoch: getInt(row, "approval_epoch"), dispatchEpoch: getInt(row, "dispatch_epoch"),
+		}
 		if getString(row, "failed_fingerprint") == fingerprint {
 			input.Attempts = getInt(row, "attempts")
 		}
@@ -84,12 +92,13 @@ func chunkInputs(rows []*neo4j.Record, space string) []ChunkVectorInput {
 	return out
 }
 
-const chunkClaimQuery = chunkVectorMeta + `
-WHERE ` + chunkWritable + `
+const chunkClaimMatches = `
 UNWIND $ids AS id
 MATCH (ch:Chunk {id:id})<-[:HAS_CHUNK]-(d:Document)
 WHERE ` + chunkEligible + ` AND NOT (` + chunkIndexed + `) AND NOT (` + chunkParked + `)
-RETURN ` + chunkInputColumns
+`
+
+const chunkClaimQuery = chunkVectorMeta + ` WHERE ` + chunkWritable + chunkClaimMatches + ` RETURN ` + chunkInputColumns
 
 func chunkClaimIDs(claims []ChunkVectorInput) []string {
 	ids := make([]string, len(claims))
@@ -105,41 +114,13 @@ func matchingChunkClaims(claims []ChunkVectorInput, rows []*neo4j.Record, space 
 		live[input.ID] = input
 	}
 	for _, claim := range claims {
-		if current, ok := live[claim.ID]; ok && current.Fingerprint != claim.Fingerprint {
+		current, ok := live[claim.ID]
+		if ok && (current.Fingerprint != claim.Fingerprint ||
+			current.approvalEpoch != claim.approvalEpoch || current.dispatchEpoch != claim.dispatchEpoch) {
 			delete(live, claim.ID)
 		}
 	}
 	return live
-}
-
-// DispatchChunkVectors reclaims matching inputs at the dispatch boundary.
-// Moves or rewrites since selection discard the claim before the provider call.
-func (s *Store) DispatchChunkVectors(ctx context.Context, generation string, claims []ChunkVectorInput) ([]ChunkVectorInput, error) {
-	if !s.writesChunkVectors(generation) || len(claims) == 0 {
-		return nil, nil
-	}
-	// The mutation lock orders the dispatch check with document moves and
-	// rewrites. Hold it only for the recheck, never for the provider call.
-	if !s.mu.TryLock() {
-		return nil, nil
-	}
-	defer s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
-	defer cancel()
-	params := s.chunkWriteParams(generation)
-	params["ids"] = chunkClaimIDs(claims)
-	rows, err := s.runRead(ctx, chunkClaimQuery, params)
-	if err != nil {
-		return nil, err
-	}
-	live := matchingChunkClaims(claims, rows, s.chunkVectors.space)
-	out := make([]ChunkVectorInput, 0, len(live))
-	for _, claim := range claims {
-		if current, ok := live[claim.ID]; ok {
-			out = append(out, current)
-		}
-	}
-	return out, nil
 }
 
 // CommitChunkVectors compares the live input, approval and generation in the
@@ -193,6 +174,25 @@ func (s *Store) CommitChunkVectors(ctx context.Context, generation string, batch
 			}
 			successes = append(successes, map[string]any{"id": input.ID, "sha": input.Fingerprint, "vector": result.Vector})
 		}
+		// Serialize publishing with changes to approval or phase.
+		if err := txRun(ctx, tx, chunkVectorMeta+`
+SET m.commit_revision=coalesce(m.commit_revision,0)+1`, nil); err != nil {
+			return err
+		}
+
+		// Title writers also advance this fence, including when a title
+		// repair has no existing Chunk vector state to clear.
+		ids := make([]string, 0, len(live))
+		for id := range live {
+			ids = append(ids, id)
+		}
+		if err := txRun(ctx, tx, `
+UNWIND $ids AS id
+MATCH (:Chunk {id:id})<-[:HAS_CHUNK]-(d:Document)
+WITH DISTINCT d
+SET d.chunk_input_revision=coalesce(d.chunk_input_revision,0)+1`, map[string]any{"ids": ids}); err != nil {
+			return err
+		}
 		if len(successes) > 0 {
 			if err := txRun(ctx, tx, `
 UNWIND $entries AS entry
@@ -215,7 +215,10 @@ SET ch.embed_failed_sha256=entry.sha, ch.embed_failed_generation=$generation, ch
 		count = len(successes) + len(failures)
 		return nil
 	})
-	return count, err
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func (s *Store) RecordChunkVectorBackoff(ctx context.Context, generation string, until time.Time, failures int) error {
@@ -256,7 +259,7 @@ func (s *Store) ChunkVectorStats(ctx context.Context, generation string) (ChunkV
 	return chunkStatsFromRows(rows), err
 }
 
-const chunkStatsQuery = `
+const chunkStatsQuery = chunkVectorMeta + `
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE ` + chunkEligible + `
 WITH CASE WHEN ` + chunkIndexed + ` THEN 1 ELSE 0 END AS embedded,

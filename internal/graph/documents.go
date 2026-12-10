@@ -159,7 +159,9 @@ WHERE coalesce(d.title, '') <> $title AND `+chunkHasVectorState+`
 	if err := txRun(ctx, tx, `
 MERGE (d:Document {id: $id})
 ON CREATE SET d.created_at = $now
-SET d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $title,
+SET d.chunk_input_revision = CASE WHEN coalesce(d.title, '') <> $title THEN coalesce(d.chunk_input_revision,0)+1 ELSE d.chunk_input_revision END,
+    d.chunk_dispatch_epoch = CASE WHEN $domain <> '' AND coalesce(d.domain, '') <> $domain THEN coalesce(d.chunk_dispatch_epoch,0)+1 ELSE d.chunk_dispatch_epoch END,
+    d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $title,
     d.title_source = $title_source, d.hash = $hash, d.labels = $labels,
     d.status = $status, d.error = '', d.updated_at = $now,
     d.version_at = CASE WHEN $preserve_version THEN d.version_at ELSE $now END,

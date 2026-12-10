@@ -379,6 +379,14 @@ reported total counts the available associations when either status is set.
   Domain approval controls future dispatches. A move, rewrite, deletion or
   pause affects graph records and future requests. Provider-side deletion
   requires a separate retention capability.
+- Within one process, an approved chunk request holds the document mutation
+  lock until the transport writes it. Across processes, a move or allowlist
+  change can still commit between the approval check and the network write.
+  The worker checks both approval epochs after the request and logs each
+  affected document ID with a
+  `gkg_chunk_vector_possible_unapproved_dispatch_total` increment. A failed
+  or interrupted audit can leave the outcome unknown. A sent request cannot
+  be recalled from the provider.
 - The 75% memory admission ceiling and resize reserve are provisional.
   Pinned-image measurements and deployment admission before Memgraph
   recovery belong to T6a2. Size the initial index for the approved corpus.

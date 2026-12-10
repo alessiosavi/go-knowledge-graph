@@ -31,10 +31,10 @@ func TestEvalSearchAtAppliesChunkDenseOverride(t *testing.T) {
 	}
 	for _, enabled := range []bool{false, true} {
 		override := search.WithEvalLegOverrides(map[string]bool{"chunk_dense": enabled})
-		ids, legs, err := searchAt(t.Context(), deps, "fixture query", "chunk", 2, scope, graph.DateWindow{}, override)
+		hits, legs, err := searchAt(t.Context(), deps, "fixture query", "chunk", 2, scope, graph.DateWindow{}, override)
 		_, ran := legs["chunk_dense"]
-		if err != nil || ran != enabled || slices.Contains(ids, "dense-gold") != enabled {
-			t.Fatalf("override=%t, ids=%v, legs=%v, error=%v", enabled, ids, legs, err)
+		if err != nil || ran != enabled || slices.ContainsFunc(hits, func(hit search.Hit) bool { return hit.ID == "dense-gold" }) != enabled {
+			t.Fatalf("override=%t, hits=%v, legs=%v, error=%v", enabled, hits, legs, err)
 		}
 	}
 }
