@@ -425,6 +425,12 @@ The judge keeps its own `GKG_JUDGE_*` settings, so the agent and the judge
 can use different providers. `gkg eval-agent --arm GM` still requires
 `agent.auth: gcp`, so paired agent evaluations use the Vertex route.
 
+Set `GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default 16,
+valid integers 1–32) to cap calls per tool-requesting model turn. For
+`POST /v1/agent/answer`, `GKG_AGENT_ANSWER_MAX_PRODUCTS`
+(`agent.answer_max_products`, default 10, valid integers 1–10) caps product
+cards. The request's optional `max_products` can lower that limit.
+
 ### Deferred judging of typed edges
 
 Set `GKG_JUDGE_STORE_INPUTS=true` on the service to enable deferred judging

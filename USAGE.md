@@ -627,10 +627,12 @@ change what later asks remember).
 
 Each ask is independent (no chat memory) and bounded:
 `GKG_AGENT_MAX_STEPS` model turns that request tools (default 6, hard cap
-30; each turn may run up to 8 tool calls) and `GKG_AGENT_TIMEOUT_S`
-(default 60). Model-facing tool results are capped at 32 KiB each; the
-cumulative transcript budget is `GKG_AGENT_CONTEXT_BUDGET_KB` (default 256
-KiB). Reaching either the step or context budget triggers one final turn
+30) and `GKG_AGENT_TIMEOUT_S` (default 60). Each turn can execute up to
+`GKG_AGENT_MAX_CALLS_PER_STEP` calls (`agent.max_calls_per_step`, default 16,
+valid integers 1–32), including the JSON plan fallback. Model-facing tool
+results are capped at 32 KiB each. The cumulative transcript budget is
+`GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB). Reaching either the step or
+context budget triggers one final turn
 without tools, using the gathered results within the same timeout. If that
 turn fails or is empty, the response carries a bounded notice and the full
 evidence. `steps` counts tool turns only. These byte limits cover tool
@@ -662,11 +664,16 @@ The endpoint returns `501` when either flag is off.
 
 ```sh
 curl -s http://localhost:8080/v1/agent/answer -H 'Content-Type: application/json' \
-     -d '{"question":"Which lamp is lighter?","domain":"catalog","context":{"product_ids":["shop.example:1031","shop.example:1032"]}}'
+     -d '{"question":"Which lamp is lighter?","domain":"catalog","max_products":2,"context":{"product_ids":["shop.example:1031","shop.example:1032"]}}'
 ```
 
 Provide a nonblank `question` and an existing `domain` slug. The body limit
 is 1 MiB. Optional `generation` settings follow the same rules as for Ask.
+Optional `max_products` accepts an integer from 1 to 10. An invalid value
+returns HTTP 400 with `invalid_request`. The effective product limit is the
+smaller of `max_products` and `GKG_AGENT_ANSWER_MAX_PRODUCTS`
+(`agent.answer_max_products`, default 10, valid integers 1–10). Omit
+`max_products` to use the server limit.
 For follow-ups, send up to 10 store-prefixed IDs in `context.product_ids`
 and up to six `user` or `assistant` turns in `context.history`. Each history
 turn has `role` and `text`. A product ID may use up to 1 KiB and its store
@@ -685,15 +692,17 @@ The response uses contract `gkg-answer/1`. Treat `summary` as unverified
 model text. `products` contains cards for products the answer cites, including
 matches and products the shopper asked about. Fit is unverified. When the
 question describes a need rather than naming or pointing to a product, the
-agent is prompted to open up to 5 of the best matches and cite each one that
-fits. The tool budget can end retrieval earlier. A reply can include cards
+agent is prompted to open every hit that may fit, up to the effective product
+limit, by requesting the product lookups together in one turn. It is prompted
+to cite each opened product that fits, subject to the shopper's requested
+count. The tool budgets can end retrieval earlier. A reply can include cards
 even when `summary` says nothing meets the request. Read `summary` for the
 verdict. `alternatives` contains cards for products the model marks with
 `[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
 normally empty. Both lists use the same card shape with released feature
-evidence. Each list keeps its first-citation order and the lists share a limit
-of 10 cards, with `products` taking priority. A product cited in both roles
-appears in `products` only.
+evidence. Each list keeps its first-citation order and the lists share the
+effective product limit, with `products` taking priority. A product cited
+in both roles appears in `products` only.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding

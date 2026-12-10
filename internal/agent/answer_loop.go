@@ -11,10 +11,11 @@ import (
 
 // AnswerRequest is an in-process question scoped to one domain.
 type AnswerRequest struct {
-	Question   string              `json:"question"`
-	Domain     string              `json:"domain"`
-	Context    *AnswerContext      `json:"context,omitempty"`
-	Generation *GenerationSettings `json:"generation,omitempty"`
+	Question    string              `json:"question"`
+	Domain      string              `json:"domain"`
+	Context     *AnswerContext      `json:"context,omitempty"`
+	Generation  *GenerationSettings `json:"generation,omitempty"`
+	MaxProducts int                 `json:"max_products,omitempty"`
 }
 
 // AnswerContext carries the caller's conversation from the same shop.
@@ -44,6 +45,7 @@ type answerRun struct {
 	Seen        *seenIndex
 	Steps       int
 	Tools       []string
+	maxProducts int
 }
 
 type answerModeKey struct{}
@@ -73,8 +75,12 @@ func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []stri
 	if stores == nil {
 		stores = []string{}
 	}
+	maxProducts := s.cfg.Agent.AnswerProductLimit()
+	if req.MaxProducts > 0 {
+		maxProducts = min(maxProducts, req.MaxProducts)
+	}
 	state := &answerLoopState{
-		answerRun:    answerRun{Seen: newSeenIndex(), Tools: []string{}},
+		answerRun:    answerRun{Seen: newSeenIndex(), Tools: []string{}, maxProducts: maxProducts},
 		conversation: req.Context,
 		stores:       stores,
 	}

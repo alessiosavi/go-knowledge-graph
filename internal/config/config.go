@@ -187,29 +187,36 @@ const (
 	// DefaultAgentBaseURL is the base URL used when no agent endpoint is specified.
 	DefaultAgentBaseURL = "https://api.openai.com/v1"
 	// DefaultAgentModel is the model used when no agent model is specified.
-	DefaultAgentModel          = "deepseek-v4.1-flash"
-	defaultAgentSearchProducts = 3
+	DefaultAgentModel           = "deepseek-v4.1-flash"
+	defaultAgentSearchProducts  = 3
+	defaultAgentMaxCallsPerStep = 16
+	maxAgentCallsPerStep        = 32
+
+	// MaxAnswerProducts is both the default and the largest supported product cap.
+	MaxAnswerProducts = 10
 )
 
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
 // POST /v1/agent/ask. Disabled by default; the endpoint answers 501 while
 // disabled and the web UI hides its ask panel.
 type AgentConfig struct {
-	Auth             string   `yaml:"auth"`
-	Temperature      *float64 `yaml:"temperature"`
-	MaxTokens        *int     `yaml:"max_tokens"`
-	ReasoningEfforts []string `yaml:"reasoning_efforts"`
-	TopKEnabled      bool     `yaml:"top_k_enabled"`
-	Enabled          bool     `yaml:"enabled"`
-	AnswerEnabled    bool     `yaml:"answer_enabled"`
-	Stream           bool     `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
-	BaseURL          string   `yaml:"base_url"`
-	APIKey           string   `yaml:"api_key"`
-	Model            string   `yaml:"model"`
-	MaxSteps         int      `yaml:"max_steps"`         // tool-turn budget per ask (clamped 1..30; each turn executes up to 8 calls)
-	TimeoutS         int      `yaml:"timeout_s"`         // whole-ask budget in seconds
-	ContextBudgetKB  int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
-	SearchProducts   int      `yaml:"search_products"`   // product slots in mixed search before applying the result limit
+	Auth              string   `yaml:"auth"`
+	Temperature       *float64 `yaml:"temperature"`
+	MaxTokens         *int     `yaml:"max_tokens"`
+	ReasoningEfforts  []string `yaml:"reasoning_efforts"`
+	TopKEnabled       bool     `yaml:"top_k_enabled"`
+	Enabled           bool     `yaml:"enabled"`
+	AnswerEnabled     bool     `yaml:"answer_enabled"`
+	AnswerMaxProducts int      `yaml:"answer_max_products"`
+	Stream            bool     `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
+	BaseURL           string   `yaml:"base_url"`
+	APIKey            string   `yaml:"api_key"`
+	Model             string   `yaml:"model"`
+	MaxSteps          int      `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
+	MaxCallsPerStep   int      `yaml:"max_calls_per_step"`
+	TimeoutS          int      `yaml:"timeout_s"`         // whole-ask budget in seconds
+	ContextBudgetKB   int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
+	SearchProducts    int      `yaml:"search_products"`   // product slots in mixed search before applying the result limit
 
 	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
@@ -220,6 +227,22 @@ func (c AgentConfig) SearchProductSlots() int {
 		return defaultAgentSearchProducts
 	}
 	return c.SearchProducts
+}
+
+// AnswerProductLimit also supplies the default for callers using a literal Config.
+func (c AgentConfig) AnswerProductLimit() int {
+	if c.AnswerMaxProducts <= 0 {
+		return MaxAnswerProducts
+	}
+	return min(c.AnswerMaxProducts, MaxAnswerProducts)
+}
+
+// ToolCallLimit also supplies the default for callers using a literal Config.
+func (c AgentConfig) ToolCallLimit() int {
+	if c.MaxCallsPerStep <= 0 {
+		return defaultAgentMaxCallsPerStep
+	}
+	return min(c.MaxCallsPerStep, maxAgentCallsPerStep)
 }
 
 // IngestConfig tunes the ingestion pipeline.
@@ -345,15 +368,17 @@ func defaults() Config {
 		},
 		Domain: DomainConfig{Tau: 0.05, Delta: 0.02, TauOverride: 0.15},
 		Agent: AgentConfig{
-			Auth:            AuthStatic,
-			Enabled:         false,
-			Stream:          true,
-			BaseURL:         DefaultAgentBaseURL,
-			Model:           DefaultAgentModel,
-			MaxSteps:        6,
-			TimeoutS:        60,
-			ContextBudgetKB: 256,
-			SearchProducts:  defaultAgentSearchProducts,
+			Auth:              AuthStatic,
+			Enabled:           false,
+			Stream:            true,
+			BaseURL:           DefaultAgentBaseURL,
+			Model:             DefaultAgentModel,
+			MaxSteps:          6,
+			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
+			AnswerMaxProducts: MaxAnswerProducts,
+			TimeoutS:          60,
+			ContextBudgetKB:   256,
+			SearchProducts:    defaultAgentSearchProducts,
 		},
 		Ingest: IngestConfig{
 			SpoolMaxCount:    1024,
@@ -409,6 +434,12 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.SearchProducts < 1 || cfg.Agent.SearchProducts > 20 {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
+	}
+	if cfg.Agent.AnswerMaxProducts < 1 || cfg.Agent.AnswerMaxProducts > MaxAnswerProducts {
+		return Config{}, fmt.Errorf("config: GKG_AGENT_ANSWER_MAX_PRODUCTS must be between 1 and %d", MaxAnswerProducts)
+	}
+	if cfg.Agent.MaxCallsPerStep < 1 || cfg.Agent.MaxCallsPerStep > maxAgentCallsPerStep {
+		return Config{}, fmt.Errorf("config: GKG_AGENT_MAX_CALLS_PER_STEP must be between 1 and %d", maxAgentCallsPerStep)
 	}
 	if cfg.Ingest.SpoolDir == "" {
 		home, err := os.UserHomeDir()

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
@@ -92,6 +93,70 @@ func TestAnswerJourneyFind(t *testing.T) {
 		t.Errorf("trace = %+v", result.Trace)
 	}
 	assertAnswerHydration(t, store, []string{lampA}, nil)
+}
+
+func TestAnswerJourneyProductLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, configuredLimit, requestField string
+		namedProducts                       bool
+		limit                               int
+		cards                               []string
+	}{
+		{"default", "10", "", false, 10, []string{lampA, lampB, lampC}},
+		{"server limit", "2", "", false, 2, []string{lampA, lampB}},
+		{"caller lowers limit", "2", `,"max_products":1`, true, 1, []string{lampA}},
+		{"caller cannot raise limit", "2", `,"max_products":10`, true, 2, []string{lampA, lampB}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GKG_AGENT_ANSWER_MAX_PRODUCTS", tc.configuredLimit)
+			cfg, err := config.Load("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := answerJourneyStore()
+			stub := newLLMStub(t,
+				toolCallsReply(
+					scriptedCall{"find", "search", lampSearch},
+					scriptedCall{"chunks", "get_chunks", `{"ids":["chunk-a","chunk-b"],"with_products":false}`},
+				),
+				contentReply("Pick Lamp A [["+lampA+"]]. See [[chunk-a]] [[chunk-b]]. [[!alt:"+lampB+", "+lampC+"]]"),
+			)
+			cfg.Agent.Enabled = true
+			cfg.Agent.AnswerEnabled = true
+			cfg.Agent.AnswerNamedProducts = tc.namedProducts
+			cfg.Agent.BaseURL = stub.srv.URL
+			cfg.Agent.MaxSteps = 1
+			s := NewServer(cfg, nil, nil)
+			s.store = store
+
+			body := strings.TrimSuffix(validAnswerQuestion, "}") + tc.requestField + "}"
+			result := performAnswerJourney(t, s, body)
+			stub.srv.Close()
+			if len(result.Products) != 1 || result.Products[0].ProductID != lampA ||
+				len(result.Alternatives) != len(tc.cards)-1 || len(result.Passages) != 2 || result.Dropped != (answerDropped{}) {
+				t.Errorf("answer = %+v, want %d cards and two passages", result, len(tc.cards))
+			}
+			if !slices.Equal(store.hydratedProducts, tc.cards) || !slices.Equal(store.hydratedChunks, []string{"chunk-a", "chunk-b"}) {
+				t.Errorf("hydrated products %v and chunks %v", store.hydratedProducts, store.hydratedChunks)
+			}
+			if len(stub.requests) != 2 {
+				t.Fatalf("provider received %d turns, want initial and budget-final", len(stub.requests))
+			}
+			initial := requestMessages(t, stub.requests[0])[0]["content"].(string)
+			finalMessages := requestMessages(t, stub.requests[1])
+			final := finalMessages[len(finalMessages)-1]["content"].(string)
+			for _, prompt := range []string{initial, final} {
+				if !strings.Contains(prompt, fmt.Sprintf("Use at most %d product markers.", tc.limit)) ||
+					strings.Contains(prompt, "up to 5") {
+					t.Errorf("prompt is missing the %d-product limit or still mentions 5", tc.limit)
+				}
+			}
+			retrieval := fmt.Sprintf("open every product hit that may fit, up to %d. Request those get_product calls together in one turn before answering", tc.limit)
+			if !strings.Contains(initial, retrieval) {
+				t.Errorf("initial prompt does not contain %q", retrieval)
+			}
+		})
+	}
 }
 
 func TestAnswerJourneyCompare(t *testing.T) {

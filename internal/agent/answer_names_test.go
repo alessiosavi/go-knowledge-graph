@@ -61,11 +61,11 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 				}
 				final := requestMessages(t, stub.requests[1])
 				finalText := final[len(final)-1]["content"].(string)
-				// Pin the legacy prompts so a change to the shared constants
+				// Pin the flag-off prompts so a change to the shared constants
 				// cannot move both the actual and expected bytes.
 				for _, prompt := range []struct{ name, text, sha256 string }{
-					{"system", system, "e21068637f91fb120fc0f14df97b2ff4b18ae5eae4a5ea79dee0c670c365a389"},
-					{"final", finalText, "f16879744aeaa2bcf65b179e47eddc1c713bac9691db27849655c456ee0bb0ba"},
+					{"system", system, "0f6f0ff2e6f139c5987d420a59624e46715cca65157230a6d9e1adfcc2d533fb"},
+					{"final", finalText, "dac9325f7d8aa821da5d2b7298efc28a75bc9d63fa3e75848e00fe51e2199870"},
 				} {
 					if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompt.text))); got != prompt.sha256 {
 						t.Errorf("flag-off %s prompt SHA-256 = %s, want %s", prompt.name, got, prompt.sha256)
