@@ -162,6 +162,10 @@ func (s *Server) StreamHandler() http.Handler {
 							}
 						} else {
 							askErr = writeEvent("done", res.resp)
+							if askErr == nil {
+								// A client gone before the terminal frame did not receive it.
+								askErr = r.Context().Err()
+							}
 						}
 						return
 					}

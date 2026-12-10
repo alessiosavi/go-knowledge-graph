@@ -532,6 +532,36 @@ func TestStreamHandlerLiveClientWriteError(t *testing.T) {
 	}
 }
 
+// cancelOnDoneWriter cancels the request when the terminal frame is buffered,
+// as when the client disconnects just before the answer is delivered.
+type cancelOnDoneWriter struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnDoneWriter) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("event: done\n")) {
+		w.cancel()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T) {
+	logs := captureAskLogs(t)
+	stub := newLLMStub(t, contentReply("Finished."))
+	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := &cancelOnDoneWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
+	s.StreamHandler().ServeHTTP(w, req)
+	records := logRecords(t, logs.String(), "agent ask")
+	if len(records) != 1 {
+		t.Fatalf("ask lines = %d, want 1", len(records))
+	}
+	wantLogFields(t, records[0], map[string]any{"outcome": "canceled"})
+}
+
 func TestStreamHandlerClientCanceled(t *testing.T) {
 	logs := make(streamAskLogSink, 2)
 	previous := slog.Default()
