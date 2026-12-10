@@ -3,13 +3,17 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
 )
 
 func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
@@ -19,6 +23,11 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 		wantStop          bool
 	}{
 		{"success", `{"contract":"gkg-answer/1"}`, "", 200, false},
+		{"final_turn_failed", `{"contract":"gkg-answer/1","complete":false,"warnings":["final_turn_failed","budget_final"]}`, "final_turn_failed", 200, false},
+		{"no_answer", `{"contract":"gkg-answer/1","complete":false,"warnings":["no_answer"]}`, "no_answer", 200, false},
+		{"truncated", `{"contract":"gkg-answer/1","complete":false,"warnings":["truncated"]}`, "truncated", 200, false},
+		{"incomplete", `{"contract":"gkg-answer/1","complete":false,"warnings":["budget_final"]}`, "incomplete", 200, false},
+		{"budget_final_success", `{"contract":"gkg-answer/1","complete":true,"warnings":["budget_final"]}`, "", 200, false},
 		{"http", `{"error":"invalid_request"}`, "invalid_request", 400, false},
 		{"timeout", `{"error":"timeout"}`, "timeout", 504, false},
 		{"decode", `{"invalid":`, "decode", 200, true},
@@ -42,10 +51,127 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 			}
 			rows := readJudgeEvalRows(t, f.Name())
 			if len(rows) != 1 || rows[0]["id"] != q.id || rows[0]["http_status"] != float64(tc.status) ||
-				row.ErrorClass != tc.class || (stop != nil) != tc.wantStop {
+				row.ErrorClass != tc.class || (tc.class != "" && rows[0]["error_class"] != tc.class) || (stop != nil) != tc.wantStop {
 				t.Fatalf("rows=%v stop=%v", rows, stop)
 			}
 		})
+	}
+}
+
+func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = true, true
+	handler := agent.NewServer(cfg, nil, nil).AnswerHandler()
+	const question = `"question":"What fits?","domain":"manuals"`
+	opt := evalAgentOptions{route: evalAnswerRoute, questions: filepath.Join(t.TempDir(), "questions.jsonl")}
+	read := func(t *testing.T, body string) []evalAgentQuestion {
+		t.Helper()
+		if err := os.WriteFile(opt.questions, []byte(`{"id":"one",`+body+"}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := readEvalAgentQuestions(opt, cfg.Agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	hash := func(rows []evalAgentQuestion) string {
+		t.Helper()
+		got, err := boundEvalAgentSettings(cfg, opt, rows, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	one, two := read(t, question+`,"max_products":1`), read(t, question+`,"max_products":2`)
+	if hash(one) == hash(two) {
+		t.Error("changing max_products must invalidate resume")
+	}
+	for _, body := range []string{
+		question + `,"max_products":0`,
+		question + `,"max_products":null`,
+		question + `,"max_products":"1"`,
+		question + `,"generation":{"temperature":3}`,
+		question + `,"generation":{"temperature":3},"reasoning_effort":"low"`,
+		`"question":42,"domain":"manuals"`,
+		`"question":42,"question":"What fits?","domain":"manuals"`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			direct := httptest.NewRecorder()
+			handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/answer", strings.NewReader("{"+body+"}")))
+			row, err := evalAgentAnswerRow(t.Context(), handler, read(t, body)[0], evalAgentMetadata{})
+			if err != nil || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
+				t.Errorf("production returned HTTP %d %s, evaluator returned HTTP %d %s (%v)", direct.Code, direct.Body, row.HTTPStatus, row.Response, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ fields, want string }{
+		{question + `,"max_products":1`, `{"id":"one",` + question + `,"max_products":1}`},
+		{question + `,"reasoning_effort":"low"`, `"generation":{"reasoning_effort":"low"}`},
+	} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(got), tc.want) {
+				t.Errorf("handler received %s, want %s (%v)", got, tc.want, err)
+			}
+			_, _ = w.Write([]byte(`{"contract":"gkg-answer/1","complete":true}`))
+		})
+		if _, err := evalAgentAnswerRow(t.Context(), h, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestEvalAgentManifestRequiresAllRows(t *testing.T) {
+	m := reteval.Manifest{Rows: []reteval.ManifestRow{
+		{ID: "one", Question: "What fits?", Domain: "manuals"},
+		{ID: "two", Question: "Where is it?", Domain: "manuals"},
+	}}
+	q := evalAgentQuestion{id: "one", answer: []byte(`{"question":"What fits?","domain":"manuals"}`)}
+	questions := []evalAgentQuestion{q}
+	if _, err := selectEvalValidRows(questions, m, nil); err == nil || !strings.Contains(err.Error(), `missing answer question for expected manifest row "two"`) {
+		t.Errorf("omitted manifest row was accepted or misdiagnosed: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "subset.json")
+	if err := os.WriteFile(path, []byte(`["one"]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	subset, err := loadEvalValidSubset(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := evalAgentQuestion{id: "excluded"}
+	withExtras := append(questions, invalid)
+	if rows, err := selectEvalValidRows(withExtras, m, subset); err != nil || len(rows) != 1 || rows[0].id != q.id ||
+		string(rows[0].answer) != string(q.answer) {
+		t.Fatalf("frozen subset was refused or changed: %v (%v)", rows, err)
+	}
+	for _, bad := range [][]string{{"one", "one"}, {"excluded"}, {"two"}} {
+		if _, err := selectEvalValidRows(withExtras, m, bad); err == nil {
+			t.Errorf("accepted an invalid or absent subset: %v", bad)
+		}
+	}
+}
+
+func TestEvalAgentManifestRejectsChangedRequest(t *testing.T) {
+	m := reteval.Manifest{Rows: []reteval.ManifestRow{{ID: "one", Question: "What fits?", Domain: "manuals"}}}
+	for _, test := range []struct{ field, body string }{
+		{"question", `{"question":"Another question","domain":"manuals"}`},
+		{"domain", `{"question":"What fits?","domain":"other"}`},
+	} {
+		q := evalAgentQuestion{id: "one", answer: []byte(test.body)}
+		if _, err := selectEvalValidRows([]evalAgentQuestion{q}, m, nil); err == nil || !strings.Contains(err.Error(), test.field) {
+			t.Errorf("changed %s was accepted or misdiagnosed: %v", test.field, err)
+		}
+	}
+	m.Domain = "manuals" // A validation override is part of the frozen scope.
+	q := evalAgentQuestion{id: "one", answer: []byte(`{"question":"What fits?","domain":"other"}`)}
+	if _, err := selectEvalValidRows([]evalAgentQuestion{q}, m, nil); err == nil || !strings.Contains(err.Error(), "domain") {
+		t.Errorf("domain override rewrote a mismatched request: %v", err)
+	}
+	m.Rows[0].Question = ""
+	if _, err := selectEvalValidRows([]evalAgentQuestion{q}, m, nil); err == nil || !strings.Contains(err.Error(), "rerun eval-retrieval validate") {
+		t.Errorf("old manifest was accepted or misdiagnosed: %v", err)
 	}
 }
 

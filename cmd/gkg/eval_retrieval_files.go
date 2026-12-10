@@ -40,6 +40,8 @@ func runEvalRetrievalValidate(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	questions := fs.String("questions", "", "schema-v1 or schema-v2 questions JSON")
 	out := fs.String("out", "", "write the valid-row manifest to this file")
+	disjointFrom := fs.String("disjoint-from", "", "require document-family disjointness from this validated manifest")
+	partSuffix := fs.String("part-suffix", "", "terminal document part suffix regex for the disjointness check")
 	var opt reteval.Options
 	fs.StringVar(&opt.SnapshotID, "snapshot", "", "frozen snapshot identifier")
 	fs.StringVar(&opt.Domain, "domain", "", "override the domain of every row")
@@ -51,7 +53,7 @@ func runEvalRetrievalValidate(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 || *questions == "" || *out == "" || strings.TrimSpace(opt.SnapshotID) == "" ||
-		(opt.Domain != "" && !graph.ValidDomain(opt.Domain)) {
+		(opt.Domain != "" && !graph.ValidDomain(opt.Domain)) || (*partSuffix != "" && *disjointFrom == "") {
 		fs.Usage()
 		return 2
 	}
@@ -62,6 +64,13 @@ func runEvalRetrievalValidate(args []string, stdout, stderr io.Writer) int {
 	set, err := reteval.Load(*questions)
 	if err != nil {
 		return fail(err, 2)
+	}
+	var other reteval.Manifest
+	if *disjointFrom != "" {
+		other, err = reteval.LoadManifest(*disjointFrom)
+		if err != nil {
+			return fail(err, 2)
+		}
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -77,6 +86,11 @@ func runEvalRetrievalValidate(args []string, stdout, stderr io.Writer) int {
 	manifest, err := reteval.Validate(ctx, st, set, opt)
 	if err != nil {
 		return fail(err, 1)
+	}
+	if *disjointFrom != "" {
+		if err := reteval.CheckFamilyDisjoint(other, manifest, *partSuffix); err != nil {
+			return fail(err, 1)
+		}
 	}
 	if err := writeRetrievalJSON(*out, stdout, manifest); err != nil {
 		return fail(err, 1)
@@ -96,9 +110,11 @@ func runEvalRetrievalCompare(args []string, stdout, stderr io.Writer) int {
 	manifest := fs.String("manifest", "", "shared valid-row manifest JSON")
 	baseline := fs.String("baseline", "", "baseline retrieval report JSON")
 	treatment := fs.String("treatment", "", "treatment retrieval report JSON")
-	partSuffix := fs.String("part-suffix", "", "regular expression for a terminal document part suffix")
-	resamples := fs.Int("resamples", 10000, "paired family bootstrap resamples")
-	seed := fs.Uint64("seed", 1, "bootstrap random seed")
+	var opt reteval.CompareOptions
+	fs.StringVar(&opt.PartSuffix, "part-suffix", "", "regular expression for a terminal document part suffix")
+	fs.IntVar(&opt.Resamples, "resamples", 10000, "paired family bootstrap resamples (at least 2)")
+	fs.Uint64Var(&opt.Seed, "seed", 1, "bootstrap random seed")
+	fs.IntVar(&opt.MinFamilies, "min-families", reteval.DefaultMinFamilies, "minimum independent family clusters per slice metric (at least 2)")
 	out := fs.String("out", "", "write JSON comparison to this file instead of stdout")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -106,7 +122,7 @@ func runEvalRetrievalCompare(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || *manifest == "" || *baseline == "" || *treatment == "" || *resamples <= 0 {
+	if fs.NArg() != 0 || *manifest == "" || *baseline == "" || *treatment == "" || opt.Resamples < 2 || opt.MinFamilies < 2 {
 		fs.Usage()
 		return 2
 	}
@@ -126,7 +142,7 @@ func runEvalRetrievalCompare(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	comparison, err := reteval.Compare(m, base, treat, *resamples, *seed, *partSuffix)
+	comparison, err := reteval.Compare(m, base, treat, opt)
 	if err != nil {
 		return fail(err)
 	}

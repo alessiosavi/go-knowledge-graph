@@ -29,7 +29,7 @@ import (
 
 type evalAgentOptions struct {
 	questions, out, arm, family, manifest, ledger, genesis, runID, allotment, only string
-	route, providerArm, snapshotID, settingsHash, validRows                        string
+	route, providerArm, snapshotID, settingsHash, validRows, validSubset           string
 	exactScope                                                                     bool
 	legs                                                                           map[string]bool
 }
@@ -107,7 +107,8 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.arm, "arm", "", "evaluation arm name (DS and GM also select their ledger provider)")
 	fs.StringVar(&opt.providerArm, "provider-arm", "", "ledger arm (DS or GM) for a named evaluation arm")
 	fs.StringVar(&opt.snapshotID, "snapshot", "", "frozen snapshot identifier")
-	fs.StringVar(&opt.validRows, "valid-rows", "", "filter answer questions with this retrieval manifest")
+	fs.StringVar(&opt.validRows, "valid-rows", "", "require and verify the answer questions in this retrieval manifest")
+	fs.StringVar(&opt.validSubset, "valid-subset", "", "frozen JSON array of row IDs from --valid-rows")
 	fs.BoolVar(&opt.exactScope, "exact-scope", false, "restrict the answer route to the exact domain")
 	evalLegFlags(fs, &opt.legs)
 	fs.StringVar(&opt.family, "family", "A", "ledger family (A for agent, S for smoke, probe or warm-up)")
@@ -188,6 +189,9 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	if opt.validRows != "" && opt.route != evalAnswerRoute {
 		return fail(errors.New("--valid-rows requires --route answer"))
 	}
+	if opt.validSubset != "" && opt.validRows == "" {
+		return fail(errors.New("--valid-subset requires --valid-rows"))
+	}
 	questions, err := readEvalAgentQuestions(opt, cfg.Agent)
 	if err != nil {
 		return fail(fmt.Errorf("read frozen questions: %w", err))
@@ -207,7 +211,14 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			return fail(errors.New("valid-row manifest snapshot or scope mismatch"))
 		}
 		validManifest = &m
-		questions, err = selectEvalValidRows(questions, m)
+		var subset []string
+		if opt.validSubset != "" {
+			subset, err = loadEvalValidSubset(opt.validSubset)
+			if err != nil {
+				return fail(err)
+			}
+		}
+		questions, err = selectEvalValidRows(questions, m, subset)
 		if err != nil {
 			return fail(err)
 		}
@@ -407,8 +418,10 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 		row.SearchLegs = observation.SearchLegs
 	}
 	var response struct {
-		Contract string `json:"contract"`
-		Error    string `json:"error"`
+		Contract string   `json:"contract"`
+		Error    string   `json:"error"`
+		Complete *bool    `json:"complete"`
+		Warnings []string `json:"warnings"`
 	}
 	if err := json.Unmarshal(w.Bytes(), &response); err != nil {
 		row.ErrorClass, row.ResponseText = "decode", w.String()
@@ -434,6 +447,14 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 		row.ErrorClass = response.Error
 		if row.ErrorClass == "" {
 			row.ErrorClass = "http"
+		}
+	} else if w.status == http.StatusOK && response.Complete != nil && !*response.Complete {
+		row.ErrorClass = "incomplete"
+		for _, outcome := range []string{"final_turn_failed", "no_answer", "truncated"} {
+			if slices.Contains(response.Warnings, outcome) {
+				row.ErrorClass = outcome
+				break
+			}
 		}
 	}
 	return row, nil
@@ -467,47 +488,53 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	}
 	var questions []evalAgentQuestion
 	ids := make(map[string]bool)
+	selectID := func(id string) bool { return len(onlyIDs) == 0 || selected[id] }
 	err = scanEvalJSONL(f, func(raw []byte) error {
+		if opt.route == evalAnswerRoute {
+			var row struct {
+				ID              string          `json:"id"`
+				Generation      json.RawMessage `json:"generation"`
+				ReasoningEffort json.RawMessage `json:"reasoning_effort"`
+			}
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return err
+			}
+			if strings.TrimSpace(row.ID) == "" || ids[row.ID] {
+				return errors.New("question needs a unique nonempty id")
+			}
+			ids[row.ID] = true
+			if selectID(row.ID) {
+				// The production handler owns request decoding and validation.
+				payload := bytes.TrimSuffix(raw, []byte("\n"))
+				if row.Generation == nil && row.ReasoningEffort != nil && string(row.ReasoningEffort) != "null" {
+					// Keep the legacy JSONL alias when no wire generation field is supplied.
+					end := bytes.LastIndexByte(payload, '}')
+					payload = slices.Concat(payload[:end], []byte(`,"generation":{"reasoning_effort":`), row.ReasoningEffort, []byte("}"), payload[end:])
+				}
+				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload})
+			}
+			return nil
+		}
 		var row struct {
-			ID              string          `json:"id"`
-			Question        string          `json:"question"`
-			Domain          string          `json:"domain"`
-			SSE             *bool           `json:"sse"`
-			ReasoningEffort *string         `json:"reasoning_effort"`
-			Context         json.RawMessage `json:"context"`
+			ID              string  `json:"id"`
+			Question        string  `json:"question"`
+			Domain          string  `json:"domain"`
+			SSE             *bool   `json:"sse"`
+			ReasoningEffort *string `json:"reasoning_effort"`
 		}
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return err
 		}
-		answerRoute := opt.route == evalAnswerRoute
-		if strings.TrimSpace(row.ID) == "" || ids[row.ID] || (!answerRoute && row.SSE == nil) {
-			if answerRoute {
-				return errors.New("question needs a unique nonempty id")
-			}
+		if strings.TrimSpace(row.ID) == "" || ids[row.ID] || row.SSE == nil {
 			return errors.New("question needs a unique nonempty id and a boolean sse field")
 		}
 		ids[row.ID] = true
-		if len(onlyIDs) > 0 && !selected[row.ID] {
+		if !selectID(row.ID) {
 			return nil
 		}
 		var generation *agent.GenerationSettings
 		if row.ReasoningEffort != nil {
 			generation = &agent.GenerationSettings{ReasoningEffort: row.ReasoningEffort}
-		}
-		if answerRoute {
-			// Leave context decoding and validation to the HTTP handler.
-			payload, err := json.Marshal(struct {
-				agent.AnswerRequest
-				Context json.RawMessage `json:"context,omitempty"`
-			}{
-				AnswerRequest: agent.AnswerRequest{Question: row.Question, Domain: row.Domain, Generation: generation},
-				Context:       row.Context,
-			})
-			if err != nil {
-				return fmt.Errorf("answer %q: %w", row.ID, err)
-			}
-			questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload})
-			return nil
 		}
 		req, err := agent.NormalizeEvalAsk(cfg, agent.AskRequest{Question: row.Question, Domain: row.Domain, Generation: generation})
 		if err != nil {

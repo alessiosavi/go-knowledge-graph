@@ -19,6 +19,8 @@ type GoldHit struct {
 
 type ManifestRow struct {
 	ID          string      `json:"id"`
+	Question    string      `json:"question,omitempty"`
+	Domain      string      `json:"domain,omitempty"`
 	Anchors     [][]GoldHit `json:"anchors,omitempty"`
 	ItemStarts  []int       `json:"item_starts,omitempty"`
 	CrossDomain []string    `json:"cross_domain,omitempty"`
@@ -104,9 +106,33 @@ func Validate(ctx context.Context, st GoldStore, set QuestionSet, opt Options) (
 			m.Invalid[q.ID] = problem
 			continue
 		}
+		row.Question, row.Domain = q.Question, q.Domain
 		m.Rows = append(m.Rows, row)
 	}
 	return m, nil
+}
+
+// CheckFamilyDisjoint rejects shared anchored document families in validated manifests.
+func CheckFamilyDisjoint(a, b Manifest, partSuffix string) error {
+	familyKey, err := documentFamilyKey(partSuffix)
+	if err != nil {
+		return err
+	}
+	families := make(map[string]string)
+	for _, row := range a.Rows {
+		for _, matches := range row.Anchors {
+			families[familyKey(matches[0])] = row.ID
+		}
+	}
+	for _, row := range b.Rows {
+		for _, matches := range row.Anchors {
+			key := familyKey(matches[0])
+			if other, ok := families[key]; ok {
+				return fmt.Errorf("reteval: document family %q occurs in both manifests (rows %q and %q)", key, other, row.ID)
+			}
+		}
+	}
+	return nil
 }
 
 func questionScope(ctx context.Context, st GoldStore, domain string, exact bool, scopes map[string]graph.Scope) (graph.Scope, error) {
@@ -137,6 +163,9 @@ func (m Manifest) index() (map[string]ManifestRow, error) {
 		_, duplicate := rows[row.ID]
 		if strings.TrimSpace(row.ID) == "" || duplicate || m.Invalid[row.ID] != "" {
 			return nil, fmt.Errorf("reteval: invalid or duplicate manifest row %q", row.ID)
+		}
+		if row.Question != "" && ((row.Domain != "" && !graph.ValidDomain(row.Domain)) || (m.Domain != "" && row.Domain != m.Domain)) {
+			return nil, fmt.Errorf("reteval: inconsistent manifest domain for row %q", row.ID)
 		}
 		for _, anchor := range row.Anchors {
 			if len(anchor) != 1 || anchor[0].ChunkID == "" {
@@ -176,6 +205,9 @@ func (m Manifest) forRun(set QuestionSet, opt Options) (map[string]ManifestRow, 
 	for _, q := range set.Questions {
 		if row, exists := rows[q.ID]; exists {
 			matched++
+			if row.Question != "" && (row.Question != q.Question || row.Domain != q.Domain) {
+				return nil, "", fmt.Errorf("reteval: manifest question or domain differs from gold for row %q", q.ID)
+			}
 			if len(row.ItemStarts) != len(q.AnswerItems) {
 				return nil, "", fmt.Errorf("reteval: invalid manifest items for %q", q.ID)
 			}

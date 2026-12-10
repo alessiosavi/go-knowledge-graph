@@ -13,6 +13,15 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
+const DefaultMinFamilies = 8
+
+type CompareOptions struct {
+	Resamples   int
+	Seed        uint64
+	PartSuffix  string
+	MinFamilies int
+}
+
 type Comparison struct {
 	Schema      int                              `json:"schema"`
 	SnapshotID  string                           `json:"snapshot_id"`
@@ -22,12 +31,17 @@ type Comparison struct {
 	Resamples   int                              `json:"resamples"`
 	Seed        uint64                           `json:"seed"`
 	PartSuffix  string                           `json:"part_suffix,omitempty"`
+	MinFamilies int                              `json:"min_families"`
 	Slices      map[string]map[string]PairedStat `json:"slices"`
 }
 
 type PairedStat struct {
-	Stat
-	Families int `json:"family_clusters"`
+	Mean          float64  `json:"mean"`
+	Lo            *float64 `json:"lo"`
+	Hi            *float64 `json:"hi"`
+	N             int      `json:"n"`
+	Families      int      `json:"family_clusters"`
+	GateEvaluable bool     `json:"gate_evaluable"`
 }
 
 func LoadReport(path string) (Report, error) {
@@ -42,9 +56,12 @@ func LoadReport(path string) (Report, error) {
 // Compare measures treatment minus baseline on exactly the frozen rows.
 // Pairs from a family are resampled together. A row spanning families joins
 // them into a single cluster, including links through rows in other slices.
-func Compare(m Manifest, baseline, treatment Report, resamples int, seed uint64, partSuffix string) (Comparison, error) {
-	if resamples <= 0 {
-		return Comparison{}, errors.New("reteval: resamples must be positive")
+func Compare(m Manifest, baseline, treatment Report, opt CompareOptions) (Comparison, error) {
+	if opt.MinFamilies == 0 {
+		opt.MinFamilies = DefaultMinFamilies
+	}
+	if opt.Resamples < 2 || opt.MinFamilies < 2 {
+		return Comparison{}, errors.New("reteval: resamples and minimum families must each be at least 2")
 	}
 	rows, err := m.index()
 	if err != nil {
@@ -71,20 +88,11 @@ func Compare(m Manifest, baseline, treatment Report, resamples int, seed uint64,
 	if err != nil {
 		return Comparison{}, err
 	}
-	family := documentFamily
-	if partSuffix != "" {
-		re, err := regexp.Compile("(?:" + partSuffix + ")$")
-		if err != nil {
-			return Comparison{}, fmt.Errorf("reteval: invalid part suffix: %w", err)
-		}
-		family = func(source string) string {
-			if match := re.FindStringIndex(source); match != nil && match[0] > 0 {
-				return source[:match[0]]
-			}
-			return source
-		}
+	familyKey, err := documentFamilyKey(opt.PartSuffix)
+	if err != nil {
+		return Comparison{}, err
 	}
-	clusters := familyClusters(m.Rows, family)
+	clusters := familyClusters(m.Rows, familyKey)
 	type metricValues map[string][]float64
 	deltas := map[string]map[string]metricValues{}
 	for _, row := range m.Rows {
@@ -130,7 +138,7 @@ func Compare(m Manifest, baseline, treatment Report, resamples int, seed uint64,
 		return Comparison{}, errors.New("reteval: no paired retrieval metrics")
 	}
 	out := Comparison{Schema: 1, SnapshotID: m.SnapshotID, ManifestSHA: digest, Baseline: baseline.Arm, Treatment: treatment.Arm,
-		Resamples: resamples, Seed: seed, PartSuffix: partSuffix, Slices: map[string]map[string]PairedStat{}}
+		Resamples: opt.Resamples, Seed: opt.Seed, PartSuffix: opt.PartSuffix, MinFamilies: opt.MinFamilies, Slices: map[string]map[string]PairedStat{}}
 	for label, metrics := range deltas {
 		out.Slices[label] = map[string]PairedStat{}
 		for metric, families := range metrics {
@@ -138,7 +146,7 @@ func Compare(m Manifest, baseline, treatment Report, resamples int, seed uint64,
 			for _, family := range sortedKeys(families) {
 				values = append(values, families[family])
 			}
-			out.Slices[label][metric] = pairedBootstrap(values, resamples, seed)
+			out.Slices[label][metric] = pairedBootstrap(values, opt)
 		}
 	}
 	return out, nil
@@ -188,12 +196,34 @@ func recallMetrics(row QuestionResult, ks []int) (map[string]float64, error) {
 
 func documentFamily(source string) string {
 	if part, ok := graph.ParseDocumentPart("file", source); ok {
-		return part.Base
+		return part.Base + part.Ext
 	}
 	return source
 }
 
-func familyClusters(rows []ManifestRow, family func(string) string) map[string]string {
+func documentFamilyKey(partSuffix string) (func(GoldHit) string, error) {
+	family := documentFamily
+	if partSuffix != "" {
+		re, err := regexp.Compile("(?:" + partSuffix + ")$")
+		if err != nil {
+			return nil, fmt.Errorf("reteval: invalid part suffix: %w", err)
+		}
+		family = func(source string) string {
+			if match := re.FindStringIndex(source); match != nil && match[0] > 0 {
+				return source[:match[0]]
+			}
+			return source
+		}
+	}
+	return func(hit GoldHit) string {
+		if hit.Source == "" {
+			return "chunk:" + hit.ChunkID
+		}
+		return "source:" + family(hit.Source)
+	}, nil
+}
+
+func familyClusters(rows []ManifestRow, familyKey func(GoldHit) string) map[string]string {
 	parent := map[string]string{}
 	root := func(key string) string {
 		for parent[key] != key {
@@ -205,11 +235,7 @@ func familyClusters(rows []ManifestRow, family func(string) string) map[string]s
 	rowFamilies := map[string]string{}
 	for _, row := range rows {
 		for _, matches := range row.Anchors {
-			source := matches[0].Source
-			key := "source:" + family(source)
-			if source == "" {
-				key = "chunk:" + matches[0].ChunkID
-			}
+			key := familyKey(matches[0])
 			if _, found := parent[key]; !found {
 				parent[key] = key
 			}
@@ -230,7 +256,7 @@ func familyClusters(rows []ManifestRow, family func(string) string) map[string]s
 	return rowFamilies
 }
 
-func pairedBootstrap(values [][]float64, resamples int, seed uint64) PairedStat {
+func pairedBootstrap(values [][]float64, opt CompareOptions) PairedStat {
 	type cluster struct {
 		sum float64
 		n   int
@@ -246,8 +272,11 @@ func pairedBootstrap(values [][]float64, resamples int, seed uint64) PairedStat 
 		stat.N += clusters[i].n
 	}
 	stat.Mean /= float64(stat.N)
-	rng := rand.New(rand.NewPCG(seed, seed))
-	means := make([]float64, resamples)
+	if stat.Families < opt.MinFamilies {
+		return stat
+	}
+	rng := rand.New(rand.NewPCG(opt.Seed, opt.Seed))
+	means := make([]float64, opt.Resamples)
 	for i := range means {
 		var sample cluster
 		for range clusters {
@@ -257,6 +286,9 @@ func pairedBootstrap(values [][]float64, resamples int, seed uint64) PairedStat 
 		}
 		means[i] = sample.sum / float64(sample.n)
 	}
-	stat.Lo, stat.Hi = percentileCI(means)
+	lo, hi := percentileCI(means)
+	if lo < hi {
+		stat.Lo, stat.Hi, stat.GateEvaluable = &lo, &hi, true
+	}
 	return stat
 }

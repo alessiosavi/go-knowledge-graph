@@ -2,6 +2,7 @@ package reteval
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -78,6 +79,14 @@ func TestGateManifestAndRetrieval(t *testing.T) {
 		!strings.Contains(m.Invalid["invalid"], "unresolved") || !strings.Contains(m.Invalid["invalid"], "ambiguous") {
 		t.Fatalf("manifest = %+v, %v", m, err)
 	}
+	raw, err := json.Marshal(m.Rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frozen map[string]any
+	if err := json.Unmarshal(raw, &frozen); err != nil || frozen["question"] != q.Question || frozen["domain"] != q.Domain {
+		t.Errorf("manifest row must freeze the request question and domain: %s (%v)", raw, err)
+	}
 	opt.Manifest = &m
 	st.anchors = nil // Both arms consume the frozen IDs without re-resolving gold.
 	run := func(depth int) SearchResult {
@@ -124,10 +133,15 @@ func TestGateManifestAndRetrieval(t *testing.T) {
 
 func TestGatePairedBootstrap(t *testing.T) {
 	deltas := [][]float64{{1, 1}, {-1}, {0}, {1}}
-	first := pairedBootstrap(deltas, 1000, 29)
-	if second := pairedBootstrap(deltas, 1000, 29); !reflect.DeepEqual(first, second) || first.Mean != .4 ||
-		first.N != 5 || first.Lo >= first.Mean || first.Hi <= first.Mean {
+	opt := CompareOptions{Resamples: 1000, Seed: 29, MinFamilies: 4}
+	first := pairedBootstrap(deltas, opt)
+	if second := pairedBootstrap(deltas, opt); !reflect.DeepEqual(first, second) || first.Mean != .4 ||
+		first.N != 5 || !first.GateEvaluable || *first.Lo >= first.Mean || *first.Hi <= first.Mean {
 		t.Fatalf("first=%+v second=%+v", first, second)
+	}
+	flat := pairedBootstrap([][]float64{{1}, {1, 1}, {1}, {1}}, opt)
+	if flat.Mean != 1 || flat.GateEvaluable || flat.Lo != nil || flat.Hi != nil {
+		t.Fatalf("degenerate bootstrap = %+v", flat)
 	}
 }
 
@@ -174,13 +188,29 @@ func TestGateCompareManifest(t *testing.T) {
 		t.Fatalf("multi-hop result = %+v", got)
 	}
 	treat.Questions[1].Search[0].Recall["1"] = 1
-	got, err := Compare(m, base, treat, 1000, 29, "")
+	compare := CompareOptions{Resamples: 1000, Seed: 29}
+	got, err := Compare(m, base, treat, compare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stat := got.Slices["paraphrase"]["chunk/question/recall@1"]; stat.Mean != .5 || stat.Lo != .5 || stat.Hi != .5 ||
+	if stat := got.Slices["paraphrase"]["chunk/question/recall@1"]; stat.Mean != .5 ||
 		stat.N != 2 || stat.Families != 1 {
 		t.Fatalf("paired statistic = %+v", stat)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		MinFamilies int                                  `json:"min_families"`
+		Slices      map[string]map[string]map[string]any `json:"slices"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	stat := report.Slices["paraphrase"]["chunk/question/recall@1"]
+	if report.MinFamilies != 8 || stat["lo"] != nil || stat["hi"] != nil || stat["gate_evaluable"] != false {
+		t.Errorf("one family cannot establish a lift: min=%d, stat=%v", report.MinFamilies, stat)
 	}
 	if stat := got.Slices["cross-language"]["chunk/question/recall@1"]; stat.Mean != 1 || stat.N != 1 {
 		t.Fatalf("overlapping slice statistic = %+v", stat)
@@ -188,15 +218,45 @@ func TestGateCompareManifest(t *testing.T) {
 	if _, ok := got.Slices["multi-hop"]["chunk/question/evidence_recall@1"]; !ok {
 		t.Fatal("missing paired complete-evidence metric")
 	}
-	if repeated, err := Compare(m, base, treat, 1000, 29, ""); err != nil || !reflect.DeepEqual(repeated, got) {
+	if repeated, err := Compare(m, base, treat, compare); err != nil || !reflect.DeepEqual(repeated, got) {
 		t.Fatalf("comparison changed at fixed seed: %+v, %v", repeated, err)
 	}
-	custom, err := Compare(m, base, treat, 1000, 29, "-p011-020")
-	if err != nil || custom.Slices["paraphrase"]["chunk/question/recall@1"].Families != 2 {
+	compare.PartSuffix, compare.MinFamilies = "-p011-020", 2
+	custom, err := Compare(m, base, treat, compare)
+	if stat := custom.Slices["paraphrase"]["chunk/question/recall@1"]; err != nil || stat.Families != 2 || !stat.GateEvaluable {
 		t.Fatalf("custom families = %+v, %v", custom, err)
 	}
 	treat.Questions = treat.Questions[:3]
-	if _, err := Compare(m, base, treat, 1000, 29, ""); err == nil {
+	if _, err := Compare(m, base, treat, compare); err == nil {
 		t.Fatal("comparison accepted a missing manifest row")
+	}
+}
+
+func TestGateOriginalAndPartsShareFamily(t *testing.T) {
+	const full = "manuals/guide.pdf"
+	for _, source := range []string{full, "manuals/guide-p001-010.pdf", "manuals/guide-p011-020.pdf"} {
+		if got := documentFamily(source); got != full {
+			t.Errorf("documentFamily(%q) = %q, want %q", source, got, full)
+		}
+	}
+}
+
+func TestGateHoldoutFamilyDisjointness(t *testing.T) {
+	manifest := func(id, source string) Manifest {
+		return Manifest{Rows: []ManifestRow{{ID: id, Anchors: [][]GoldHit{{{ChunkID: id, Source: source}}}}}}
+	}
+	dev := manifest("dev", "manuals/guide.pdf")
+	for _, tc := range []struct {
+		source, suffix string
+		disjoint       bool
+	}{
+		{"manuals/guide-p001-010.pdf", "", false},
+		{"archive/guide-p001-010.pdf", "", true},
+		{"manuals/guide.pdf.part1", `\.part[0-9]+`, false},
+	} {
+		err := CheckFamilyDisjoint(dev, manifest("holdout", tc.source), tc.suffix)
+		if (err == nil) != tc.disjoint || (err != nil && !strings.Contains(err.Error(), "manuals/guide.pdf")) {
+			t.Errorf("source %q, suffix %q: disjoint=%v, error=%v", tc.source, tc.suffix, tc.disjoint, err)
+		}
 	}
 }

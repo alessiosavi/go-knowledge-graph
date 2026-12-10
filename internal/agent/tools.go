@@ -471,14 +471,15 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 
 	var regular []search.Hit
+	var regularOpts []search.Option
 	var regularStore search.Store = s.store
 	withPassages := passageSearchStore{Store: s.store}
 	if kind == "auto" && productLimit > 0 {
 		regularStore = &withPassages
 	}
 	if kind != "product" {
-		opts := evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
-		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, opts...)
+		regularOpts = evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
+		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, regularOpts...)
 		if err != nil {
 			return nil, err
 		}
@@ -513,10 +514,13 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		if passage == -1 && len(withPassages.passages) != 0 {
 			// Entity rank fusion can put every passage below auto's cutoff.
 			// Reuse its chunk rows to recover the best passage.
-			opts := evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
+			opts := append(regularOpts, search.ObserveLegs(nil))
 			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, opts...)
 			if err != nil {
 				return nil, err
+			}
+			if o := evalObservation(ctx); o != nil {
+				o.SearchLegs = append(o.SearchLegs, map[string]int{"chunk_bm25_cached": len(chunks)})
 			}
 			passage = len(regular)
 			regular = append(regular, chunks[0])
