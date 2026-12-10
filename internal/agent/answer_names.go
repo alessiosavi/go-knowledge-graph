@@ -119,10 +119,14 @@ func renderAnswerNamedProducts(matches graph.ProductNameMatches) (string, []grap
 }
 
 func answerNamedProductLine(product graph.Product) string {
-	line := "\n- product_id=" + quoteAnswerContext(product.ProductID)
-	if strings.ContainsFunc(product.ProductID, markSeparator) {
-		line += ", id=" + quoteAnswerContext(product.ID)
-	}
-	return line + ", title=" + quoteAnswerContext(truncateSearchRunes(product.Title, 120)) +
+	return "\n- product_id=" + quoteAnswerContext(product.ProductID) + productMarkerIDField(product.ProductID, product.ID) +
+		", title=" + quoteAnswerContext(truncateSearchRunes(product.Title, 120)) +
 		", brand=" + quoteAnswerContext(truncateSearchRunes(product.Brand, 40))
+}
+
+func productMarkerIDField(productID, graphID string) string {
+	if strings.ContainsFunc(productID, markSeparator) {
+		return ", id=" + quoteAnswerContext(graphID)
+	}
+	return ""
 }

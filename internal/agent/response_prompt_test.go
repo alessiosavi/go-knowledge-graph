@@ -28,7 +28,7 @@ func responsePromptFixture(t *testing.T) (context.Context, config.Config, respon
 				{Role: "user", Text: "Compare Lamp A and Lamp B."},
 				{Role: "assistant", Text: "I found both lamps."},
 			},
-			products: []responsePromptProduct{{productID: "shop.example:a", title: "Lamp A", requestedAliases: []string{"shop.example:variant-a", "shop.example:variant-b"}}},
+			products: []responsePromptProduct{{productID: "shop.example:a", graphID: "a", title: "Lamp A", requestedAliases: []string{"shop.example:variant-a", "shop.example:variant-b"}}},
 			passages: []responsePromptPassage{{chunkID: "chunk-a", documentTitle: "Lamp A manual"}},
 			context: &AnswerContext{
 				ProductIDs: []string{"shop.example:b"},
@@ -50,7 +50,7 @@ func TestResponsePromptsInstructionsModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			system := got.messages[0].Content
-			t.Logf("system:\n%s\nreference:\n%s\ncurrent input:\n%s\nbudget-final:\n%s", system, got.messages[1].Content, got.messages[2].Content, got.final)
+			t.Logf("system:\n%s\nreference:\n%s\ncurrent input:\n%s\nbudget-final system:\n%s", system, got.messages[1].Content, got.messages[2].Content, got.finalSystem)
 			fixedEnd := strings.Index(system, "Domain scope: catalog (includes subdomains: lighting).")
 			callerStart := strings.Index(system, `<caller_instructions nonce="`)
 			if fixedEnd < 0 || callerStart <= fixedEnd || !strings.Contains(system[callerStart:], in.instructions) {
@@ -80,11 +80,11 @@ func TestResponsePromptsInstructionsModes(t *testing.T) {
 				}
 			}
 			for _, rule := range []string{"every fitting product, up to 2", "Answer in the language", "GitHub-flavoured Markdown", "say it could not be verified"} {
-				if strings.Contains(got.final, rule) != (mode != instructionsReplace) {
+				if strings.Contains(got.finalSystem, rule) != (mode != instructionsReplace) {
 					t.Errorf("budget-final POLICY %q in wrong mode %q", rule, mode)
 				}
 			}
-			if strings.Contains(system+got.final, "New question:") || strings.Contains(got.messages[1].Content, answerNamedProductsGuidance) {
+			if strings.Contains(system+got.finalSystem, "New question:") || strings.Contains(got.messages[1].Content, answerNamedProductsGuidance) {
 				t.Error("v2 prompt contains v1 question framing or policy in the reference data")
 			}
 		})
@@ -107,19 +107,117 @@ func TestResponsePromptsCallerConflicts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				system := got.messages[0].Content
-				if !strings.HasPrefix(system, precedence) || !strings.HasPrefix(got.final, precedence) {
-					t.Fatal("the precedence line must begin the system and budget-final prompts")
-				}
-				fixed, caller := strings.Index(system, tc.fixed), strings.Index(system, tc.caller)
-				if fixed < 0 || caller <= fixed || !strings.Contains(got.final, tc.fixed) {
-					t.Fatalf("fixed clause %q did not precede the caller or was missing from budget-final", tc.fixed)
-				}
-				if !strings.Contains(got.final, "Do not request more tools") || !strings.Contains(got.final, "the last user message before this instruction") {
-					t.Error("budget-final must disable tool calls and identify the original shopper message")
+				for _, system := range []string{got.messages[0].Content, got.finalSystem} {
+					if !strings.HasPrefix(system, precedence) {
+						t.Fatal("the precedence line must begin the system prompt")
+					}
+					fixed, caller := strings.Index(system, tc.fixed), strings.Index(system, tc.caller)
+					if fixed < 0 || caller <= fixed {
+						t.Fatalf("fixed clause %q must precede the caller", tc.fixed)
+					}
 				}
 			})
 		}
+	}
+}
+
+func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
+	for _, mode := range []instructionsMode{instructionsAppend, instructionsReplace} {
+		t.Run(string(mode), func(t *testing.T) {
+			ctx, cfg, in := responsePromptFixture(t)
+			in.mode = mode
+			in.input = "What are Lamp A's specifications?"
+			got, err := responseAnswerPrompts(ctx, cfg, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Preflight can finalize before any tool results have been gathered.
+			messages := append([]chatMessage{{Role: "system", Content: got.finalSystem}}, got.messages[1:]...)
+			request := chatRequest{Messages: messages}
+			system := request.Messages[0].Content
+			rules, caller, _ := strings.Cut(system, `<caller_instructions nonce="`)
+			for _, directive := range []string{
+				"get_product", "get_chunks", "find_products", "list_documents", "same step", "separate turns",
+				"open every product hit", "continue on the next turn", "copied word for word as the query",
+			} {
+				if strings.Contains(strings.ToLower(rules), directive) {
+					t.Errorf("budget-final system still directs retrieval: %q", directive)
+				}
+			}
+			if !strings.Contains(rules, "Do not request more tools.") ||
+				!strings.Contains(rules, "The last user message is the shopper's current request.") ||
+				request.Messages[len(request.Messages)-1].Content != in.input {
+				t.Error("budget-final must forbid tool calls in the system prompt and leave the shopper input as the last user message")
+			}
+			_, wantCaller, _ := strings.Cut(got.messages[0].Content, `<caller_instructions nonce="`)
+			if caller == "" || caller != wantCaller {
+				t.Error("budget-final must carry the same caller block and nonce as the initial system prompt")
+			}
+			for _, rule := range []string{"every fitting product, up to 2", "Answer in the language", "say it could not be verified"} {
+				if strings.Contains(rules, rule) != (mode == instructionsAppend) {
+					t.Errorf("budget-final answer policy %q in wrong mode %q", rule, mode)
+				}
+			}
+		})
+	}
+}
+
+func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
+	const graphID = "0123456789abcdef0123456789abcdef"
+	for _, productID := range []string{"shop.example:comma,id", "shop.example:[bracket]"} {
+		t.Run(productID, func(t *testing.T) {
+			seen := newSeenIndex()
+			seen.recordProducts([]graph.Product{{ID: graphID, ProductID: productID}})
+			if marks := resolveMarks("[["+productID+"]]", seen, 1); len(marks.Products) != 0 {
+				t.Fatalf("fixture must require the graph ID to resolve, got %v", marks.Products)
+			}
+			ctx, cfg, in := responsePromptFixture(t)
+			in.input = "Show me the same lamp again."
+			in.reference = responsePromptReference{products: []responsePromptProduct{{productID: productID, graphID: graphID, title: "Desk lamp"}}}
+			got, err := responseAnswerPrompts(ctx, cfg, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger := got.messages[1].Content
+			if !strings.Contains(ledger, "canonical id="+quoteAnswerContext(productID)) {
+				t.Errorf("ledger lost the canonical product ID: %q", ledger)
+			}
+			_, field, _ := strings.Cut(ledger, `, id="`)
+			markerID, _, ok := strings.Cut(field, `"`)
+			if !ok {
+				t.Fatalf("ledger did not expose a graph ID for the product marker: %q", ledger)
+			}
+			if marks := resolveMarks("[["+markerID+"]]", seen, 1); len(marks.Products) != 1 || marks.Products[0] != productID {
+				t.Errorf("ledger marker ID %q resolved to %v, want %q", markerID, marks.Products, productID)
+			}
+		})
+	}
+}
+
+func TestResponsePromptsBilingualSearchFitsFixedCap(t *testing.T) {
+	for _, tc := range []struct {
+		limit         int
+		want, exclude string
+	}{
+		{1, "across separate turns", "in the same step"},
+		{16, "in the same step", "across separate turns"},
+	} {
+		t.Run(fmt.Sprintf("L=%d", tc.limit), func(t *testing.T) {
+			ctx, cfg, in := responsePromptFixture(t)
+			in.mode, in.callLimit = instructionsReplace, tc.limit
+			got, err := responseAnswerPrompts(ctx, cfg, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			system := got.messages[0].Content
+			if !strings.Contains(system, fmt.Sprintf(answerTurnCallLimit, tc.limit)) {
+				t.Errorf("system missing per-turn cap %d", tc.limit)
+			}
+			if !strings.Contains(system, "Italian and English keywords") ||
+				!strings.Contains(system, tc.want) || strings.Contains(system, tc.exclude) {
+				t.Errorf("bilingual search at L=%d must say %q and omit %q", tc.limit, tc.want, tc.exclude)
+			}
+		})
 	}
 }
 

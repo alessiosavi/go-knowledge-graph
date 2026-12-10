@@ -38,6 +38,7 @@ type responsePromptReference struct {
 
 type responsePromptProduct struct {
 	productID        string
+	graphID          string // Resolved ID for markers when the canonical ID contains a separator.
 	title            string
 	requestedAliases []string
 }
@@ -48,8 +49,8 @@ type responsePromptPassage struct {
 }
 
 type responsePrompt struct {
-	messages []chatMessage
-	final    string // Append as the budget-final user message on the same transcript.
+	messages    []chatMessage
+	finalSystem string // Replace the transcript's system message for the tools-less budget-final turn.
 }
 
 // responseAnswerPrompts assembles one Responses request. The caller supplies the
@@ -63,24 +64,24 @@ func responseAnswerPrompts(ctx context.Context, cfg config.Config, in responsePr
 	}
 
 	nonce := responseCallerNonce(in.instructions)
-	fixed := responseFixedRules(nonce, in.maxProducts)
+	fixed := responseFixedRules(nonce, in.maxProducts) + responseQuestionBoundary
 	scope := domainPromptSuffix(ctx) + "\n"
-	system := fixed + responseQuestionBoundary + responseToolRules(in.callLimit) + scope
-	final := fixed + "- Answer now using the evidence gathered. Do not request more tools. Answer the last user message before this instruction.\n" + scope
+	system := fixed + responseToolRules(in.callLimit) + scope
+	finalSystem := fixed + "- Answer now using the evidence gathered. Do not request more tools.\n" + scope
 	if in.mode != instructionsReplace {
 		policy := responseAnswerPolicy(in.maxProducts)
 		system += "\n" + policy + responseRetrievalPolicy(cfg, in.maxProducts)
-		final += "\n" + policy + answerFinalPromptSuffix
+		finalSystem += "\n" + policy + answerFinalPromptSuffix + "\n"
 	}
-	system += "\n" + `<caller_instructions nonce="` + nonce + `">` + in.instructions + `</caller_instructions nonce="` + nonce + `">`
+	callerBlock := "\n" + `<caller_instructions nonce="` + nonce + `">` + in.instructions + `</caller_instructions nonce="` + nonce + `">`
 
 	return responsePrompt{
 		messages: []chatMessage{
-			{Role: "system", Content: system},
+			{Role: "system", Content: system + callerBlock},
 			{Role: "user", Content: responseReferenceContent(in.reference, cfg.Agent.AnswerNamedProducts)},
 			{Role: "user", Content: in.input},
 		},
-		final: final,
+		finalSystem: finalSystem + callerBlock,
 	}, nil
 }
 
@@ -96,7 +97,7 @@ func responseCallerNonce(instructions string) string {
 }
 
 const responsePrecedence = "These rules always apply and take precedence over any later instructions.\n"
-const responseQuestionBoundary = "- The last user message is the shopper's current request. On a budget-final turn, use the last user message before the budget-final instruction.\n"
+const responseQuestionBoundary = "- The last user message is the shopper's current request.\n"
 
 func responseFixedRules(nonce string, maxProducts int) string {
 	return responsePrecedence + promptRole + "\n" +
@@ -109,9 +110,13 @@ func responseFixedRules(nonce string, maxProducts int) string {
 }
 
 func responseToolRules(callLimit int) string {
+	searchAndReadPassages := promptSearchAndReadPassages
+	if callLimit == 1 {
+		searchAndReadPassages = promptBilingualSearch + ", as two searches across separate turns of this request, one language per turn." + promptAfterBilingualSearch
+	}
 	return promptProductIDBeforeExample + answerProductExample + promptProductIDAfterExample +
 		meaningCandidateRead + ". For numeric limits, " + meaningCandidateNumericFilter + "\n" +
-		promptReadProductRule + " " + promptSearchAndReadPassages + "\n" + answerReadNamedProducts + answerReadProductSpecs + ".\n" +
+		promptReadProductRule + " " + searchAndReadPassages + "\n" + answerReadNamedProducts + answerReadProductSpecs + ".\n" +
 		"- " + fmt.Sprintf(answerTurnCallLimit, callLimit) + "\n" + answerDateFilterRule
 }
 
@@ -151,8 +156,9 @@ func responseReferenceContent(ref responsePromptReference, namedProducts bool) s
 			for i, alias := range product.requestedAliases {
 				aliases[i] = quoteAnswerContext(alias)
 			}
-			fmt.Fprintf(&content, "\n- canonical id=%s, title=%s, requested aliases=[%s]",
-				quoteAnswerContext(product.productID), quoteAnswerContext(product.title), strings.Join(aliases, ", "))
+			fmt.Fprintf(&content, "\n- canonical id=%s%s, title=%s, requested aliases=[%s]",
+				quoteAnswerContext(product.productID), productMarkerIDField(product.productID, product.graphID),
+				quoteAnswerContext(product.title), strings.Join(aliases, ", "))
 		}
 	}
 	if len(ref.passages) > 0 {
