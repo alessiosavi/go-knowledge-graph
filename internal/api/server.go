@@ -127,7 +127,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(route.pattern, h)
 	}
 	guarded := s.withAuth(mux)
-	return obs.RequestLogger(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	logged := obs.RequestLogger(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Apply the docs policy before auth and routing, including redirects,
 		// errors and requests for unknown, non-exempt documentation assets.
 		if r.URL.Path == "/docs" || strings.HasPrefix(r.URL.Path, "/docs/") {
@@ -135,6 +135,28 @@ func (s *Server) Handler() http.Handler {
 		}
 		guarded.ServeHTTP(w, r)
 	}))
+	return s.withResponseCaller(logged)
+}
+
+const ResponsesPath = "/v1/agent/responses"
+
+func (s *Server) withResponseCaller(next http.Handler) http.Handler {
+	key := s.cfg.Server.EdgeAssertionKey
+	configured := key != "" && key != s.cfg.Server.APIKey
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == ResponsesPath {
+			request := obs.ResponseRequest{ID: obs.NewAgentResponseID(), Caller: "direct"}
+			assertion := r.Header.Values("X-Gkg-Edge-Assertion")
+			caller := r.Header.Values("X-Gkg-Caller")
+			if configured && len(assertion) == 1 && len(caller) == 1 && caller[0] != "" &&
+				subtle.ConstantTimeCompare([]byte(assertion[0]), []byte(key)) == 1 {
+				request.Caller = caller[0]
+			}
+			w.Header().Set(obs.AskIDHeader, request.ID)
+			r = r.WithContext(obs.WithResponseRequest(r.Context(), request))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // RoutePatterns returns the registered method/path patterns, including extra

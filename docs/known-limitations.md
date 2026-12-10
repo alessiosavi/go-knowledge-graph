@@ -1,5 +1,12 @@
 # Known limitations
 
+## Agent Responses conversations
+
+- `POST /v1/agent/responses` is stateless until T3a. Callers keep their history
+  and can send it in `context.history` within the normal context limits.
+  Conversation IDs are generated per call. Replay, stored response reads,
+  deletion and forget are unavailable. The web UI still uses `/v1/agent/answer`.
+
 ## Document dates and windows
 
 - Undated documents use their ingest time (`document_date_source=ingest`).

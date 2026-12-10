@@ -1,0 +1,66 @@
+{
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "Try Lamp A, Lamp B. See. ",
+  "products": [
+    {
+      "product_id": "shop.example:1031",
+      "title": "Lamp a",
+      "features": [
+        {
+          "feature": {
+            "id": "weight",
+            "name": "",
+            "kind": "",
+            "cardinality": "",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "120 g",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0
+    },
+    {
+      "product_id": "shop.example:1032",
+      "title": "Lamp b",
+      "features": [
+        {
+          "feature": {
+            "id": "weight",
+            "name": "",
+            "kind": "",
+            "cardinality": "",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "180 g",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0
+    }
+  ],
+  "status": "completed",
+  "stored": false,
+  "warnings": []
+}

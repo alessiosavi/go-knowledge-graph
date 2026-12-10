@@ -179,6 +179,8 @@ type chatReply struct {
 	ReasoningContent string          `json:"reasoning_content"`
 	ExtraContent     json.RawMessage `json:"extra_content"`
 	FinishReason     string          `json:"-"`
+	usage            json.RawMessage
+	requestBytes     int
 }
 
 func (r *chatReply) redact(replace func(string) string) {
@@ -201,6 +203,7 @@ type chatWireResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+	Usage json.RawMessage `json:"usage"`
 }
 
 // errStreamClosedBeforeEvent marks a streaming response that ended before
@@ -415,6 +418,7 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 		return chatReply{}, fmt.Errorf("agent: response without choices")
 	}
 	reply := wire.Choices[0].Message
+	reply.usage, reply.requestBytes = wire.Usage, len(body)
 	// Finish reasons are optional metadata. Invalid values leave the reason empty.
 	_ = json.Unmarshal(wire.Choices[0].FinishReason, &reply.FinishReason)
 	if c.tokens != nil {

@@ -134,6 +134,27 @@ func (u *wireUsage) measured() *Usage {
 	return usage
 }
 
+// DecodeTurnTokens decodes input and output tokens from a chat completion's
+// usage field. Total minus prompt includes any reasoning tokens. A partial
+// measurement without an input or output count must be estimated by the caller.
+func DecodeTurnTokens(raw json.RawMessage) (input, output int64, ok bool) {
+	var wire wireUsage
+	if json.Unmarshal(raw, &wire) != nil || wire.Prompt == nil || (wire.Total == nil && wire.Completion == nil) {
+		return 0, 0, false
+	}
+	u := wire.measured()
+	if u == nil {
+		return 0, 0, false
+	}
+	if wire.Total != nil {
+		if u.Total < u.Prompt {
+			return 0, 0, false
+		}
+		return u.Prompt, u.Total - u.Prompt, true
+	}
+	return u.Prompt, u.Completion + u.Reasoning, true
+}
+
 type streamTool struct{ choice, tool int }
 
 type responseObservation struct {

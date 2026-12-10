@@ -1064,8 +1064,8 @@ func TestAWSSecretEnvPreservation(t *testing.T) {
 	}
 	h.write("secrets.env", strings.Replace(b, "EDGE_HSTS_MAX_AGE=0", "EDGE_HSTS_MAX_AGE=31536000", 1))
 	h.ok("make-box-env.sh")
-	if !strings.Contains(h.read("secrets.env"), "EDGE_HSTS_MAX_AGE=31536000") || h.count("openssl rand") != 2 {
-		t.Fatal("rotation changed stable secrets or HSTS")
+	if !strings.Contains(h.read("secrets.env"), "EDGE_HSTS_MAX_AGE=31536000") || !strings.Contains(b, "GKG_EDGE_ASSERTION_KEY=") || h.count("openssl rand") != 3 {
+		t.Fatal("rotation changed stable secrets or HSTS, or omitted edge assertion")
 	}
 }
 func TestAWSComposeEffectiveValues(t *testing.T) {

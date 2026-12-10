@@ -63,7 +63,10 @@ func responseAnswerPrompts(ctx context.Context, cfg config.Config, in responsePr
 		return responsePrompt{}, fmt.Errorf("invalid instructions mode %q", in.mode)
 	}
 
-	nonce := responseCallerNonce(in.instructions)
+	return buildResponsePrompts(ctx, cfg, in, responseCallerNonce(in.instructions)), nil
+}
+
+func buildResponsePrompts(ctx context.Context, cfg config.Config, in responsePromptInput, nonce string) responsePrompt {
 	fixed := responseFixedRules(nonce, in.maxProducts) + responseQuestionBoundary
 	scope := domainPromptSuffix(ctx) + "\n"
 	system := fixed + responseToolRules(in.callLimit) + scope
@@ -82,7 +85,7 @@ func responseAnswerPrompts(ctx context.Context, cfg config.Config, in responsePr
 			{Role: "user", Content: in.input},
 		},
 		finalSystem: finalSystem + callerBlock,
-	}, nil
+	}
 }
 
 func responseCallerNonce(instructions string) string {

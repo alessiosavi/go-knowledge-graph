@@ -1020,3 +1020,19 @@ func TestHygieneStoplistFile(t *testing.T) {
 		t.Fatalf("ingest.stoplist_file was not loaded from the environment")
 	}
 }
+
+func TestAgentResponseSettings(t *testing.T) {
+	if got := (config.AgentConfig{}).ResponseToolCallLimit(); got != 64 {
+		t.Errorf("default response tool cap = %d, want 64", got)
+	}
+	t.Setenv("GKG_AGENT_MAX_TOOL_CALLS", "80")
+	t.Setenv("GKG_EDGE_ASSERTION_KEY", "synthetic-edge-assertion")
+	cfg, err := config.Load("")
+	if err != nil || cfg.Agent.ResponseToolCallLimit() != 80 || cfg.Server.EdgeAssertionKey != "synthetic-edge-assertion" {
+		t.Fatalf("response settings failed to load: %v", err)
+	}
+	t.Setenv("GKG_AGENT_MAX_TOOL_CALLS", "0")
+	if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), "GKG_AGENT_MAX_TOOL_CALLS must be positive") {
+		t.Fatalf("invalid cap accepted: %v", err)
+	}
+}

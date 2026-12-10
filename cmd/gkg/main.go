@@ -655,6 +655,7 @@ func newAPIServer(cfg config.Config, st *graph.Store, pipe api.Submitter, emb se
 	rest.Mount("/mcp", mcpSrv.HTTPHandler())
 	rest.Mount("POST /v1/agent/ask", agentSrv.AskHandler())
 	rest.Mount("POST /v1/agent/answer", agentSrv.AnswerHandler())
+	rest.Mount("POST "+api.ResponsesPath, agentSrv.ResponsesHandler())
 	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
 	rest.Mount("GET /v1/agent/status", agentSrv.StatusHandler())
 	return rest

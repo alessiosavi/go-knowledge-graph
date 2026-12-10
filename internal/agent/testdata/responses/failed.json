@@ -1,0 +1,108 @@
+{
+  "alternatives": [],
+  "as_of": {
+    "release_id": null,
+    "activation_seq": null,
+    "stores": []
+  },
+  "comparison": null,
+  "complete": false,
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "dropped": {
+    "not_returned": 0,
+    "not_found": 0
+  },
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "",
+  "passages": [],
+  "products": [],
+  "sources": [],
+  "status": "failed",
+  "stored": false,
+  "tool_calls": [
+    {
+      "tool": "search",
+      "arguments": {
+        "query": "lamps",
+        "kind": "product"
+      },
+      "result": {
+        "hits": [
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "a",
+            "title": "Lamp a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031"
+          },
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "b",
+            "title": "Lamp b",
+            "store": "shop.example",
+            "product_id": "shop.example:1032"
+          },
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "c",
+            "title": "Lamp c",
+            "store": "shop.example",
+            "product_id": "shop.example:1033"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_chunks",
+      "arguments": {
+        "ids": [
+          "chunk-a"
+        ],
+        "with_products": false
+      },
+      "result": {
+        "chunks": [
+          {
+            "id": "chunk-a",
+            "doc_id": "doc-a",
+            "seq": 0,
+            "text": "Lamp A weighs 120 g."
+          }
+        ],
+        "meta": {
+          "returned": 1,
+          "missing": [],
+          "truncated": [],
+          "omitted_for_budget": []
+        }
+      }
+    }
+  ],
+  "trace": {
+    "steps": 1,
+    "tools": [
+      "search",
+      "get_chunks"
+    ],
+    "ms": 0
+  },
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 3,
+    "total_tokens": 15,
+    "steps": 1,
+    "tool_calls": 2,
+    "estimated": false
+  },
+  "warnings": [
+    "final_turn_failed",
+    "budget_final"
+  ]
+}

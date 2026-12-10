@@ -240,3 +240,38 @@ func TestEvalAgentResumeBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalAgentResponsesForwardsProductionFieldsAndPersistsAttempt(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = true, true
+	const request = `{"input":42,"input":"What fits?","domain":"manuals","max_tool_calls":1}`
+	dir := t.TempDir()
+	opt := evalAgentOptions{route: "responses", questions: filepath.Join(dir, "questions.jsonl")}
+	if err := os.WriteFile(opt.questions, []byte(`{"id":"one",`+request[1:]+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	questions, err := readEvalAgentQuestions(opt, cfg.Agent)
+	if err != nil || len(questions) != 1 {
+		t.Fatalf("read responses: %v", err)
+	}
+	q := questions[0]
+	handler := newAPIServer(cfg, nil, nil, nil, nil).Handler()
+	direct := httptest.NewRecorder()
+	handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader(request)))
+	row, err := evalAgentAnswerRow(t.Context(), handler, q, evalAgentMetadata{ID: q.id})
+	if err != nil || row.Route != "responses" || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
+		t.Fatalf("production returned %d %s, evaluator returned %+v (%v)", direct.Code, direct.Body, row, err)
+	}
+	file, err := os.Create(filepath.Join(dir, "attempts.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stop := errors.New("stop after started Responses attempt")
+	if err := appendEvalAgentAttempt(file, json.NewEncoder(file), row, func() error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("append response attempt: %v", err)
+	}
+	if rows := readJudgeEvalRows(t, file.Name()); len(rows) != 1 || rows[0]["route"] != "responses" || rows[0]["error_class"] != "invalid_request" {
+		t.Fatalf("persisted attempts = %v", rows)
+	}
+}

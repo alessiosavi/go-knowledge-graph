@@ -745,6 +745,88 @@ to neither count. Unknown citation tokens still count in `dropped.not_returned`.
 Graph read failures return `502 hydration_error`. The agent timeout covers validation reads, model
 turns and graph reads. An expired deadline returns `504 agent_timeout`.
 
+### Stateless agent Responses
+
+`POST /v1/agent/responses` requires `GKG_AGENT_ENABLED=true` and
+`GKG_AGENT_ANSWER_ENABLED=true`. Use the same bearer or edge Basic login as
+for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
+The edge forwards the authenticated login and attests it with
+`GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
+from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
+Without a valid assertion the request principal is `direct`.
+
+The simulated `not_stored` fixture uses this request.
+
+```json
+{"input":"Find lamps","domain":"catalog","store":false,"user":"visitor-1"}
+```
+
+```json
+{
+  "contract": "gkg-answer/2",
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "created_at": 1765382400,
+  "status": "completed",
+  "domain": "catalog",
+  "conversation_id": "conv_000000000000000000000000",
+  "output_text": "Try a lamp.",
+  "products": [],
+  "warnings": [],
+  "stored": false
+}
+```
+
+`input` is a nonblank string of up to 8,000 characters. `domain` is a required
+existing slug. `context` accepts up to 10 store-prefixed `product_ids` and up
+to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
+1,000 characters per turn and 4 KiB total). The context is reference data.
+`user` is accepted for future use and uses 1–128 characters from
+`A-Z a-z 0-9 . _ : -`. `generation` accepts the settings from agent status.
+`max_products` is 1–10 and can lower the combined product and alternative cap.
+`max_tool_calls` can lower the total executed-tool cap
+(`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
+
+`instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
+(the default), gkg adds the caller instructions after its answering policy.
+With `"replace"`, the caller supplies the answering policy. Fixed tool,
+marker, read-only and domain rules take precedence in both modes, including
+the final turn after a tool budget is reached.
+
+`products` always contains an array of slim cards with `product_id` and
+`title`. When caller-supplied `context.product_ids` resolve to a returned
+owner, its card also has `requested_product_ids` in input order with duplicates
+removed. Model lookups contribute provenance in `tool_calls`. `warnings`
+is always an array. `status` is `completed`, `incomplete` (truncated), or
+`failed` (no answer or failed budget-final turn). `output_text` may be empty.
+The response ID matches `X-Gkg-Ask-Id` and `created_at` is Unix seconds.
+
+Use `"include":["products.details","passages"]` to select extra fields.
+Selected fields with v1 equivalents use the same format as the structured
+answer route, including empty arrays and explicit nulls.
+
+| Include | Adds |
+| --- | --- |
+| `products.details` | `id`, `store`, `domain`, `brand`, `category`, `subcategory`, `product_type`, `link`, `commerce` to each product |
+| `products.features` | `features`, `features_omitted` to each product |
+| `products.texts` | `texts`, `texts_omitted` to each product |
+| `products.passage_ids` | `passage_ids` to each product |
+| `alternatives` | Full v1 alternative cards |
+| `comparison`, `passages`, `sources` | The corresponding comparison, cited passages, or sources |
+| `as_of`, `dropped`, `trace`, `complete` | The corresponding watermarks, dropped counts, trace, or boolean |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `steps` (tool-requesting turns), `tool_calls` (executed), `estimated` |
+| `tool_calls` | Executed tools with their arguments and model-facing results, in order |
+| `all` | Every include |
+
+`store` defaults to `false`. A `conversation_id` is returned for each call.
+Keep any history you need and send it as `context.history`. This release
+returns `400 store_unavailable` for `store: true` and `400 invalid_request`
+with `previous_response_id is not supported yet` for replay requests.
+Unknown fields or invalid limits return `400 invalid_request`, invalid
+context returns `400 invalid_context`, and unknown include names return
+`400 invalid_include`. Other errors follow the structured answer route
+(`401`, `413`, `501`, `502`, `504`).
+
 ### Judge and agent provider configuration
 
 `judge.auth` and `agent.auth` select authentication independently. The default
@@ -1777,6 +1859,13 @@ those fields. The legacy top-level `reasoning_effort` supplies
 the domain and its immediate children by default. Pass `--exact-scope` to
 restrict the answer to the root.
 The default ask route uses exact scope.
+
+`--route responses` runs `POST /v1/agent/responses` in process and has the
+same snapshot, scope and attempt persistence rules. Use `input` for the
+frozen question and put overrides in `generation`. The evaluator removes the
+row `id` and forwards the remaining request fields for handler validation.
+For example, `{"id":"manual-17","input":"Which lamp fits?","domain":"catalog","include":["usage"]}`
+is a Responses eval row.
 
 For an answer A/B, use the same provider arm and settings across the two
 retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and

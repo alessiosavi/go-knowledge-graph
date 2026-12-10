@@ -1,0 +1,69 @@
+{
+  "contract": "gkg-answer/1",
+  "domain": "catalog",
+  "summary": "Try Lamp A.",
+  "products": [
+    {
+      "id": "a",
+      "store": "shop.example",
+      "product_id": "shop.example:1031",
+      "domain": "catalog",
+      "title": "Lamp a",
+      "brand": "",
+      "category": "",
+      "subcategory": "",
+      "link": "",
+      "product_type": null,
+      "features": [
+        {
+          "feature": {
+            "id": "weight",
+            "name": "",
+            "kind": "",
+            "cardinality": "",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "120 g",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [],
+      "texts_omitted": 0,
+      "passage_ids": [],
+      "commerce": null
+    }
+  ],
+  "alternatives": [],
+  "comparison": null,
+  "passages": [],
+  "sources": [],
+  "complete": true,
+  "warnings": [
+    "budget_final"
+  ],
+  "dropped": {
+    "not_returned": 0,
+    "not_found": 0
+  },
+  "as_of": {
+    "release_id": null,
+    "activation_seq": null,
+    "stores": []
+  },
+  "trace": {
+    "steps": 1,
+    "tools": [
+      "search"
+    ],
+    "ms": 0
+  }
+}

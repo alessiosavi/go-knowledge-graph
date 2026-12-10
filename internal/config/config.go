@@ -51,9 +51,10 @@ type MemgraphConfig struct {
 
 // ServerConfig configures the REST/MCP surface and optional profiler.
 type ServerConfig struct {
-	Addr      string `yaml:"addr"`
-	APIKey    string `yaml:"api_key"`
-	PprofAddr string `yaml:"pprof_addr"` // empty disables the loopback-only listener
+	Addr             string `yaml:"addr"`
+	APIKey           string `yaml:"api_key"`
+	EdgeAssertionKey string `yaml:"-"`
+	PprofAddr        string `yaml:"pprof_addr"` // empty disables the loopback-only listener
 }
 
 // ExtractorConfig selects the extraction provider.
@@ -190,6 +191,7 @@ const (
 	DefaultAgentModel           = "deepseek-v4.1-flash"
 	defaultAgentSearchProducts  = 3
 	defaultAgentMaxCallsPerStep = 16
+	defaultAgentMaxToolCalls    = 64
 	maxAgentCallsPerStep        = 32
 
 	// MaxAnswerProducts is both the default and the largest supported product cap.
@@ -214,6 +216,7 @@ type AgentConfig struct {
 	Model             string   `yaml:"model"`
 	MaxSteps          int      `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
 	MaxCallsPerStep   int      `yaml:"max_calls_per_step"`
+	MaxToolCalls      int      `yaml:"max_tool_calls"`
 	TimeoutS          int      `yaml:"timeout_s"`         // whole-ask budget in seconds
 	ContextBudgetKB   int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
 	SearchProducts    int      `yaml:"search_products"`   // product slots in mixed search before applying the result limit
@@ -243,6 +246,14 @@ func (c AgentConfig) ToolCallLimit() int {
 		return defaultAgentMaxCallsPerStep
 	}
 	return min(c.MaxCallsPerStep, maxAgentCallsPerStep)
+}
+
+// ResponseToolCallLimit bounds total executed tools on the Responses route.
+func (c AgentConfig) ResponseToolCallLimit() int {
+	if c.MaxToolCalls <= 0 {
+		return defaultAgentMaxToolCalls
+	}
+	return c.MaxToolCalls
 }
 
 // IngestConfig tunes the ingestion pipeline.
@@ -375,6 +386,7 @@ func defaults() Config {
 			Model:             DefaultAgentModel,
 			MaxSteps:          6,
 			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
+			MaxToolCalls:      defaultAgentMaxToolCalls,
 			AnswerMaxProducts: MaxAnswerProducts,
 			TimeoutS:          60,
 			ContextBudgetKB:   256,
@@ -441,6 +453,9 @@ func Load(path string) (Config, error) {
 	if cfg.Agent.MaxCallsPerStep < 1 || cfg.Agent.MaxCallsPerStep > maxAgentCallsPerStep {
 		return Config{}, fmt.Errorf("config: GKG_AGENT_MAX_CALLS_PER_STEP must be between 1 and %d", maxAgentCallsPerStep)
 	}
+	if cfg.Agent.MaxToolCalls < 1 {
+		return Config{}, errors.New("config: GKG_AGENT_MAX_TOOL_CALLS must be positive")
+	}
 	if cfg.Ingest.SpoolDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -454,6 +469,7 @@ func Load(path string) (Config, error) {
 	if cfg.Extractor.Sidecar.TimeoutS <= 0 || int64(cfg.Extractor.Sidecar.TimeoutS) > math.MaxInt64/1_000_000_000 {
 		return Config{}, errors.New("config: GKG_EXTRACTOR_SIDECAR_TIMEOUT_S must be positive and fit a duration")
 	}
+	cfg.Server.EdgeAssertionKey = os.Getenv("GKG_EDGE_ASSERTION_KEY")
 	// Documented exception: the HTTP API key is set with GKG_API_KEY.
 	if v, ok := os.LookupEnv("GKG_API_KEY"); ok {
 		cfg.Server.APIKey = v

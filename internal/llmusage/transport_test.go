@@ -313,3 +313,25 @@ func TestTransportSSECloseWithPartialExtraContent(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 }
+
+func TestDecodeTurnTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage   string
+		input, output int64
+		ok            bool
+	}{
+		{"reported total", `{"prompt_tokens":12,"completion_tokens":5,"total_tokens":21,"completion_tokens_details":{"reasoning_tokens":4}}`, 12, 9, true},
+		{"without total", `{"prompt_tokens":12,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":4}}`, 12, 9, true},
+		{"measured zero", `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, 0, 0, true},
+		{"missing", `null`, 0, 0, false},
+		{"partial", `{"prompt_tokens":12}`, 0, 0, false},
+		{"invalid", `{"prompt_tokens":12,"total_tokens":9}`, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, output, ok := DecodeTurnTokens([]byte(tc.usage))
+			if input != tc.input || output != tc.output || ok != tc.ok {
+				t.Errorf("DecodeTurnTokens = %d, %d, %v, want %d, %d, %v", input, output, ok, tc.input, tc.output, tc.ok)
+			}
+		})
+	}
+}

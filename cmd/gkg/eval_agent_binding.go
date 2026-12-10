@@ -27,6 +27,11 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		system, final := agent.EvalAnswerPrompts(cfg)
 		settings["answer_system_prompt"] = settingsSHA256([]byte(system))
 		settings["answer_final_prompt"] = settingsSHA256([]byte(final))
+	} else if opt.route == evalResponsesRoute {
+		system, final := agent.EvalResponsePrompts(cfg)
+		settings["responses_system_prompt"] = settingsSHA256([]byte(system))
+		settings["responses_final_prompt"] = settingsSHA256([]byte(final))
+		settings["responses_total_tool_limit"] = cfg.Agent.ResponseToolCallLimit()
 	}
 	type request struct {
 		ID     string
@@ -87,12 +92,17 @@ func selectEvalValidRows(questions []evalAgentQuestion, m reteval.Manifest, subs
 		}
 		var request struct {
 			Question string `json:"question"`
+			Input    string `json:"input"`
 			Domain   string `json:"domain"`
 		}
 		if err := json.Unmarshal(q.answer, &request); err != nil {
 			return nil, fmt.Errorf("verify answer row %q: %w", q.id, err)
 		}
-		if request.Question != row.Question {
+		question := request.Question
+		if q.route == evalResponsesRoute {
+			question = request.Input
+		}
+		if question != row.Question {
 			return nil, fmt.Errorf("answer row %q question differs from frozen gold", q.id)
 		}
 		if request.Domain != row.Domain {

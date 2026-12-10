@@ -55,6 +55,7 @@ type answerLoopState struct {
 	answerRun
 	conversation *AnswerContext
 	stores       []string
+	responses    *responseRunState
 }
 
 func answerMode(ctx context.Context) *answerLoopState {
@@ -64,12 +65,19 @@ func answerMode(ctx context.Context) *answerLoopState {
 
 // runAnswer uses the scope resolved by the request handler.
 func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
+	return s.runStructuredAnswer(ctx, req, stores, nil)
+}
+
+func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) {
 		return answerRun{}, errors.New("a valid domain is required")
 	}
 	ask, err := normalizeAskQuestion(AskRequest{Question: req.Question, Domain: req.Domain, Generation: req.Generation}, s.generationCapabilities())
 	if err != nil {
 		return answerRun{}, err
+	}
+	if responses != nil {
+		ask.Question = req.Question
 	}
 	// A non-nil empty list restricts chunk links even when the domain has no stores.
 	if stores == nil {
@@ -83,6 +91,7 @@ func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []stri
 		answerRun:    answerRun{Seen: newSeenIndex(), Tools: []string{}, maxProducts: maxProducts},
 		conversation: req.Context,
 		stores:       stores,
+		responses:    responses,
 	}
 	ctx, cancel := context.WithTimeout(ensureAnswerScope(ctx, req.Domain), s.timeout)
 	defer cancel()

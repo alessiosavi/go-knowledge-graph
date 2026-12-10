@@ -327,27 +327,44 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	answer := answerMode(ctx)
 	callLimit := s.cfg.Agent.ToolCallLimit()
 	defs := toolDefs()
-	userMsg := chatMessage{Role: "user", Content: ask.Question}
 	var msgs []chatMessage
 	var ev []EvidenceItem
+	var response *responseRunState
 	finalPrompt := planFinalPrompt
 	if answer == nil {
-		msgs = []chatMessage{{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))}}
+		msgs = []chatMessage{
+			{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))},
+			{Role: "user", Content: ask.Question},
+		}
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
+		response = answer.responses
 		var catalogue string
 		if s.cfg.Agent.AnswerNamedProducts {
 			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
 		}
-		var prompt string
-		prompt, finalPrompt = configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
-		msgs = []chatMessage{{Role: "system", Content: prompt}}
-		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
+		if response != nil {
+			prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
+				input: ask.Question, instructions: response.instructions, mode: response.instructionsMode,
+				maxProducts: answer.maxProducts, callLimit: callLimit,
+				reference: responsePromptReference{context: answer.conversation, catalogue: catalogue},
+			})
+			if err != nil {
+				return AskResponse{}, err
+			}
+			msgs, finalPrompt = prompt.messages, prompt.finalSystem
+		} else {
+			var prompt string
+			prompt, finalPrompt = configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
+			msgs = []chatMessage{
+				{Role: "system", Content: prompt},
+				{Role: "user", Content: answerUserContent(ask.Question, answer.conversation, catalogue)},
+			}
+		}
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
 			return !answerToolAllowed(def.Function.Name)
 		})
 	}
-	msgs = append(msgs, userMsg)
 	steps := 0
 	transcriptBytes := 0
 	for steps < s.maxSteps && !s.contextBudgetReached(transcriptBytes) {
@@ -378,15 +395,19 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			}
 			var result any
 			var err error
+			didExecute := false
 			if answer != nil && !answerToolAllowed(tc.Function.Name) {
 				err = errAnswerToolUnavailable
 			} else if s.contextBudgetReached(transcriptBytes) {
 				err = errors.New("tool-result context budget exhausted; answer from the results already gathered")
 			} else if executed >= callLimit {
 				err = errors.New("tool-call budget for this step exceeded")
+			} else if response != nil && response.executed >= response.maxToolCalls {
+				err = errors.New("tool-call budget for this response exceeded")
 			} else {
 				result, err = s.execTool(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 				executed++
+				didExecute = true
 			}
 			raw, encErr := json.Marshal(toolPayload(result, err))
 			if encErr != nil {
@@ -409,6 +430,13 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				ev = append(ev, item)
 			}
 			copy := transcriptResult(raw)
+			if response != nil && didExecute {
+				response.executed++
+				if response.calls != nil {
+					// Answer results were capped before making the transcript copy.
+					response.calls = append(response.calls, item)
+				}
+			}
 			s.observeEvalEvidence(ctx, item, copy)
 			transcriptBytes += len(copy)
 			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: tc.ID, Content: copy})
@@ -420,7 +448,11 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	for i := range msgs {
 		msgs[i].ReasoningContent = ""
 	}
-	msgs = append(msgs, chatMessage{Role: "user", Content: finalPrompt})
+	if response == nil {
+		msgs = append(msgs, chatMessage{Role: "user", Content: finalPrompt})
+	} else {
+		msgs[0].Content = finalPrompt
+	}
 	return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), ev, steps, events.delta)
 }
 
@@ -457,7 +489,11 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamE
 		}
 		return chatReply{}, err
 	}
-	return s.llm.chat(ctx, req)
+	reply, err := s.llm.chat(ctx, req)
+	if answer := answerMode(ctx); err == nil && answer != nil && answer.responses != nil && answer.responses.usage != nil {
+		answer.responses.usage.observe(reply)
+	}
+	return reply, err
 }
 
 // streamThisTurn decides whether one model turn runs streamed: streaming

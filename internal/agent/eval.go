@@ -188,3 +188,11 @@ func EvalErrorClass(err error) (class string, permanent bool) {
 		return "other", false
 	}
 }
+
+// EvalResponsePrompts returns stable prompt text for the eval settings hash.
+func EvalResponsePrompts(cfg config.Config) (system, final string) {
+	prompt := buildResponsePrompts(context.Background(), cfg, responsePromptInput{
+		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
+	}, "0000000000000000")
+	return prompt.messages[0].Content, prompt.finalSystem
+}
