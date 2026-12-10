@@ -1634,7 +1634,9 @@ The agent emits structured INFO records with `ask_id`, `route` (`ask`,
 
 `GKG_AGENT_LOG=calls` is the default and emits both records. Set it to
 `full` to include result text, or `off` to keep only the ask ID and HTTP
-correlation. Logged text passes through the server's credential redactor.
+correlation. Logged text passes through the server's credential redactor:
+configured keys and passwords are masked; a username that comes with a
+password is not.
 Both logging modes that emit agent records include shopper text.
 
 Docker's `json-file` driver defaults to `GKG_LOG_MAX_SIZE=10m` and

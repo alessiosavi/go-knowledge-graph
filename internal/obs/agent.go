@@ -77,7 +77,7 @@ func (l *AgentAskLog) enabled() bool { return l != nil && l.logger != nil }
 
 func configuredAgentLogCredentials(cfg config.Config) []string {
 	secrets := []string{
-		cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.User, cfg.Memgraph.Password,
+		cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
 		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey,
 	}
 	for _, endpoint := range []string{
@@ -98,10 +98,16 @@ func appendURLCredentials(secrets []string, u *url.URL) []string {
 	}
 	if u.User != nil {
 		user := u.User.Username()
-		password, _ := u.User.Password()
-		if user != "" || password != "" {
+		password, hasPassword := u.User.Password()
+		switch {
+		case hasPassword && password != "":
+			// A username next to a password is an identity, not a secret:
+			// masking it would hide ordinary words such as the default "gkg".
 			basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
-			secrets = append(secrets, user, password, basic)
+			secrets = append(secrets, password, user+":"+password, u.User.String(), basic)
+		case user != "":
+			// A username without a password is the credential (token as user).
+			secrets = append(secrets, user, u.User.String())
 		}
 	}
 	for name, values := range u.Query() {

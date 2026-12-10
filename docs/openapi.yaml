@@ -1208,6 +1208,9 @@ paths:
       responses:
         "200":
           description: Answer and tool evidence
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1267,6 +1270,9 @@ paths:
       responses:
         "200":
           description: Structured answer, possibly incomplete
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1325,6 +1331,8 @@ paths:
         "200":
           description: SSE frames terminated by done or error; heartbeat comments carry no JSON payload.
           headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
             Cache-Control:
               schema: { type: string, enum: [no-cache] }
             X-Accel-Buffering:
@@ -1540,6 +1548,13 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+  headers:
+    AskId:
+      description: |
+        Correlation ID of this ask (`ask_` + 24 hex). gkg sets it on every
+        response of the agent ask routes, errors included; the same value is
+        the `ask_id` of the `agent ask` and `agent tool call` log records.
+      schema: { type: string, pattern: "^ask_[0-9a-f]{24}$" }
   responses:
     DomainOpConflict:
       description: >-

@@ -354,7 +354,7 @@ func TestAgentAskLogConfiguredCredentials(t *testing.T) {
 	cfg.Judge.APIKey = "fixture-judge-key"
 	cfg.Judge.BaseURL = "https://example.com/v1?api_key=fixture-judge-url-key&region=fixture-region"
 	basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
-	secrets := []string{user, password, basic, cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.User, cfg.Memgraph.Password,
+	secrets := []string{password, user + ":" + password, basic, cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
 		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey, "fixture-judge-url-key"}
 	type fixtureArguments struct {
 		Values []string `json:"values"`
@@ -393,6 +393,42 @@ func TestAgentAskLogConfiguredCredentials(t *testing.T) {
 	}
 	if answer := asks[0]["answer"].(string); strings.Contains(answer, proxy.User.String()) || !strings.Contains(answer, "@proxy.example") {
 		t.Error("redaction did not preserve the proxy host while masking URL userinfo")
+	}
+}
+
+// A username next to a password is an identity, not a secret: the default
+// Memgraph user "gkg" must not mask the product name in logged text.
+func TestAgentAskLogKeepsUsernamesWithPasswords(t *testing.T) {
+	logs := captureAskLogs(t)
+	stub := newLLMStub(t, contentReply("gkg stores documents."))
+	cfg := enabledCfg(stub.srv.URL)
+	cfg.Memgraph.User, cfg.Memgraph.Password = "gkg", "fixture-graph-password"
+	cfg.Ingest.FetchProxy = "http://proxyuser:fixture-proxy-password@proxy.example"
+	s := NewServer(cfg, nil, nil)
+	rr := postAsk(t, s.AskHandler(), `{"question":"What does gkg store for proxyuser? fixture-graph-password fixture-proxy-password"}`)
+	records := logRecords(t, logs.String(), "agent ask")
+	if rr.Code != 200 || len(records) != 1 {
+		t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
+	}
+	if question := records[0]["question"].(string); question != "What does gkg store for proxyuser? [redacted] [redacted]" {
+		t.Errorf("question = %q", question)
+	}
+	if records[0]["answer"] != "gkg stores documents." {
+		t.Errorf("answer = %q", records[0]["answer"])
+	}
+}
+
+// A URL username without a password is the credential (token-as-username).
+func TestAgentAskLogRedactsPasswordlessURLUser(t *testing.T) {
+	logs := captureAskLogs(t)
+	stub := newLLMStub(t, contentReply("done"))
+	cfg := enabledCfg(stub.srv.URL)
+	cfg.Ingest.FetchProxy = "http://fixture-token-user@proxy.example"
+	s := NewServer(cfg, nil, nil)
+	rr := postAsk(t, s.AskHandler(), `{"question":"Use fixture-token-user now"}`)
+	records := logRecords(t, logs.String(), "agent ask")
+	if rr.Code != 200 || len(records) != 1 || records[0]["question"] != "Use [redacted] now" {
+		t.Fatalf("status = %d, records = %v", rr.Code, records)
 	}
 }
 
