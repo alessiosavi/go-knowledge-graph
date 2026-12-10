@@ -358,7 +358,9 @@ func TestAskCapsToolCallsPerStep(t *testing.T) {
 		})
 	}
 	stub := newLLMStub(t, toolCallsReply(calls...))
-	s := askServer(t, fx, stub.srv.URL, nil)
+	s := askServer(t, fx, stub.srv.URL, func(c *config.Config) {
+		c.Agent.MaxCallsPerStep = 8
+	})
 
 	resp, err := s.ask(context.Background(), "ten calls in one turn")
 	if err != nil {
@@ -369,7 +371,7 @@ func TestAskCapsToolCallsPerStep(t *testing.T) {
 	}
 	skipped := 0
 	for _, ev := range resp.Evidence {
-		if strings.Contains(string(ev.Result), "budget") {
+		if strings.Contains(string(ev.Result), "tool-call budget for this step exceeded") {
 			skipped++
 		}
 	}

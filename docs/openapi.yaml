@@ -1168,6 +1168,8 @@ paths:
       summary: Ask a bounded read-only agent
       description: |
         Runs the enabled agent within its step, context and time budgets.
+        GKG_AGENT_MAX_CALLS_PER_STEP sets the tool-call limit per model
+        turn, including the JSON plan fallback (default 16, range 1–32).
         Returns an answer, optional server-rendered answer_html and raw tool
         evidence. A step/context budget reached without a final answer still
         returns 200 with the evidence gathered. A disabled agent returns 501
@@ -1255,6 +1257,10 @@ paths:
         unverified model text. Cards and passages contain graph facts and
         tool excerpts selected by the model's citations. The deadline
         covers the domain lookup, model turns and graph reads.
+        GKG_AGENT_MAX_CALLS_PER_STEP limits tool calls per model turn
+        (default 16, range 1–32). GKG_AGENT_ANSWER_MAX_PRODUCTS caps the
+        total cards (default 10, range 1–10). The request may lower the
+        card limit with max_products.
         Requires GKG_AGENT_ENABLED and GKG_AGENT_ANSWER_ENABLED.
       requestBody:
         $ref: "#/components/requestBodies/AnswerQuestion"
@@ -1268,7 +1274,7 @@ paths:
         "400":
           description: |
             Malformed JSON or an unrecognized generation field returns invalid_json.
-            An invalid question, domain, or generation setting returns invalid_request.
+            An invalid question, domain, generation setting, or max_products returns invalid_request.
             Invalid conversation context returns invalid_context. Domain error
             details are domain_required, invalid_domain, and unknown_domain.
           content:
@@ -2633,6 +2639,13 @@ components:
           pattern: "^[a-z0-9-]{1,40}$"
           description: Slug of an existing domain. A parent domain includes its subdomains.
           example: catalog
+        max_products:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: |
+            The combined limit for products and alternatives is the smaller
+            of this value and GKG_AGENT_ANSWER_MAX_PRODUCTS. Omit to use the server limit.
         context:
           type: object
           description: Conversation history supplied by the caller must come from the same domain.
@@ -2683,7 +2696,7 @@ components:
             Cards for products the model marks with `[[!alt: product_id]]`, in
             first alternative-citation order. The answer prompt omits this
             marker, so the list is normally empty. The two lists share a
-            limit of ten cards, with products taking priority.
+            card limit, with products taking priority.
             A product cited in both roles appears in products only.
           items:
             $ref: "#/components/schemas/AgentProductCard"

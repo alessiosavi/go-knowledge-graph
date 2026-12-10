@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -133,6 +135,68 @@ func TestContextBudgetStopsToolsAndKeepsEvidence(t *testing.T) {
 				}
 			} else if !strings.Contains(msgs[len(msgs)-1]["content"].(string), "truncated") {
 				t.Error("plan transcript is uncapped")
+			}
+		})
+	}
+}
+
+func TestConfiguredToolCallsPerStep(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		plan       bool
+		cap        int
+	}{
+		{"tool calls", "2", false, 2},
+		{"plan", "2", true, 2},
+		{"default tool turn", "", false, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "GKG_AGENT_MAX_CALLS_PER_STEP"
+			t.Setenv(key, tc.configured)
+			if tc.configured == "" {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := config.Load("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := make([]scriptedCall, tc.cap+1)
+			planCalls := make([]map[string]any, len(calls))
+			for i := range calls {
+				calls[i] = scriptedCall{fmt.Sprintf("call-%d", i), "unknown", `{}`}
+				planCalls[i] = map[string]any{"name": "unknown", "arguments": json.RawMessage(`{}`)}
+			}
+			first := toolCallsReply(calls...)
+			if tc.plan {
+				b, err := json.Marshal(map[string]any{"tool_calls": planCalls})
+				if err != nil {
+					t.Fatal(err)
+				}
+				first = contentReply(string(b))
+			}
+			stub := newLLMStub(t, first, contentReply("Finished"))
+			cfg.Agent.BaseURL = stub.srv.URL
+			s := NewServer(cfg, &graph.Store{}, nil)
+			var resp AskResponse
+			if tc.plan {
+				resp, err = s.askWithPlan(t.Context(), AskRequest{Question: "q"}, askEvents{})
+			} else {
+				resp, err = s.ask(t.Context(), "q")
+			}
+			if err != nil || len(resp.Evidence) != len(calls) || resp.Steps != 1 {
+				t.Fatalf("got %d results in %d steps, error %v", len(resp.Evidence), resp.Steps, err)
+			}
+			for i, item := range resp.Evidence {
+				want := "unknown tool"
+				if i == tc.cap {
+					want = "tool-call budget for this step exceeded"
+				}
+				if !strings.Contains(string(item.Result), want) {
+					t.Errorf("call %d result = %s, want %q", i, item.Result, want)
+				}
 			}
 		})
 	}

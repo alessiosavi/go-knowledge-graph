@@ -23,8 +23,12 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	proj := got["projection"].(map[string]any)
 	assertSettingsKeys(t, proj, "judge", "agent", "gcp", "embedder", "limits")
 	assertSettingsKeys(t, proj["judge"].(map[string]any), "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_effort", "prompt_version", "prompt_sha256")
-	assertSettingsKeys(t, proj["agent"].(map[string]any), "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_efforts", "stream", "max_steps",
-		"timeout_s", "context_budget_kb", "top_k_enabled", "search_products", "system_prompt_sha256")
+	agentFields := proj["agent"].(map[string]any)
+	assertSettingsKeys(t, agentFields, "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_efforts", "stream", "max_steps",
+		"timeout_s", "context_budget_kb", "top_k_enabled", "search_products", "answer_max_products", "max_calls_per_step", "system_prompt_sha256")
+	if agentFields["answer_max_products"] != float64(10) || agentFields["max_calls_per_step"] != float64(16) {
+		t.Errorf("projected agent limits = %v and %v, want 10 and 16", agentFields["answer_max_products"], agentFields["max_calls_per_step"])
+	}
 	assertSettingsKeys(t, proj["gcp"].(map[string]any), "credentials", "route")
 	assertSettingsKeys(t, proj["gcp"].(map[string]any)["route"].(map[string]any), "host", "project", "location")
 	assertSettingsKeys(t, proj["embedder"].(map[string]any), "enabled", "provider", "base_url", "model", "dim", "query_furl", "product_furl", "batch_size")
@@ -157,6 +161,8 @@ func TestEvalSettingsHashChangesWithProjectedFields(t *testing.T) {
 		{"agent.context_budget_kb", "GKG_AGENT_CONTEXT_BUDGET_KB", "777"},
 		{"agent.top_k_enabled", "GKG_AGENT_TOP_K_ENABLED", "true"},
 		{"agent.search_products", "GKG_AGENT_SEARCH_PRODUCTS", "5"},
+		{"agent.answer_max_products", "GKG_AGENT_ANSWER_MAX_PRODUCTS", "3"},
+		{"agent.max_calls_per_step", "GKG_AGENT_MAX_CALLS_PER_STEP", "1"},
 		{"gcp.route.host", "GKG_GCP_ROUTE_HOST", "changed.invalid"},
 		{"gcp.route.project", "GKG_GCP_ROUTE_PROJECT", "changed"},
 		{"gcp.route.location", "GKG_GCP_ROUTE_LOCATION", "changed"},
@@ -293,6 +299,7 @@ func settingsFixture(t *testing.T) {
 		"GKG_JUDGE_STORE_INPUTS": "false", "GKG_FACTS_REQUIRE_CONFIRMATION": "true",
 		"GKG_API_KEY": "", "GKG_JUDGE_API_KEY": "", "GKG_AGENT_API_KEY": "", "GKG_EMBEDDER_API_KEY": "",
 		"GKG_EMBEDDER_PROVIDER": "openai", "EMBED_API_KEY": "",
+		"GKG_AGENT_ANSWER_MAX_PRODUCTS": "10", "GKG_AGENT_MAX_CALLS_PER_STEP": "16",
 	} {
 		t.Setenv(key, value)
 	}

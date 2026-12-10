@@ -106,6 +106,11 @@ copy `GKG_PRODUCT_TEXT_*`: on a box that uses product value search, set them in
 stable on reruns. `make box-env ENV_FILE=<source-file>` selects an alternate
 source file. It prints key names only.
 
+`GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default 16,
+valid integers 1–32) caps tool calls per turn. `GKG_AGENT_ANSWER_MAX_PRODUCTS`
+(`agent.answer_max_products`, default 10, valid integers 1–10) caps cards from
+`POST /v1/agent/answer`. Callers can lower the card limit with `max_products`.
+
 `box-secrets` removes blank/comment lines and uploads `/$NAME/env` and
 `/$NAME/htpasswd` as Standard SecureStrings. It also uploads the optional domain
 seed and stoplist as Standard SecureStrings at `/$NAME/domain-seed` and

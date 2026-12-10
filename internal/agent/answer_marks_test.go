@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
 func checkMarks(t *testing.T, text string, seen *seenIndex, products, chunks []string, dropped int, summary string) {
 	t.Helper()
-	got := resolveMarks(text, seen)
+	got := resolveMarks(text, seen, config.MaxAnswerProducts)
 	if !slices.Equal(got.Products, products) || !slices.Equal(got.Chunks, chunks) || got.NotReturned != dropped {
 		t.Fatalf("marks = %+v, want products %v, chunks %v, not returned %d", got, products, chunks, dropped)
 	}
@@ -97,7 +101,7 @@ func TestResolveMarksUnterminatedBeforeNextRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := prefix + tc.firstMark + tc.secondMark + "."
-			marks := resolveMarks(text, seen)
+			marks := resolveMarks(text, seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, tc.products) || !slices.Equal(marks.Alternatives, tc.alternatives) || marks.NotReturned != 0 {
 				t.Errorf("marks = %+v, want products %v and alternatives %v with no dropped tokens", marks, tc.products, tc.alternatives)
 			}
@@ -125,7 +129,7 @@ func TestResolveMarksSpansMatchCleaning(t *testing.T) {
 	seen := newSeenIndex()
 	seen.addProduct("a", "shop.example:a")
 	seen.addProduct("b", "shop.example:b")
-	marks := resolveMarks(text, seen)
+	marks := resolveMarks(text, seen, config.MaxAnswerProducts)
 	if want := [][2]int{{2, 7}, {11, 17}}; !slices.Equal(marks.Spans, want) {
 		t.Fatalf("spans = %v, want %v", marks.Spans, want)
 	}
@@ -187,7 +191,7 @@ func TestCleanSummary(t *testing.T) {
 		{"  [[x]]", "  "},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			marks := resolveMarks(tc.text, newSeenIndex())
+			marks := resolveMarks(tc.text, newSeenIndex(), config.MaxAnswerProducts)
 			if got := cleanSummary(tc.text, marks.Spans); got != tc.want {
 				t.Errorf("summary = %q, want %q", got, tc.want)
 			}
@@ -250,7 +254,7 @@ func TestResolveAlternativeMarks(t *testing.T) {
 		{"prefix must lead", "Pick [[, !alt: shop.example:1]].", "Pick.", []string{"shop.example:1"}, nil, nil, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			marks := resolveMarks(tc.text, seen)
+			marks := resolveMarks(tc.text, seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, tc.products) || !slices.Equal(marks.Alternatives, tc.alternatives) ||
 				!slices.Equal(marks.Chunks, tc.chunks) || marks.NotReturned != tc.dropped {
 				t.Errorf("marks = %+v, want products %v, alternatives %v, chunks %v, not returned %d",
@@ -272,11 +276,31 @@ func TestResolveMatchTakesPrecedence(t *testing.T) {
 		"[[shop.example:1]] [[!alt: graph1, graph2]]",
 	} {
 		t.Run(text, func(t *testing.T) {
-			marks := resolveMarks(text, seen)
+			marks := resolveMarks(text, seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, []string{"shop.example:1"}) ||
 				!slices.Equal(marks.Alternatives, []string{"shop.example:2"}) || marks.NotReturned != 0 {
 				t.Fatalf("marks = %+v", marks)
 			}
 		})
+	}
+}
+
+func TestResolveMarksProductLimitKeepsChunkLimit(t *testing.T) {
+	seen := newSeenIndex()
+	for _, id := range []string{"a", "b", "c"} {
+		seen.addProduct(id, "shop.example:"+id)
+	}
+	var text strings.Builder
+	text.WriteString("[[!alt: a, b, c]] [[b]]")
+	for i := 1; i <= 11; i++ {
+		id := fmt.Sprintf("chunk-%d", i)
+		seen.addExcerpt(id, Excerpt{Tool: "search", Text: "Passage"})
+		fmt.Fprintf(&text, " [[%s]]", id)
+	}
+	marks := resolveMarks(text.String(), seen, 2)
+	if !slices.Equal(marks.Products, []string{"shop.example:b"}) ||
+		!slices.Equal(marks.Alternatives, []string{"shop.example:a"}) ||
+		len(marks.Chunks) != 10 || marks.Chunks[9] != "chunk-10" || marks.NotReturned != 0 {
+		t.Fatalf("unexpected marks: %+v", marks)
 	}
 }

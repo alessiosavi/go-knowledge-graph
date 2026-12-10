@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
@@ -15,6 +16,10 @@ const (
 	lampB = "shop.example:1032"
 	lampC = "shop.example:1033"
 )
+
+func buildAnswer(run answerRun, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) AnswerResponse {
+	return buildMarkedAnswer(run, resolveMarks(run.Text, run.Seen, config.MaxAnswerProducts), cards, docs, domain)
+}
 
 func answerCard(id, graphID string, features ...graph.ProductEvidence) graph.ProductCard {
 	return graph.ProductCard{

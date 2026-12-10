@@ -34,10 +34,6 @@ const (
 	// several tool calls per turn.
 	defaultMaxSteps = 6
 	hardMaxSteps    = 30
-	// maxCallsPerStep bounds the tool calls executed for a single model
-	// turn; calls beyond it get a budget-exhausted tool result so the
-	// message pairing stays valid.
-	maxCallsPerStep = 8
 	// defaultTimeout bounds one ask when none is configured.
 	defaultTimeout = 60 * time.Second
 	// The transcript cap applies to the model-facing copy of each tool result.
@@ -320,6 +316,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
+	callLimit := s.cfg.Agent.ToolCallLimit()
 	defs := toolDefs()
 	userMsg := chatMessage{Role: "user", Content: ask.Question}
 	var msgs []chatMessage
@@ -334,7 +331,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
 		}
 		var prompt string
-		prompt, finalPrompt = configuredAnswerPrompts(ctx, s.cfg)
+		prompt, finalPrompt = configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
 		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
@@ -376,7 +373,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				err = errAnswerToolUnavailable
 			} else if s.contextBudgetReached(transcriptBytes) {
 				err = errors.New("tool-result context budget exhausted; answer from the results already gathered")
-			} else if executed >= maxCallsPerStep {
+			} else if executed >= callLimit {
 				err = errors.New("tool-call budget for this step exceeded")
 			} else {
 				result, err = s.execTool(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
@@ -544,6 +541,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		return answerResponse(plan.Answer, ev, 0), nil
 	}
 	var results strings.Builder
+	callLimit := s.cfg.Agent.ToolCallLimit()
 	executed := 0
 	transcriptBytes := 0
 	for i, tc := range plan.ToolCalls {
@@ -556,7 +554,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		var callErr error
 		if s.contextBudgetReached(transcriptBytes) {
 			callErr = errors.New("tool-result context budget exhausted; answer from the results already gathered")
-		} else if executed >= maxCallsPerStep {
+		} else if executed >= callLimit {
 			callErr = errors.New("tool-call budget for this step exceeded")
 		} else {
 			result, callErr = s.execTool(ctx, tc.Name, tc.Arguments)
