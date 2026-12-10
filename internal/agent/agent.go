@@ -34,10 +34,6 @@ const (
 	// several tool calls per turn.
 	defaultMaxSteps = 6
 	hardMaxSteps    = 30
-	// maxCallsPerStep bounds the tool calls executed for a single model
-	// turn; calls beyond it get a budget-exhausted tool result so the
-	// message pairing stays valid.
-	maxCallsPerStep = 8
 	// defaultTimeout bounds one ask when none is configured.
 	defaultTimeout = 60 * time.Second
 	// The transcript cap applies to the model-facing copy of each tool result.
@@ -321,6 +317,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	answer := answerMode(ctx)
 	log := obs.AgentAsk(ctx)
+	callLimit := s.cfg.Agent.ToolCallLimit()
 	defs := toolDefs()
 	userMsg := chatMessage{Role: "user", Content: ask.Question}
 	var msgs []chatMessage
@@ -331,15 +328,14 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
 		evidenceRules, querySource := answerEvidenceRules, answerSearchQuerySource
-		finalPrompt = answerFinalPrompt
 		var catalogue, systemRule string
 		if s.cfg.Agent.AnswerNamedProducts {
 			evidenceRules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
-			finalPrompt = answerNamedProductsFinalPrompt
 			systemRule = answerNamedProductsSystemRule
 			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
 		}
-		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules)+systemRule, s.cfg.ProductText.Search, querySource)
+		finalPrompt = answerFinalPrompt(evidenceRules, answer.maxProducts)
+		prompt := withProductSearchRule(answerSystemPrompt(ctx, evidenceRules, answer.maxProducts, callLimit)+systemRule, s.cfg.ProductText.Search, querySource)
 		msgs = []chatMessage{{Role: "system", Content: prompt}}
 		userMsg.Content = answerUserContent(ask.Question, answer.conversation, catalogue)
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
@@ -389,7 +385,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			} else if s.contextBudgetReached(transcriptBytes) {
 				err = errors.New("tool-result context budget exhausted; answer from the results already gathered")
 				call.Refused = obs.RefusedContextBudget
-			} else if executed >= maxCallsPerStep {
+			} else if executed >= callLimit {
 				err = errors.New("tool-call budget for this step exceeded")
 				call.Refused = obs.RefusedStepCap
 			} else {
@@ -568,6 +564,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	}
 	step := log.NextStep(s.maxSteps)
 	var results strings.Builder
+	callLimit := s.cfg.Agent.ToolCallLimit()
 	executed := 0
 	transcriptBytes := 0
 	for i, tc := range plan.ToolCalls {
@@ -586,7 +583,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		if s.contextBudgetReached(transcriptBytes) {
 			callErr = errors.New("tool-result context budget exhausted; answer from the results already gathered")
 			call.Refused = obs.RefusedContextBudget
-		} else if executed >= maxCallsPerStep {
+		} else if executed >= callLimit {
 			callErr = errors.New("tool-call budget for this step exceeded")
 			call.Refused = obs.RefusedStepCap
 		} else {

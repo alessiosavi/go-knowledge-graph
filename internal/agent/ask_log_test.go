@@ -154,6 +154,7 @@ func TestAgentAskLogCallsAndModes(t *testing.T) {
 			cfg.Agent.Enabled, cfg.Agent.Stream = true, false
 			cfg.Agent.BaseURL, cfg.Agent.Model, cfg.Agent.APIKey = stub.srv.URL, "stub-model", "sekret-key"
 			cfg.Agent.MaxSteps = 1
+			cfg.Agent.MaxCallsPerStep = 8 // nine calls: the ninth is refused by the per-turn cap
 			s := NewServer(cfg, nil, nil)
 			s.store = &askLogStore{}
 			rr := postAsk(t, obs.RequestLogger(obs.LogTo(&access))(s.AskHandler()), `{"question":"Shopper mentioned sekret-key."}`)

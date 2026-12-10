@@ -149,7 +149,7 @@ func TestVariantProductBudgetR5(t *testing.T) {
 			}
 			seen := newSeenIndex()
 			seen.record("get_product", result)
-			marks := resolveMarks("Use this [[kit.test:root]].", seen)
+			marks := resolveMarks("Use this [[kit.test:root]].", seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, []string{"kit.test:root"}) || marks.NotReturned != 0 {
 				t.Errorf("owner citation = %+v", marks)
 			}

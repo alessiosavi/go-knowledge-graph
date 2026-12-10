@@ -24,7 +24,8 @@ and measuring extraction quality with the built-in eval harness.
   read-only graph tools and returning the raw evidence it used. Text answers
   can stream progressively (`POST /v1/agent/ask/stream`) with the full evidence
   as the final payload. The web UI also offers domain-scoped structured answers
-  (`POST /v1/agent/answer`) when enabled.
+  (`POST /v1/agent/answer`) when enabled. Callers can lower the server's
+  product limit with `max_products`. See the [agent limits](USAGE.md#structured-answers).
 - **Quality**: optional online judge (`off | low-confidence | sample | all`)
   removes refuted facts with a `:RejectedFact` audit; `gkg eval` prints
   lenient F1, judge-scored precision and reference coverage, while the

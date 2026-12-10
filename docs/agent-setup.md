@@ -46,6 +46,13 @@ that sends a progress token receives one tool-name update per step. Progress
 notifications are written inline, so a stalled client slows the ask. The call
 uses `GKG_AGENT_TIMEOUT_S` (default 60 seconds).
 
+Each model turn, including the JSON plan fallback, can execute up to
+`GKG_AGENT_MAX_CALLS_PER_STEP` tools (`agent.max_calls_per_step`, default 16,
+valid integers 1–32). For structured answers over HTTP, set
+`GKG_AGENT_ANSWER_MAX_PRODUCTS` (`agent.answer_max_products`, default 10,
+valid integers 1–10) to cap product cards. Callers can lower that limit with
+`max_products`. See [structured answers](../USAGE.md#structured-answers).
+
 Inside `ask`, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product
 hits in mixed searches (default 3, valid integers 1–20, at most half the
 requested result limit). With `GKG_PRODUCT_TEXT_SEARCH=on`, the agent is also

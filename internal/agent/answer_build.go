@@ -100,10 +100,6 @@ type answerTrace struct {
 	MS    int64    `json:"ms"`
 }
 
-func buildAnswer(run answerRun, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) AnswerResponse {
-	return buildMarkedAnswer(run, resolveMarks(run.Text, run.Seen), cards, docs, domain)
-}
-
 func buildMarkedAnswer(run answerRun, marks markResult, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) AnswerResponse {
 	out := AnswerResponse{
 		Contract: "gkg-answer/1",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,16 +13,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 type answerHTTPRequest struct {
-	Question   string              `json:"question"`
-	Domain     string              `json:"domain"`
-	Context    *answerHTTPContext  `json:"context"`
-	Generation *GenerationSettings `json:"generation"`
+	Question    string              `json:"question"`
+	Domain      string              `json:"domain"`
+	Context     *answerHTTPContext  `json:"context"`
+	Generation  *GenerationSettings `json:"generation"`
+	MaxProducts json.RawMessage     `json:"max_products"`
 }
 
 type answerHTTPContext struct {
@@ -72,6 +75,13 @@ func (s *Server) AnswerHandler() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid_domain")
 			return errAskRejected
 		}
+		var maxProducts int
+		if req.MaxProducts != nil {
+			if err := json.Unmarshal(req.MaxProducts, &maxProducts); err != nil || maxProducts < 1 || maxProducts > config.MaxAnswerProducts {
+				writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("max_products must be an integer between 1 and %d", config.MaxAnswerProducts))
+				return errAskRejected
+			}
+		}
 		if err := req.Generation.validate(s.generationCapabilities()); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
@@ -102,7 +112,7 @@ func (s *Server) AnswerHandler() http.Handler {
 		ctx = withScope(ctx, scope)
 
 		run, err := s.runAnswer(ctx, AnswerRequest{
-			Question: req.Question, Domain: req.Domain, Context: conversation, Generation: req.Generation,
+			Question: req.Question, Domain: req.Domain, Context: conversation, Generation: req.Generation, MaxProducts: maxProducts,
 		}, stores)
 		if err := writeAnswerTimeout(w, ctx, err); err != nil {
 			return err
@@ -114,7 +124,7 @@ func (s *Server) AnswerHandler() http.Handler {
 			return err
 		}
 
-		marks := resolveMarks(run.Text, run.Seen)
+		marks := resolveMarks(run.Text, run.Seen, run.maxProducts)
 		cards, err := s.store.ProductCards(ctx, req.Domain, slices.Concat(marks.Products, marks.Alternatives), maxAnswerFeatures)
 		if err := writeAnswerReadError(w, ctx, err); err != nil {
 			return err
