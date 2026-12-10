@@ -974,3 +974,33 @@ func TestHygieneStoplistFile(t *testing.T) {
 		t.Fatalf("ingest.stoplist_file was not loaded from the environment")
 	}
 }
+
+func TestAgentLogMode(t *testing.T) {
+	const env = "GKG_AGENT_LOG"
+	t.Setenv(env, "")
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", "calls", "full", "off", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			want := "calls"
+			if mode != "" {
+				t.Setenv(env, mode)
+				want = mode
+			}
+			cfg, err := config.Load("")
+			if mode == "invalid" {
+				if err == nil || !strings.Contains(err.Error(), env) {
+					t.Fatalf("invalid mode error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Agent.Log != want {
+				t.Errorf("agent log mode = %q, want %q", cfg.Agent.Log, want)
+			}
+		})
+	}
+}

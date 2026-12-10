@@ -11,8 +11,8 @@ name: gkg
 x-logging: &logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: "${GKG_LOG_MAX_SIZE:-10m}"
+    max-file: "${GKG_LOG_MAX_FILE:-3}"
 
 services:
   memgraph:

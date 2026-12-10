@@ -1606,6 +1606,32 @@ Names go only to `--out`. Stdout contains aggregates.
   [docs/known-limitations.md](docs/known-limitations.md) and the
   quickstart's troubleshooting section.
 
+### Agent request logs
+
+The ask, ask stream, and answer endpoints return `X-Gkg-Ask-Id` when the
+request reaches the agent handler, including errors. For SSE, the ID is
+available in the response headers before the first event. The server's
+`http` access record includes the same `ask_id`. MCP `ask` generates an ID
+for its agent logs. Response payloads retain their existing fields.
+
+The agent emits structured INFO records with `ask_id`, `route` (`ask`,
+`ask_stream`, `answer`, or `mcp_ask`), and `duration_ms`.
+
+| `msg` | Additional fields |
+|---|---|
+| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the transcript cap shortened the result. In `full` mode, `result` contains the capped text sent to the model. |
+| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `error`, `timeout`, or `canceled`). |
+
+`GKG_AGENT_LOG=calls` is the default and emits both records. Set it to
+`full` to include result text, or `off` to keep only the ask ID and HTTP
+correlation. Logged text passes through the server's credential redactor.
+Both logging modes that emit agent records include shopper text.
+
+Docker's `json-file` driver defaults to `GKG_LOG_MAX_SIZE=10m` and
+`GKG_LOG_MAX_FILE=3` per container. The box environment generator defaults
+to `50m` and `10`. Rotation and container replacement limit how far back
+operators can reconstruct requests.
+
 ### Domain-scoped reads
 
 `GET /v1/domains` returns `[{id, name, documents, products, products_bound}]` for the UI pickers;

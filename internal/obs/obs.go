@@ -331,11 +331,16 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
-			logger.Info("http",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"status", rec.status,
-				"duration_ms", time.Since(start).Milliseconds())
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", rec.status),
+				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+			}
+			if id := rec.Header().Get(AgentAskIDHeader); id != "" {
+				attrs = append(attrs, slog.String("ask_id", id))
+			}
+			logger.LogAttrs(r.Context(), slog.LevelInfo, "http", attrs...)
 		})
 	}
 }

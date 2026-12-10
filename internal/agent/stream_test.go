@@ -19,6 +19,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // sseEvent is one parsed event of an SSE response body.
@@ -459,7 +460,24 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 	}
 }
 
+type streamAskLogSink chan []byte
+
+func (sink streamAskLogSink) Write(data []byte) (int, error) {
+	if bytes.Contains(data, []byte(`"msg":"agent ask"`)) {
+		select {
+		case sink <- bytes.Clone(data):
+		default:
+			return 0, errors.New("stream ask log sink is full")
+		}
+	}
+	return len(data), nil
+}
+
 func TestStreamHandlerClientCanceled(t *testing.T) {
+	logs := make(streamAskLogSink, 2)
+	previous := slog.Default()
+	slog.SetDefault(obs.LogTo(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -504,6 +522,19 @@ func TestStreamHandlerClientCanceled(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the stream handler did not exit after the client canceled")
+	}
+	select {
+	case data := <-logs:
+		records := logRecords(t, string(data), "agent ask")
+		if len(records) != 1 || resp.Header.Get(askIDHeaderTest) == "" {
+			t.Fatalf("cancel log = %s, response headers = %v", data, resp.Header)
+		}
+		wantLogFields(t, records[0], map[string]any{
+			"ask_id": resp.Header.Get(askIDHeaderTest), "route": "ask_stream", "outcome": "canceled",
+			"question": "cancel me",
+		})
+	case <-time.After(2 * time.Second):
+		t.Fatal("the canceled stream never produced an ask log")
 	}
 }
 

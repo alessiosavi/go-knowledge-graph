@@ -1057,15 +1057,25 @@ func TestAWSSecretEnvPreservation(t *testing.T) {
 	if strings.Contains(b, "IGNORED_KEY") || !strings.Contains(b, "GKG_AGENT_ENABLED=true") {
 		t.Fatal("allowlist or enabled override wrong")
 	}
+	for _, line := range []string{"GKG_LOG_MAX_SIZE=50m\n", "GKG_LOG_MAX_FILE=10\n"} {
+		if !strings.Contains(b, line) {
+			t.Errorf("missing box default %s", line)
+		}
+	}
 	for _, key := range []string{"GKG_CONVERTER_URL", "GKG_CONVERTER_MODE", "GKG_CONVERTER_API_KEY"} {
 		if strings.Contains(b, key+"=") {
 			t.Fatalf("%s is wired by Compose and must not travel to the box", key)
 		}
 	}
 	h.write("secrets.env", strings.Replace(b, "EDGE_HSTS_MAX_AGE=0", "EDGE_HSTS_MAX_AGE=31536000", 1))
+	h.write("source.env", strings.Join(source, "\n")+"\nGKG_LOG_MAX_SIZE=64m\nGKG_LOG_MAX_FILE=5\n")
 	h.ok("make-box-env.sh")
-	if !strings.Contains(h.read("secrets.env"), "EDGE_HSTS_MAX_AGE=31536000") || h.count("openssl rand") != 2 {
+	b = h.read("secrets.env")
+	if !strings.Contains(b, "EDGE_HSTS_MAX_AGE=31536000") || h.count("openssl rand") != 2 {
 		t.Fatal("rotation changed stable secrets or HSTS")
+	}
+	if !strings.Contains(b, "GKG_LOG_MAX_SIZE=64m\n") || !strings.Contains(b, "GKG_LOG_MAX_FILE=5\n") {
+		t.Error("box log overrides are missing")
 	}
 }
 func TestAWSComposeEffectiveValues(t *testing.T) {

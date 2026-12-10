@@ -17,6 +17,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // responseCap bounds one provider response (4 MiB, matching the other
@@ -319,6 +320,7 @@ func (c *client) authorize(req *http.Request) (func(string) string, error) {
 		}
 	}
 	req.Header.Set("Authorization", value)
+	obs.AgentAsk(ctx).RememberAuthorization(value)
 	return llmauth.Redactor(value), nil
 }
 

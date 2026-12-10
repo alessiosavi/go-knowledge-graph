@@ -189,6 +189,9 @@ const (
 	// DefaultAgentModel is the model used when no agent model is specified.
 	DefaultAgentModel          = "deepseek-v4.1-flash"
 	defaultAgentSearchProducts = 3
+	AgentLogOff                = "off"
+	AgentLogCalls              = "calls"
+	AgentLogFull               = "full"
 )
 
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
@@ -206,6 +209,7 @@ type AgentConfig struct {
 	BaseURL          string   `yaml:"base_url"`
 	APIKey           string   `yaml:"api_key"`
 	Model            string   `yaml:"model"`
+	Log              string   `yaml:"log"`
 	MaxSteps         int      `yaml:"max_steps"`         // tool-turn budget per ask (clamped 1..30; each turn executes up to 8 calls)
 	TimeoutS         int      `yaml:"timeout_s"`         // whole-ask budget in seconds
 	ContextBudgetKB  int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
@@ -350,6 +354,7 @@ func defaults() Config {
 			Stream:          true,
 			BaseURL:         DefaultAgentBaseURL,
 			Model:           DefaultAgentModel,
+			Log:             AgentLogCalls,
 			MaxSteps:        6,
 			TimeoutS:        60,
 			ContextBudgetKB: 256,
@@ -409,6 +414,11 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.SearchProducts < 1 || cfg.Agent.SearchProducts > 20 {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
+	}
+	switch cfg.Agent.Log {
+	case AgentLogOff, AgentLogCalls, AgentLogFull:
+	default:
+		return Config{}, errors.New("config: GKG_AGENT_LOG must be off, calls or full")
 	}
 	if cfg.Ingest.SpoolDir == "" {
 		home, err := os.UserHomeDir()
