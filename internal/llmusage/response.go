@@ -116,7 +116,7 @@ type wireUsage struct {
 }
 
 func (u *wireUsage) measured() *Usage {
-	if u == nil || (u.Prompt == nil && u.Completion == nil && u.Total == nil && u.Details.Reasoning == nil) {
+	if u == nil || u.Prompt == nil {
 		return nil
 	}
 	count := func(n *int64) int64 {
@@ -126,9 +126,10 @@ func (u *wireUsage) measured() *Usage {
 		return *n
 	}
 	usage := &Usage{Prompt: count(u.Prompt), Completion: count(u.Completion), Reasoning: count(u.Details.Reasoning), Total: count(u.Total)}
-	if usage.Prompt < 0 || usage.Completion < 0 || usage.Reasoning < 0 || usage.Total < 0 ||
-		(usage.Total > 0 && usage.Total < usage.Prompt) ||
-		(usage.Total == 0 && usage.Completion > math.MaxInt64-usage.Reasoning) {
+	if usage.Total == 0 && u.Completion == nil {
+		return nil
+	}
+	if _, _, ok := usage.tokens(); !ok {
 		return nil
 	}
 	return usage
@@ -139,18 +140,28 @@ func (u *wireUsage) measured() *Usage {
 // measurement without an input or output count must be estimated by the caller.
 func DecodeTurnTokens(raw json.RawMessage) (input, output int64, ok bool) {
 	var wire wireUsage
-	if json.Unmarshal(raw, &wire) != nil || wire.Prompt == nil || (wire.Total == nil && wire.Completion == nil) {
+	if json.Unmarshal(raw, &wire) != nil {
 		return 0, 0, false
 	}
-	u := wire.measured()
-	if u == nil {
+	return wire.measured().tokens()
+}
+
+func (u *Usage) tokens() (input, output int64, ok bool) {
+	if u == nil || u.Prompt < 0 || u.Completion < 0 || u.Reasoning < 0 || u.Total < 0 {
 		return 0, 0, false
 	}
-	if wire.Total != nil {
-		if u.Total < u.Prompt {
+	if u.Total > 0 {
+		// Completion may already include reasoning. Either counter exceeding
+		// the output derived from total makes the measurement inconsistent.
+		output = u.Total - u.Prompt
+		if output < max(u.Completion, u.Reasoning) {
 			return 0, 0, false
 		}
-		return u.Prompt, u.Total - u.Prompt, true
+		return u.Prompt, output, true
+	}
+	// Providers can report zero total alongside a measured completion.
+	if u.Completion > math.MaxInt64-u.Reasoning-u.Prompt {
+		return 0, 0, false
 	}
 	return u.Prompt, u.Completion + u.Reasoning, true
 }

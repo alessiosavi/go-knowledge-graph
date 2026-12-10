@@ -342,7 +342,11 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		response = answer.responses
 		var catalogue string
 		if s.cfg.Agent.AnswerNamedProducts {
-			catalogue = s.answerNamedProducts(ctx, ask.Question, answer.Seen)
+			var candidates []graph.Product
+			catalogue, candidates = s.answerNamedProducts(ctx, ask.Question)
+			if response == nil {
+				answer.Seen.recordProducts(candidates)
+			}
 		}
 		if response != nil {
 			prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
@@ -459,6 +463,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				log.ReachContextBudget()
 			}
 			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: tc.ID, Content: copy})
+		}
+		if response != nil && response.executed >= response.maxToolCalls {
+			break
 		}
 	}
 	// Complete the transcript before the final turn: every requested tool

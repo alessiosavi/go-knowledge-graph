@@ -28,9 +28,10 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		settings["answer_system_prompt"] = settingsSHA256([]byte(system))
 		settings["answer_final_prompt"] = settingsSHA256([]byte(final))
 	} else if opt.route == evalResponsesRoute {
-		system, final := agent.EvalResponsePrompts(cfg)
+		system, final, user := agent.EvalResponsePrompts(cfg)
 		settings["responses_system_prompt"] = settingsSHA256([]byte(system))
 		settings["responses_final_prompt"] = settingsSHA256([]byte(final))
+		settings["responses_user_message"] = settingsSHA256([]byte(user))
 		settings["responses_total_tool_limit"] = cfg.Agent.ResponseToolCallLimit()
 	}
 	type request struct {

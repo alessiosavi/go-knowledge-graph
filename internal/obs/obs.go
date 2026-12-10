@@ -340,8 +340,8 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			if id := rec.Header().Get(AgentAskIDHeader); id != "" {
 				attrs = append(attrs, slog.String("ask_id", id))
 			}
-			if caller := ResponseCaller(r.Context()); caller != "" {
-				attrs = append(attrs, slog.String("caller", caller))
+			if caller := ResponseCaller(r.Context()); caller.Source != "" {
+				attrs = append(attrs, slog.String("caller", caller.Name), slog.String("caller_source", string(caller.Source)))
 			}
 			logger.LogAttrs(r.Context(), slog.LevelInfo, "http", attrs...)
 		})

@@ -2,13 +2,14 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -80,23 +81,17 @@ func (s *Server) ResponsesHandler() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_include", err.Error())
 			return err
 		}
-		maxProducts, err := responseLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
+		maxProducts, err := agentRequestLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
 		}
-		maxToolCalls, err := responseLimit(req.MaxToolCalls, "max_tool_calls", s.cfg.Agent.ResponseToolCallLimit())
+		maxToolCalls, err := agentRequestLimit(req.MaxToolCalls, "max_tool_calls", s.cfg.Agent.ResponseToolCallLimit())
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-		defer cancel()
-		ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, req.Context.answerContext())
-		if err != nil {
-			return err
-		}
 		state := responseRunState{instructions: req.Instructions, maxToolCalls: maxToolCalls}
 		if req.InstructionsMode != nil {
 			state.instructionsMode = *req.InstructionsMode
@@ -107,24 +102,16 @@ func (s *Server) ResponsesHandler() http.Handler {
 		if includes["tool_calls"] {
 			state.calls = []EvidenceItem{}
 		}
-		run, err := s.runStructuredAnswer(ctx, AnswerRequest{
-			Question: req.Input, Domain: req.Domain, Context: conversation, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
-		}, stores, &state)
-		if err := writeAnswerRunError(w, ctx, err); err != nil {
-			return err
-		}
-		var requested []string
-		if conversation != nil {
-			requested = conversation.ProductIDs
-		}
-		answer, resolved, err := s.hydrateAnswer(w, ctx, req.Domain, run, requested, started)
+		result, err := s.executeHTTPAnswer(w, r.Context(), AnswerRequest{
+			Question: req.Input, Domain: req.Domain, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
+		}, req.Context.answerContext(), &state, started)
 		if err != nil {
 			return err
 		}
 		var conversationID [12]byte
 		rand.Read(conversationID[:])
-		return writeJSON(w, http.StatusOK, projectResponse(answer, log.ID, "conv_"+hex.EncodeToString(conversationID[:]), started.Unix(),
-			requested, resolved, includes, state))
+		return writeJSON(w, http.StatusOK, projectResponse(result.answer, log.ID, "conv_"+hex.EncodeToString(conversationID[:]), started.Unix(),
+			result.requested, result.resolved, includes, state))
 	})
 }
 
@@ -135,8 +122,7 @@ func decodeResponseRequest(w http.ResponseWriter, r *http.Request) (responseHTTP
 		writeAgentRequestDecodeError(w, err)
 		return req, false
 	}
-	body = bytes.TrimSpace(body)
-	if len(body) == 0 || body[0] != '{' {
+	if jsontext.Value(body).Kind() != jsontext.KindBeginObject {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request must contain one JSON object")
 		return req, false
 	}
@@ -144,7 +130,31 @@ func decodeResponseRequest(w http.ResponseWriter, r *http.Request) (responseHTTP
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false
 	}
+	if err := rejectResponseNulls(body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return req, false
+	}
 	return req, true
+}
+
+// Every Responses input field and array element is non-nullable.
+func rejectResponseNulls(body []byte) error {
+	if !bytes.Contains(body, []byte("null")) {
+		return nil
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	for {
+		token, err := decoder.ReadToken()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if token.Kind() == jsontext.KindNull {
+			return fmt.Errorf("%s must not be null", decoder.StackPointer())
+		}
+	}
 }
 
 func (r responseHTTPRequest) validate(caps generationCapabilities) error {
@@ -171,15 +181,4 @@ func (r responseHTTPRequest) validate(caps generationCapabilities) error {
 		}
 	}
 	return (*GenerationSettings)(r.Generation).validate(caps)
-}
-
-func responseLimit(raw json.RawMessage, field string, cap int) (int, error) {
-	if raw == nil {
-		return cap, nil
-	}
-	var limit int
-	if err := json.Unmarshal(raw, &limit); err != nil || limit < 1 || limit > cap {
-		return 0, fmt.Errorf("%s must be an integer between 1 and %d", field, cap)
-	}
-	return limit, nil
 }

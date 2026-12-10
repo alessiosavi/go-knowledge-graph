@@ -64,8 +64,10 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
-// runAnswer uses the scope resolved by the request handler.
+// runAnswer runs an in-process answer within its own deadline.
 func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
 	return s.runStructuredAnswer(ctx, req, stores, nil)
 }
 
@@ -94,8 +96,7 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 		stores:       stores,
 		responses:    responses,
 	}
-	ctx, cancel := context.WithTimeout(ensureAnswerScope(ctx, req.Domain), s.timeout)
-	defer cancel()
+	ctx = ensureAnswerScope(ctx, req.Domain)
 	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, askEvents{})
 	if ctx.Err() != nil {
 		err = ctx.Err()

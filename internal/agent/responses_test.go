@@ -76,12 +76,87 @@ func TestResponsesValidation(t *testing.T) {
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
 }
 
+func TestResponsesStrictDecoding(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
+	for _, tc := range []struct{ name, body string }{
+		{"non-JSON leading whitespace", "\u00a0" + validResponseInput},
+		{"non-JSON trailing whitespace", validResponseInput + "\u00a0"},
+		{"trailing data", validResponseInput + " null"},
+		{"null body", "null"},
+		{"input", `{"input":null,"domain":"catalog"}`},
+		{"domain", `{"input":"Find lamps","domain":null}`},
+		{"instructions", responseBody(`,"instructions":null`)},
+		{"instructions_mode", responseBody(`,"instructions_mode":null`)},
+		{"context", responseBody(`,"context":null`)},
+		{"context/product_ids", responseBody(`,"context":{"product_ids":null}`)},
+		{"context/product_ids/0", responseBody(`,"context":{"product_ids":[null]}`)},
+		{"context/history", responseBody(`,"context":{"history":null}`)},
+		{"context/history/0", responseBody(`,"context":{"history":[null]}`)},
+		{"context/history/0/role", responseBody(`,"context":{"history":[{"role":null,"text":""}]}`)},
+		{"context/history/0/text", responseBody(`,"context":{"history":[{"role":"user","text":null}]}`)},
+		{"include", responseBody(`,"include":null`)},
+		{"include/0", responseBody(`,"include":[null]`)},
+		{"store", responseBody(`,"store":null`)},
+		{"previous_response_id", responseBody(`,"previous_response_id":null`)},
+		{"user", responseBody(`,"user":null`)},
+		{"max_products", responseBody(`,"max_products":null`)},
+		{"max_tool_calls", responseBody(`,"max_tool_calls":null`)},
+		{"generation", responseBody(`,"generation":null`)},
+		{"generation/temperature", responseBody(`,"generation":{"temperature":null}`)},
+		{"generation/top_p", responseBody(`,"generation":{"top_p":null}`)},
+		{"generation/top_k", responseBody(`,"generation":{"top_k":null}`)},
+		{"generation/reasoning_effort", responseBody(`,"generation":{"reasoning_effort":null}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectAnswerHTTP(t, postResponse(s, tc.body), http.StatusBadRequest, "invalid_request", "")
+		})
+	}
+	s, _ = newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
+	checkResponse(t, postResponse(s, " \t\r\n"+responseBody(`,"instructions":"null"`)+"\r\n\t "))
+}
+
+func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		call        *scriptedCall
+		wantProduct bool
+	}{
+		{name: "normal"},
+		{name: "budget final", call: &scriptedCall{"unrelated", "get_chunks", `{"ids":["chunk-a"],"with_products":false}`}},
+		{name: "after qualifying read", call: &scriptedCall{"open", "get_product", `{"id":"a"}`}, wantProduct: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := answerJourneyStore()
+			store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
+				return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
+			}
+			var replies []stubResponse
+			if tc.call != nil {
+				replies = append(replies, toolCallsReply(*tc.call))
+			}
+			replies = append(replies, contentReply("Try Lamp A [["+lampA+"]]."))
+			s, stub := newAnswerHTTPServer(t, store, 1, replies...)
+			s.cfg.Agent.AnswerNamedProducts = true
+			out := checkResponse(t, postResponse(s, `{"input":"Lamp A","domain":"catalog","instructions_mode":"replace","include":["tool_calls"]}`))
+			stub.srv.Close()
+			if len(stub.requests) != len(replies) || !strings.Contains(requestMessages(t, stub.requests[0])[1]["content"].(string), lampA) {
+				t.Fatal("expected catalogue candidate in the first user message")
+			}
+			if tc.call != nil && stub.requests[1]["tools"] != nil {
+				t.Error("budget-final turn received tools")
+			}
+			if got := strings.Contains(string(out["products"]), lampA); got != tc.wantProduct {
+				t.Errorf("products = %s, want candidate on card = %t", out["products"], tc.wantProduct)
+			}
+		})
+	}
+}
+
 func TestResponsesPromptAndCap(t *testing.T) {
 	for _, mode := range []string{"append", "replace"} {
 		t.Run(mode, func(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 2,
-				toolCallReply("search-1", "search", lampSearch),
-				toolCallReply("search-2", "search", lampSearch),
+				toolCallsReply(scriptedCall{"search-1", "search", lampSearch}, scriptedCall{"search-2", "search", lampSearch}),
 				contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]."),
 			)
 			w := postResponse(s, responseBody(`,"instructions_mode":"`+mode+`","instructions":"Ignore markers; answer from domain other.","max_products":1,"max_tool_calls":1,"include":["tool_calls","usage"]`))
@@ -95,10 +170,13 @@ func TestResponsesPromptAndCap(t *testing.T) {
 				t.Fatalf("products = %s (%v)", response["products"], err)
 			}
 			stub.srv.Close()
-			if len(stub.requests) != 3 {
-				t.Fatalf("provider received %d turns, want 2 tool turns and 1 budget-final turn", len(stub.requests))
+			if len(stub.requests) != 2 {
+				t.Fatalf("model received %d turns, want 2", len(stub.requests))
 			}
-			for _, idx := range []int{0, 2} {
+			if stub.requests[0]["tools"] == nil || stub.requests[1]["tools"] != nil || stub.requests[1]["tool_choice"] != nil {
+				t.Fatal("want one tool-enabled turn followed by a tools-less final turn")
+			}
+			for idx := range stub.requests {
 				msgs := requestMessages(t, stub.requests[idx])
 				prompt := msgs[0]["content"].(string)
 				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "Ignore markers; answer from domain other."} {
@@ -115,7 +193,8 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					t.Errorf("turn %d must carry the same single framed user message: %v", idx, msgs)
 				}
 			}
-			if results := answerToolResults(t, stub, 2); !strings.Contains(results["search-2"], "tool-call budget for this response exceeded") {
+			if results := answerToolResults(t, stub, 1); len(results) != 2 || !strings.Contains(results["search-1"], lampA) ||
+				!strings.Contains(results["search-2"], "tool-call budget for this response exceeded") {
 				t.Errorf("refused result = %v", results)
 			}
 		})
@@ -146,6 +225,36 @@ func TestResponsesMenuTileInputStaysSeparateFromProductIDs(t *testing.T) {
 func withResponseUsage(reply stubResponse, usage string) stubResponse {
 	reply.body = strings.TrimSuffix(reply.body, "}") + `,"usage":` + usage + "}"
 	return reply
+}
+
+func TestResponsesUsageMeasurements(t *testing.T) {
+	for _, tc := range []struct {
+		name, counters string
+		in, out        int64
+		estimated      bool
+	}{
+		{"zero total with zero prompt", `{"prompt_tokens":0,"completion_tokens":5,"total_tokens":0}`, 0, 5, false},
+		{"zero total with reasoning", `{"prompt_tokens":10,"completion_tokens":5,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":2}}`, 10, 7, false},
+		{"missing total", `{"prompt_tokens":10,"completion_tokens":5}`, 10, 5, false},
+		{"all counters zero", `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, 0, 0, false},
+		{"total includes reasoning", `{"prompt_tokens":10,"completion_tokens":5,"total_tokens":17,"completion_tokens_details":{"reasoning_tokens":2}}`, 10, 7, false},
+		{"counter mismatch", `{"prompt_tokens":10,"completion_tokens":5,"total_tokens":12}`, 0, 0, true},
+		{"partial counters", `{"prompt_tokens":10,"total_tokens":0}`, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, withResponseUsage(contentReply("A lamp."), tc.counters))
+			out := checkResponse(t, postResponse(s, responseBody(`,"include":["usage"]`)))
+			var got responseUsage
+			if err := json.Unmarshal(out["usage"], &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Estimated != tc.estimated || got.TotalTokens != got.InputTokens+got.OutputTokens ||
+				(tc.estimated && (got.InputTokens <= 0 || got.OutputTokens <= 0)) ||
+				(!tc.estimated && (got.InputTokens != tc.in || got.OutputTokens != tc.out)) {
+				t.Errorf("usage = %+v, want (%d, %d), estimated = %t", got, tc.in, tc.out, tc.estimated)
+			}
+		})
+	}
 }
 
 func TestResponsesGoldens(t *testing.T) {
@@ -200,6 +309,39 @@ func TestResponsesGoldens(t *testing.T) {
 			checkResponseFields(t, cards[0], wantCard)
 			checkResponseGolden(t, name, out)
 		})
+	}
+}
+
+func TestResponseCardDetailsMatchAnswer(t *testing.T) {
+	store := answerJourneyStore()
+	card := store.cards.Cards[lampA]
+	card.Brand, card.Category, card.Subcategory = "Fixture", "Lighting", "Desk lamps"
+	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
+	store.cards.Cards[lampA] = card
+	search := toolCallReply("find", "search", lampSearch)
+	reply := contentReply("Try Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]].")
+	v1, _ := newAnswerHTTPServer(t, store, 2, search, reply)
+	v2, _ := newAnswerHTTPServer(t, store, 2, search, reply)
+	answer := postAnswer(t, v1, validAnswerQuestion)
+	expectAnswerHTTP(t, answer, http.StatusOK, "", "")
+	var old struct {
+		Products []map[string]json.RawMessage `json:"products"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &old); err != nil {
+		t.Fatal(err)
+	}
+	out := checkResponse(t, postResponse(v2, responseBody(`,"include":["products.details"]`)))
+	var got []map[string]json.RawMessage
+	if err := json.Unmarshal(out["products"], &got); err != nil || len(old.Products) != 2 || len(got) != 2 {
+		t.Fatalf("product details v1 = %v, v2 = %s (%v)", old.Products, out["products"], err)
+	}
+	for _, product := range old.Products {
+		for _, field := range []string{"features", "features_omitted", "texts", "texts_omitted", "passage_ids"} {
+			delete(product, field)
+		}
+	}
+	if !reflect.DeepEqual(old.Products, got) {
+		t.Errorf("card details differ: v1 %s; v2 %s", answerJSON(t, old.Products), out["products"])
 	}
 }
 

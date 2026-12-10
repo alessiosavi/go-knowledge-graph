@@ -325,8 +325,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			if opt.route == evalResponsesRoute {
 				handler = server.ResponsesHandler()
 			}
-			answer, err := evalAgentAnswerRow(ctx, handler, q, metadata)
-			answer.Calls = transport.TakeCalls(q.id)
+			answer, err := evalAgentAnswerRow(ctx, handler, transport, q, metadata)
 			row, answerErr = answer, err
 		} else {
 			row, stopAfterAppend = evalAgentAskRow(ctx, server, transport, q, metadata)
@@ -403,7 +402,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 	return row, permanent
 }
 
-func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
+func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
 	started := time.Now()
 	var observation agent.EvalObservation
 	ctx = withEvalAgentRequest(ctx, q.id, &observation)
@@ -421,6 +420,9 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 	req.Header.Set("Content-Type", "application/json")
 	w := evalAgentAnswerWriter{header: make(http.Header), status: http.StatusOK}
 	handler.ServeHTTP(&w, req)
+	if transport != nil {
+		row.Calls = transport.TakeCalls(q.id)
+	}
 	row.MS, row.HTTPStatus = time.Since(started).Milliseconds(), w.status
 	row.PreCleaningReply, row.NamedProducts = observation.AnswerText, observation.NamedProducts
 	if observation.Evidence != nil {

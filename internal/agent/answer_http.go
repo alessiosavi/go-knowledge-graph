@@ -75,41 +75,65 @@ func (s *Server) AnswerHandler() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid_domain")
 			return errAskRejected
 		}
-		var maxProducts int
-		if req.MaxProducts != nil {
-			if err := json.Unmarshal(req.MaxProducts, &maxProducts); err != nil || maxProducts < 1 || maxProducts > config.MaxAnswerProducts {
-				writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("max_products must be an integer between 1 and %d", config.MaxAnswerProducts))
-				return errAskRejected
-			}
+		maxProducts, err := agentRequestLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return err
 		}
 		if err := req.Generation.validate(s.generationCapabilities()); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-		defer cancel()
-		ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, req.Context)
+		result, err := s.executeHTTPAnswer(w, r.Context(), AnswerRequest{
+			Question: req.Question, Domain: req.Domain, Generation: req.Generation, MaxProducts: maxProducts,
+		}, req.Context, nil, start)
 		if err != nil {
 			return err
 		}
-
-		run, err := s.runAnswer(ctx, AnswerRequest{
-			Question: req.Question, Domain: req.Domain, Context: conversation, Generation: req.Generation, MaxProducts: maxProducts,
-		}, stores)
-		if err := writeAnswerRunError(w, ctx, err); err != nil {
-			return err
-		}
-		answer, _, err := s.hydrateAnswer(w, ctx, req.Domain, run, nil, start)
-		if err != nil {
-			return err
-		}
-		return writeJSON(w, http.StatusOK, answer)
+		return writeJSON(w, http.StatusOK, result.answer)
 	})
 }
 
 func (s *Server) answerEnabled() bool {
 	return s.cfg.Agent.Enabled && s.cfg.Agent.AnswerEnabled
+}
+
+type answerHTTPResult struct {
+	answer    AnswerResponse
+	requested []string
+	resolved  map[string]string
+}
+
+func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerHTTPResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, input)
+	if err != nil {
+		return answerHTTPResult{}, err
+	}
+	req.Context = conversation
+	run, err := s.runStructuredAnswer(ctx, req, stores, response)
+	if err := writeAnswerRunError(w, ctx, err); err != nil {
+		return answerHTTPResult{}, err
+	}
+	var result answerHTTPResult
+	if response != nil && conversation != nil {
+		result.requested = conversation.ProductIDs
+	}
+	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, result.requested, start)
+	return result, err
+}
+
+func agentRequestLimit(raw json.RawMessage, field string, cap int) (int, error) {
+	if raw == nil {
+		return cap, nil
+	}
+	var limit int
+	if err := json.Unmarshal(raw, &limit); err != nil || limit < 1 || limit > cap {
+		return 0, fmt.Errorf("%s must be an integer between 1 and %d", field, cap)
+	}
+	return limit, nil
 }
 
 func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *answerHTTPContext) (context.Context, []string, *AnswerContext, error) {

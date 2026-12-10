@@ -47,8 +47,9 @@ func evalSearchOptions(ctx context.Context, opts []search.Option) []search.Optio
 }
 
 // NewEvalServer builds the same ask agent with evaluation-only options.
-func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, options ...EvalOption) *Server {
-	s := NewServer(cfg, store, emb)
+func NewEvalServer(cfg config.Config, store graphStore, emb search.QueryEmbedder, options ...EvalOption) *Server {
+	s := NewServer(cfg, nil, emb)
+	s.store = store
 	for _, opt := range options {
 		opt(s)
 	}
@@ -189,10 +190,21 @@ func EvalErrorClass(err error) (class string, permanent bool) {
 	}
 }
 
-// EvalResponsePrompts returns stable prompt text for the eval settings hash.
-func EvalResponsePrompts(cfg config.Config) (system, final string) {
+// EvalResponsePrompts returns stable prompt text and a rendered reference
+// fixture so that changes to user-message framing invalidate eval resumes.
+func EvalResponsePrompts(cfg config.Config) (system, final, user string) {
+	reference := responsePromptReference{context: &AnswerContext{
+		ProductIDs: []string{"shop.example:fixture"},
+		History:    []HistoryTurn{{Role: "user", Text: "Compare \"the first one\".\nUse the manual."}},
+	}}
+	if cfg.Agent.AnswerNamedProducts {
+		reference.catalogue, _ = renderAnswerNamedProducts(graph.ProductNameMatches{{
+			Span: "Fixture Lamp", Total: 1, Products: []graph.Product{{ProductID: "shop.example:fixture", Title: "Fixture Lamp"}},
+		}})
+	}
 	prompt := buildResponsePrompts(context.Background(), cfg, responsePromptInput{
+		input: "What fits?", reference: reference,
 		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
 	}, "0000000000000000")
-	return prompt.messages[0].Content, prompt.finalSystem
+	return prompt.messages[0].Content, prompt.finalSystem, prompt.messages[1].Content
 }

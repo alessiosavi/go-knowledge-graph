@@ -44,7 +44,7 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			row, stop := evalAgentAnswerRow(t.Context(), h, q, evalAgentMetadata{ID: q.id})
+			row, stop := evalAgentAnswerRow(t.Context(), h, nil, q, evalAgentMetadata{ID: q.id})
 			check := func() error { return errors.New("stop after started attempt") }
 			if err := appendEvalAgentAttempt(f, json.NewEncoder(f), row, check); err == nil {
 				t.Fatal("missing stop")
@@ -99,7 +99,7 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			direct := httptest.NewRecorder()
 			handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/answer", strings.NewReader("{"+body+"}")))
-			row, err := evalAgentAnswerRow(t.Context(), handler, read(t, body)[0], evalAgentMetadata{})
+			row, err := evalAgentAnswerRow(t.Context(), handler, nil, read(t, body)[0], evalAgentMetadata{})
 			if err != nil || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
 				t.Errorf("production returned HTTP %d %s, evaluator returned HTTP %d %s (%v)", direct.Code, direct.Body, row.HTTPStatus, row.Response, err)
 			}
@@ -118,7 +118,7 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"contract":"gkg-answer/1","complete":true}`))
 		})
-		if _, err := evalAgentAnswerRow(t.Context(), h, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
+		if _, err := evalAgentAnswerRow(t.Context(), h, nil, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,7 +258,7 @@ func TestEvalAgentResponsesForwardsProductionFieldsAndPersistsAttempt(t *testing
 	handler := newAPIServer(cfg, nil, nil, nil, nil).Handler()
 	direct := httptest.NewRecorder()
 	handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader(request)))
-	row, err := evalAgentAnswerRow(t.Context(), handler, q, evalAgentMetadata{ID: q.id})
+	row, err := evalAgentAnswerRow(t.Context(), handler, nil, q, evalAgentMetadata{ID: q.id})
 	if err != nil || row.Route != "responses" || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
 		t.Fatalf("production returned %d %s, evaluator returned %+v (%v)", direct.Code, direct.Body, row, err)
 	}

@@ -134,8 +134,7 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 func TestResponsesAskIDCorrelation(t *testing.T) {
 	logs := captureAskLogs(t)
 	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2,
-		toolCallReply("search-1", "search", lampSearch),
-		toolCallReply("search-2", "search", lampSearch),
+		toolCallsReply(scriptedCall{"search-1", "search", lampSearch}, scriptedCall{"search-2", "search", lampSearch}),
 		contentReply("Here is the answer."),
 	)
 	s.cfg.Server.APIKey = "fixture-bearer"
@@ -349,24 +348,67 @@ func TestAgentAskLogPlanAndTimeout(t *testing.T) {
 }
 
 func TestAgentAskLogAnswerHydrationTimeout(t *testing.T) {
-	logs := captureAskLogs(t)
-	store := &answerHTTPStore{
-		answerTestStore: &answerTestStore{},
-		readCards: func(ctx context.Context) error {
-			<-ctx.Done()
-			return errors.New("graph returned an error after its deadline")
-		},
-		cards: graph.ProductCards{},
+	for _, route := range []struct {
+		name string
+		post func(*testing.T, *Server) *httptest.ResponseRecorder
+	}{
+		{"answer", func(t *testing.T, s *Server) *httptest.ResponseRecorder {
+			return postAnswer(t, s, validAnswerQuestion)
+		}},
+		{"responses", func(_ *testing.T, s *Server) *httptest.ResponseRecorder {
+			return postResponse(s, validResponseInput)
+		}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			store := &answerHTTPStore{
+				answerTestStore: &answerTestStore{},
+				readCards: func(ctx context.Context) error {
+					<-ctx.Done()
+					return errors.New("graph returned an error after its deadline")
+				},
+			}
+			s, _ := newAnswerHTTPServer(t, store, 1, contentReply("The raw reply."))
+			s.timeout = 100 * time.Millisecond
+			rr := route.post(t, s)
+			expectAnswerHTTP(t, rr, http.StatusGatewayTimeout, "agent_timeout", "")
+			records := logRecords(t, logs.String(), "agent ask")
+			id := rr.Header().Get(askIDHeaderTest)
+			if id == "" || len(records) != 1 {
+				t.Fatalf("ask ID = %q, ask lines = %d", id, len(records))
+			}
+			wantLogFields(t, records[0], map[string]any{
+				"ask_id": id, "route": route.name, "outcome": "timeout", "answer": "The raw reply.",
+			})
+		})
 	}
-	s, _ := newAnswerHTTPServer(t, store, 1, contentReply("The raw reply."))
-	s.timeout = 100 * time.Millisecond
-	rr := postAnswer(t, s, validAnswerQuestion)
+}
+
+func TestResponsesProviderCancellation(t *testing.T) {
+	logs := captureAskLogs(t)
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var called bool
+	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = true
+		cancel()
+		if !errors.Is(r.Context().Err(), context.Canceled) {
+			t.Errorf("model request context did not inherit cancellation: %v", r.Context().Err())
+		}
+		return nil, context.Canceled
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, api.ResponsesPath, strings.NewReader(validResponseInput))
+	rr := httptest.NewRecorder()
+	s.ResponsesHandler().ServeHTTP(rr, r)
+	expectAnswerHTTP(t, rr, http.StatusGatewayTimeout, "agent_timeout", "")
 	records := logRecords(t, logs.String(), "agent ask")
-	if rr.Code != http.StatusGatewayTimeout || len(records) != 1 {
-		t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
+	id := rr.Header().Get(askIDHeaderTest)
+	if !called || id == "" || len(records) != 1 {
+		t.Fatalf("model called = %t, ask ID = %q, ask lines = %d", called, id, len(records))
 	}
 	wantLogFields(t, records[0], map[string]any{
-		"ask_id": rr.Header().Get(askIDHeaderTest), "outcome": "timeout", "answer": "The raw reply.",
+		"ask_id": id, "route": "responses", "outcome": "canceled",
 	})
 }
 

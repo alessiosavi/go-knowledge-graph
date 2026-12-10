@@ -28,8 +28,12 @@ func TestOpenAPIAgentAskIDHeaders(t *testing.T) {
 	if err := yaml.Unmarshal(OpenAPI, &spec); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/v1/agent/ask", "/v1/agent/answer", "/v1/agent/ask/stream"} {
-		for _, status := range []string{"200", "400", "501", "502", "504"} {
+	for _, path := range []string{"/v1/agent/ask", "/v1/agent/answer", "/v1/agent/ask/stream", "/v1/agent/responses"} {
+		statuses := []string{"200", "400", "501", "502", "504"}
+		if path == "/v1/agent/responses" {
+			statuses = append(statuses, "401", "413")
+		}
+		for _, status := range statuses {
 			res := spec.Paths[path].Post.Responses[status]
 			if name, ok := strings.CutPrefix(res.Ref, "#/components/responses/"); ok {
 				res = spec.Components.Responses[name]

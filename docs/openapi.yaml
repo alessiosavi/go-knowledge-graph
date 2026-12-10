@@ -1335,7 +1335,8 @@ paths:
         bearer policy, 1 MiB request limit and deadline as /v1/agent/answer.
         Every reply from gkg carries X-Gkg-Ask-Id. For a successful HTTP request
         that ID is also in the response body. The edge authenticates by Basic
-        login and attests the caller to gkg.
+        login. gkg accepts the edge's caller attestation when GKG_EDGE_ASSERTION_KEY
+        is configured and the assertion matches.
       requestBody:
         required: true
         content:
@@ -1348,7 +1349,7 @@ paths:
           description: A completed, incomplete or failed response
           headers:
             X-Gkg-Ask-Id:
-              schema: { type: string, pattern: "^ask_[0-9a-f]{24}$" }
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1359,24 +1360,47 @@ paths:
             domain or generation settings, or a supplied previous_response_id.
             invalid_context for invalid history or product IDs. invalid_include
             for unknown include values. store_unavailable for store=true.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          description: Missing or invalid bearer token directly to gkg.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "413":
-          $ref: "#/components/responses/BodyTooLarge"
+          description: JSON body exceeds 1 MiB (error body_too_large).
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "501":
           $ref: "#/components/responses/AgentDisabled"
         "502":
           description: Provider, agent, credential or graph hydration failure.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "504":
           description: Agent deadline exceeded or request cancelled (agent_timeout).
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1638,9 +1662,9 @@ components:
       description: |
         Correlation ID of this ask (`ask_` + 24 hex). gkg sets it when a request
         reaches the agent handler, including errors such as a backend 413.
-        Bearer authentication failures and edge rejections occur before the
-        agent handler. The same value is the `ask_id` of the `agent ask` and
-        `agent tool call` log records.
+        POST /v1/agent/responses also sets it for gkg bearer authentication failures.
+        Edge rejections take place before the request reaches gkg. The same value
+        is the `ask_id` of any `agent ask` and `agent tool call` log records.
       schema: { type: string, pattern: "^ask_[0-9a-f]{24}$" }
   responses:
     DomainOpConflict:

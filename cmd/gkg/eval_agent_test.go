@@ -24,8 +24,10 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
@@ -195,6 +197,105 @@ func agentEvalCalls(t *testing.T, row map[string]any, n int) []map[string]any {
 }
 
 const evalAnswerTestDomain = "eval-agent-answer"
+
+// Exercise the real handler and ledger without requiring a running graph.
+type evalResponsesStore struct{ *graph.Store }
+
+func (evalResponsesStore) DomainStores(_ context.Context, domain string) (bool, []string, error) {
+	return domain == evalAnswerTestDomain, nil, nil
+}
+
+func (evalResponsesStore) ResolveScope(_ context.Context, domain string) (graph.Scope, error) {
+	return graph.Exact(domain), nil
+}
+
+func (evalResponsesStore) ProductCards(context.Context, string, []string, int) (graph.ProductCards, error) {
+	return graph.ProductCards{}, nil
+}
+
+func (evalResponsesStore) ChunkDocuments(context.Context, graph.Scope, []string) (map[string]graph.ChunkDocument, error) {
+	return nil, nil
+}
+
+func TestEvalAgentResponsesMeteredRow(t *testing.T) {
+	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"choices":[{"message":{"content":"A lamp."}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":0}}`)
+	})
+	dir := t.TempDir()
+	f := agentEvalFixture{
+		questions: filepath.Join(dir, "questions.jsonl"), ledger: filepath.Join(dir, "ledger.jsonl"),
+		out: filepath.Join(dir, "responses.jsonl"), manifest: strings.Repeat("a", 64),
+		runID: "responses-fixture", allotment: "10",
+	}
+	f.setLedger(t, "DS", agentEvalTestModel)
+	writeJudgeEvalInput(t, f.questions, map[string]any{
+		"id": "row", "input": "What fits?", "domain": evalAnswerTestDomain, "include": []string{"usage"},
+		"context": map[string]any{"history": []map[string]string{{"role": "user", "text": "Find a lamp"}}},
+	})
+	cfg := config.Config{Agent: config.AgentConfig{
+		Enabled: true, AnswerEnabled: true, Model: agentEvalTestModel, BaseURL: srv.URL,
+		Auth: config.AuthStatic, APIKey: "fixture-key",
+	}}
+	opt := evalAgentOptions{route: evalResponsesRoute, questions: f.questions}
+	questions, err := readEvalAgentQuestions(opt, cfg.Agent)
+	if err != nil || len(questions) != 1 {
+		t.Fatalf("read Responses fixture: %v, %v", questions, err)
+	}
+	hash, err := boundEvalAgentSettings(cfg, opt, questions, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := llmusage.Open(llmusage.Run{
+		Path: f.ledger, Genesis: f.genesis, Provider: "DS", Model: agentEvalTestModel,
+		RunID: f.runID, Family: "A", Manifest: f.manifest, AllotmentUSD: f.allotment,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	transport, err := llmusage.NewTransport(ledger, strings.TrimPrefix(srv.URL, "http://"), llmusage.AskIDKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.CloseIdleConnections()
+	server := agent.NewEvalServer(cfg, evalResponsesStore{}, nil, agent.WithEvalTransport(transport, ledger.Check))
+	row, err := evalAgentAnswerRow(t.Context(), server.ResponsesHandler(), transport, questions[0],
+		evalAgentMetadata{ID: "row", Arm: "DS", Model: agentEvalTestModel, Manifest: f.manifest, SnapshotID: "fixture", SettingsHash: hash})
+	if err != nil || row.HTTPStatus != http.StatusOK || row.ErrorClass != "" || row.PreCleaningReply != "A lamp." {
+		t.Fatalf("Responses row = %+v (%v)", row, err)
+	}
+	out, err := os.Create(f.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if err := appendEvalAgentAttempt(out, json.NewEncoder(out), row, ledger.Check); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Complete(); err != nil {
+		t.Fatal(err)
+	}
+	record := agentEvalRows(t, f, 1)[0]
+	response := record["response"].(map[string]any)
+	usage := response["usage"].(map[string]any)
+	calls := agentEvalCalls(t, record, 1)
+	if record["route"] != "responses" || response["contract"] != "gkg-answer/2" || response["status"] != "completed" ||
+		response["output_text"] != "A lamp." || response["id"] == record["id"] ||
+		usage["input_tokens"] != float64(10) || usage["output_tokens"] != float64(5) || usage["total_tokens"] != float64(15) ||
+		usage["estimated"] != false || calls[0]["usage"].(map[string]any)["total"] != float64(0) {
+		t.Fatalf("metered Responses record = %v", record)
+	}
+	entries := readJudgeEvalRows(t, f.ledger)
+	if len(entries) != 5 || entries[2]["id"] != "row" || entries[3]["settled_usd"] != 0.000015 || entries[4]["kind"] != "close" {
+		t.Fatalf("Responses ledger entries = %v", entries)
+	}
+	sent := script.sent()
+	if len(sent) != 1 || len(sent[0].Messages) != 2 || !strings.Contains(sent[0].Messages[1].Content, `"Find a lamp"`) ||
+		!strings.HasSuffix(sent[0].Messages[1].Content, "\n\nNew question:\nWhat fits?") {
+		t.Fatalf("Responses model request = %v", sent)
+	}
+}
 
 func seedEvalAnswerDomain(t *testing.T) {
 	t.Helper()
