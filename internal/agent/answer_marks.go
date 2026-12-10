@@ -22,7 +22,7 @@ type markResult struct {
 
 // resolveMarks resolves only exact IDs from tool results. An unterminated group
 // stops at the next group opener or the first token that cannot be resolved.
-func resolveMarks(text string, seen *seenIndex) markResult {
+func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
@@ -121,8 +121,8 @@ func resolveMarks(text string, seen *seenIndex) markResult {
 	result.Alternatives = slices.DeleteFunc(result.Alternatives, func(id string) bool {
 		return productIsMatch[id]
 	})
-	result.Products = result.Products[:min(len(result.Products), maxAnswerCitations)]
-	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxAnswerCitations-len(result.Products))]
+	result.Products = result.Products[:min(len(result.Products), maxProducts)]
+	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
 	return result
 }
 

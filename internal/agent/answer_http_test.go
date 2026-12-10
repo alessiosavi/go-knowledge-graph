@@ -415,6 +415,20 @@ func TestAnswerHTTPAlternativesOnly(t *testing.T) {
 	}
 }
 
+func TestAnswerHTTPRejectsInvalidMaxProducts(t *testing.T) {
+	for _, value := range []string{"0", "-1", "11", "2.5", `"2"`, "null", "true"} {
+		t.Run(value, func(t *testing.T) {
+			store := &answerHTTPStore{domains: func(context.Context, string) (bool, []string, error) {
+				t.Error("invalid max_products must be rejected before graph reads")
+				return false, nil, nil
+			}}
+			s, _ := newAnswerHTTPServer(t, store, 2)
+			body := strings.TrimSuffix(validAnswerQuestion, "}") + `,"max_products":` + value + "}"
+			expectAnswerHTTP(t, postAnswer(t, s, body), http.StatusBadRequest, "invalid_request", "max_products must be an integer between 1 and 10")
+		})
+	}
+}
+
 func TestAnswerReview2ReadsEntireBoundedJSONBody(t *testing.T) {
 	padding := strings.Repeat(" ", (1<<20)-len(validAnswerQuestion))
 	for _, tc := range []struct {

@@ -285,8 +285,9 @@ reported total counts the available associations when either status is set.
   without changing the streaming capabilities recorded for future requests.
 - Provider cost and latency apply to every ask. Each ask is bounded by
   `GKG_AGENT_MAX_STEPS` (default 6, hard cap 30 model turns that request
-  tools; each turn executes up to 8 tool calls) and `GKG_AGENT_TIMEOUT_S`
-  (default 60), including one final tools-less turn when the step or context
+  tools), `GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default
+  16, valid integers 1–32), and `GKG_AGENT_TIMEOUT_S` (default 60),
+  including one final tools-less turn when the step or context
   budget is reached. A failed or empty budget final turn returns a bounded
   notice with the gathered evidence; cancellation/deadline errors still
   fail the ask.
@@ -307,6 +308,12 @@ reported total counts the available associations when either status is set.
   (`agent.search_products`, default 3, valid integers 1–20) and at half the
   requested limit. The prompt rule to search with the shopper's whole
   description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.
+- Structured answers share a card limit across products and alternatives.
+  `GKG_AGENT_ANSWER_MAX_PRODUCTS` (`agent.answer_max_products`, default 10,
+  valid integers 1–10) sets that limit, and the request's `max_products`
+  can lower it. The model is prompted to open and cite fitting products
+  within the limit. Search coverage and tool budgets can further reduce
+  the selection. Passage citations have a separate limit of 10.
 - Answer HTML uses the reader’s sanitized Markdown pipeline, with all images
   omitted. Raw HTML is omitted and unsafe link destinations become `#`.
   Progressive deltas remain plain text until the done event replaces them.

@@ -829,6 +829,10 @@ func TestAgentDefaults(t *testing.T) {
 	if cfg.Agent.SearchProducts != 3 {
 		t.Errorf("Agent.SearchProducts = %d, want 3", cfg.Agent.SearchProducts)
 	}
+	if cfg.Agent.AnswerMaxProducts != 10 || cfg.Agent.MaxCallsPerStep != 16 {
+		t.Errorf("Agent.AnswerMaxProducts = %d, Agent.MaxCallsPerStep = %d, want 10 and 16",
+			cfg.Agent.AnswerMaxProducts, cfg.Agent.MaxCallsPerStep)
+	}
 }
 
 func TestAgentContextBudgetYAML(t *testing.T) {
@@ -853,6 +857,48 @@ func TestAgentSearchProductsValidation(t *testing.T) {
 			_, err := config.Load("")
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("Load error = %v, want prefix %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentAnswerLimitValidation(t *testing.T) {
+	for _, tc := range []struct {
+		key, yamlField string
+		max            int
+		get            func(config.AgentConfig) int
+	}{
+		{"GKG_AGENT_ANSWER_MAX_PRODUCTS", "answer_max_products", 10, func(c config.AgentConfig) int { return c.AnswerMaxProducts }},
+		{"GKG_AGENT_MAX_CALLS_PER_STEP", "max_calls_per_step", 32, func(c config.AgentConfig) int { return c.MaxCallsPerStep }},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(fmt.Sprintf("agent:\n  %s: %d\n", tc.yamlField, tc.max)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(tc.key, "")
+			if err := os.Unsetenv(tc.key); err != nil {
+				t.Fatal(err)
+			}
+			if cfg, err := config.Load(path); err != nil || tc.get(cfg.Agent) != tc.max {
+				t.Fatalf("YAML value = %d, error = %v, want %d", tc.get(cfg.Agent), err, tc.max)
+			}
+			for _, value := range []int{1, tc.max} {
+				t.Setenv(tc.key, strconv.Itoa(value))
+				if cfg, err := config.Load(path); err != nil || tc.get(cfg.Agent) != value {
+					t.Errorf("environment override = %d, error = %v, want %d", tc.get(cfg.Agent), err, value)
+				}
+			}
+			want := fmt.Sprintf("config: %s must be between 1 and %d", tc.key, tc.max)
+			for _, value := range []int{-1, 0, tc.max + 1} {
+				t.Setenv(tc.key, strconv.Itoa(value))
+				if _, err := config.Load(path); err == nil || err.Error() != want {
+					t.Errorf("Load with %d = %v, want %q", value, err, want)
+				}
+			}
+			t.Setenv(tc.key, "1.5")
+			if _, err := config.Load(""); err == nil || !strings.HasPrefix(err.Error(), "config: env "+tc.key) {
+				t.Errorf("Load with non-integer = %v, want an environment parsing error", err)
 			}
 		})
 	}
