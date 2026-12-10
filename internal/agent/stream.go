@@ -75,7 +75,18 @@ func (s *Server) StreamHandler() http.Handler {
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
-		_ = rc.Flush()
+		flush := func(writeErr error) error {
+			if writeErr == nil {
+				writeErr = rc.Flush()
+			}
+			if writeErr != nil {
+				return errors.Join(obs.ErrAgentClientWrite, writeErr)
+			}
+			return nil
+		}
+		if askErr = flush(nil); askErr != nil {
+			return
+		}
 
 		type askResult struct {
 			resp AskResponse
@@ -85,7 +96,6 @@ func (s *Server) StreamHandler() http.Handler {
 		done := make(chan askResult)
 		stopped := make(chan error, 1)
 		workerDone := make(chan struct{})
-		askErr = context.Canceled
 		finish = func(err error) {
 			cancel()
 			stopped <- err
@@ -114,10 +124,7 @@ func (s *Server) StreamHandler() http.Handler {
 		}()
 
 		writeEvent := func(name string, payload any) error {
-			if err := sseWrite(w, name, payload); err != nil {
-				return err
-			}
-			return rc.Flush()
+			return flush(sseWrite(w, name, payload))
 		}
 
 		ticker := time.NewTicker(streamPing)
@@ -128,14 +135,12 @@ func (s *Server) StreamHandler() http.Handler {
 				askErr = r.Context().Err()
 				return
 			case <-ticker.C:
-				if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
-					return
-				}
-				if err := rc.Flush(); err != nil {
+				_, err := io.WriteString(w, ": ping\n\n")
+				if askErr = flush(err); askErr != nil {
 					return
 				}
 			case ev := <-events:
-				if err := writeEvent(ev.Kind, eventPayload(ev)); err != nil {
+				if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
 					return
 				}
 			case res := <-done:
@@ -145,20 +150,18 @@ func (s *Server) StreamHandler() http.Handler {
 				for {
 					select {
 					case ev := <-events:
-						if err := writeEvent(ev.Kind, eventPayload(ev)); err != nil {
+						if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
 							return
 						}
 					default:
 						if res.err != nil {
 							slog.Warn("agent: ask stream failed", "err", res.err)
 							kind, detail := classifyStreamError(res.err)
-							if writeEvent("error", errorBody{Error: kind, Detail: detail}) == nil {
+							if askErr = writeEvent("error", errorBody{Error: kind, Detail: detail}); askErr == nil {
 								askErr = res.err
 							}
 						} else {
-							if writeEvent("done", res.resp) == nil {
-								askErr = nil
-							}
+							askErr = writeEvent("done", res.resp)
 						}
 						return
 					}

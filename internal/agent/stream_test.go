@@ -473,6 +473,65 @@ func (sink streamAskLogSink) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+type failingStreamWriter struct {
+	*httptest.ResponseRecorder
+	writeErr    error
+	failFlushAt int
+	flushes     int
+}
+
+func (w *failingStreamWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *failingStreamWriter) FlushError() error {
+	w.flushes++
+	if w.flushes == w.failFlushAt {
+		return errors.New("fixture client flush failure")
+	}
+	w.ResponseRecorder.Flush()
+	return nil
+}
+
+func TestStreamHandlerLiveClientWriteError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		writeErr    error
+		failFlushAt int
+		wantFlushes int
+	}{
+		{"write", context.DeadlineExceeded, 0, 1},
+		{"initial_flush", nil, 1, 1},
+		{"event_flush", nil, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			stub := newLLMStub(t, contentReply("Finished."))
+			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: tc.writeErr, failFlushAt: tc.failFlushAt}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
+			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.StreamHandler())
+			h.ServeHTTP(w, req)
+			if req.Context().Err() != nil || w.Code != http.StatusOK {
+				t.Fatalf("request context = %v, status = %d", req.Context().Err(), w.Code)
+			}
+			if w.flushes != tc.wantFlushes {
+				t.Errorf("flush attempts = %d, want %d", w.flushes, tc.wantFlushes)
+			}
+			records := logRecords(t, logs.String(), "agent ask")
+			if len(records) != 1 {
+				t.Fatalf("ask lines = %d, want 1", len(records))
+			}
+			wantLogFields(t, records[0], map[string]any{
+				"ask_id": w.Header().Get(askIDHeaderTest), "route": "ask_stream", "outcome": "client_write_error",
+			})
+		})
+	}
+}
+
 func TestStreamHandlerClientCanceled(t *testing.T) {
 	logs := make(streamAskLogSink, 2)
 	previous := slog.Default()

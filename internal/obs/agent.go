@@ -19,6 +19,9 @@ import (
 
 const AgentAskIDHeader = "X-Gkg-Ask-Id"
 
+// ErrAgentClientWrite identifies failure to deliver an SSE response to the client.
+var ErrAgentClientWrite = errors.New("agent client write failed")
+
 const (
 	AgentRouteAsk       = "ask"
 	AgentRouteAskStream = "ask_stream"
@@ -178,7 +181,8 @@ type AgentToolCall struct {
 	Refused         string
 	ResultBytes     int
 	Truncated       bool
-	Result          string
+	Result          []byte              // Unclipped text for full logging.
+	CapResult       func(string) string // Applied after redacting the whole result.
 }
 
 func (l *AgentAskLog) ToolCall(ctx context.Context, call AgentToolCall) {
@@ -206,7 +210,11 @@ func (l *AgentAskLog) ToolCall(ctx context.Context, call AgentToolCall) {
 		attrs = append(attrs, slog.String("error", l.redact(call.Err.Error())))
 	}
 	if l.full {
-		attrs = append(attrs, slog.String("result", l.redact(call.Result)))
+		result := l.redact(string(call.Result))
+		if call.CapResult != nil {
+			result = call.CapResult(result)
+		}
+		attrs = append(attrs, slog.String("result", result))
 	}
 	l.logger.LogAttrs(ctx, slog.LevelInfo, "agent tool call", attrs...)
 }
@@ -234,11 +242,16 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 	if !l.enabled() {
 		return
 	}
-	if err != nil && ctx.Err() != nil {
+	// An SSE handler can return before its worker logs the failed delivery.
+	// The request context may be canceled by then as part of normal HTTP cleanup.
+	clientWriteError := errors.Is(err, ErrAgentClientWrite)
+	if err != nil && !clientWriteError && ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	outcome := l.outcome
 	switch {
+	case clientWriteError:
+		outcome = "client_write_error"
 	case errors.Is(err, context.DeadlineExceeded):
 		outcome = "timeout"
 	case errors.Is(err, context.Canceled):

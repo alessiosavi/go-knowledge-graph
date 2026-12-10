@@ -43,7 +43,7 @@ func TestAgentAskLogFixtureSizes(t *testing.T) {
 		const suffix = `"}]}`
 		const text = "This floor lamp has a brushed steel base, an adjustable warm LED head, and a foot switch. "
 		bodyBytes := profile.resultBytes - len(prefix) - len(suffix)
-		result := prefix + strings.Repeat(text, bodyBytes/len(text)+1)[:bodyBytes] + suffix
+		result := []byte(prefix + strings.Repeat(text, bodyBytes/len(text)+1)[:bodyBytes] + suffix)
 		for _, mode := range []string{config.AgentLogCalls, config.AgentLogFull} {
 			t.Run(profile.name+"/"+mode, func(t *testing.T) {
 				var size agentLogSize

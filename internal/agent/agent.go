@@ -413,7 +413,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				ev = append(ev, item)
 			}
 			copy := transcriptResult(raw)
-			call.Err, call.Result = errors.Join(err, encErr), copy
+			call.Err, call.Result, call.CapResult = errors.Join(err, encErr), raw, transcriptResult[string]
 			log.ToolCall(ctx, call)
 			s.observeEvalEvidence(ctx, item, copy)
 			transcriptBytes += len(copy)
@@ -596,7 +596,8 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		item := EvidenceItem{Tool: tc.Name, Arguments: rawOrNull(tc.Arguments), Result: raw}
 		ev = append(ev, item)
 		copy := transcriptResult(raw)
-		call.Err, call.ResultBytes, call.Truncated, call.Result = errors.Join(callErr, encErr), len(raw), len(raw) > toolResultCap, copy
+		call.Err, call.ResultBytes, call.Truncated = errors.Join(callErr, encErr), len(raw), len(raw) > toolResultCap
+		call.Result, call.CapResult = raw, transcriptResult[string]
 		log.ToolCall(ctx, call)
 		s.observeEvalEvidence(ctx, item, copy)
 		transcriptBytes += len(copy)
@@ -637,9 +638,9 @@ func answerResponse(answer string, evidence []EvidenceItem, steps int) AskRespon
 	return resp
 }
 
-// transcriptResult caps one model-facing result, including its guidance,
-// on a UTF-8 boundary. Truncated copies are text, not necessarily JSON.
-func transcriptResult(raw []byte) string {
+// transcriptResult caps a tool result, including its guidance, on a UTF-8
+// boundary. The log copy applies the same cap after credential redaction.
+func transcriptResult[T ~[]byte | ~string](raw T) string {
 	if len(raw) <= toolResultCap {
 		return string(raw)
 	}

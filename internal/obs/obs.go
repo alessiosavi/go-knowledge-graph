@@ -373,8 +373,13 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 // Flush forwards to the underlying writer so streaming responses (SSE, the
 // MCP streamable endpoint) keep working through the logging wrapper.
 func (r *statusRecorder) Flush() {
+	_ = r.FlushError()
+}
+
+// FlushError lets ResponseController report an underlying flush failure.
+func (r *statusRecorder) FlushError() error {
 	r.wroteHeader = true // Flushing also commits the response.
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Unwrap exposes the underlying writer to http.ResponseController.

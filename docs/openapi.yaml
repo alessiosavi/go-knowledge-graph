@@ -1217,6 +1217,9 @@ paths:
                 $ref: "#/components/schemas/AgentAnswer"
         "400":
           description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request).
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1229,6 +1232,9 @@ paths:
           $ref: "#/components/responses/AgentDisabled"
         "502":
           description: Provider or agent failure (agent_error), or GCP authentication failure (auth_permanent or auth_transient). Detail excludes endpoint and key secrets.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1242,6 +1248,9 @@ paths:
                   value: { error: auth_transient, detail: "auth_transient: GCE metadata token request timed out" }
         "504":
           description: Agent deadline exceeded.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1283,6 +1292,9 @@ paths:
             An invalid question, domain, generation setting, or max_products returns invalid_request.
             Invalid conversation context returns invalid_context. Domain error
             details are domain_required, invalid_domain, and unknown_domain.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1295,12 +1307,18 @@ paths:
           $ref: "#/components/responses/AgentDisabled"
         "502":
           description: Provider or agent failure (agent_error), credential failure (auth_permanent or auth_transient), or graph read failure (hydration_error).
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "504":
           description: Agent deadline exceeded or request cancelled (agent_timeout).
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1377,6 +1395,9 @@ paths:
 
         "400":
           description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request), before SSE starts.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1389,6 +1410,9 @@ paths:
           $ref: "#/components/responses/AgentDisabled"
         "502":
           description: Domain scope lookup failure (agent_error) or GCP credential failure (auth_permanent or auth_transient) before SSE headers are sent.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1400,6 +1424,9 @@ paths:
                   value: { error: auth_transient, detail: "auth_transient: GCE metadata token request timed out" }
         "504":
           description: Agent deadline exceeded during domain scope lookup, before SSE starts.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
           content:
             application/json:
               schema:
@@ -1551,9 +1578,11 @@ components:
   headers:
     AskId:
       description: |
-        Correlation ID of this ask (`ask_` + 24 hex). gkg sets it on every
-        response of the agent ask routes, errors included; the same value is
-        the `ask_id` of the `agent ask` and `agent tool call` log records.
+        Correlation ID of this ask (`ask_` + 24 hex). gkg sets it when a request
+        reaches the agent handler, including errors such as a backend 413.
+        Bearer authentication failures and edge rejections occur before the
+        agent handler. The same value is the `ask_id` of the `agent ask` and
+        `agent tool call` log records.
       schema: { type: string, pattern: "^ask_[0-9a-f]{24}$" }
   responses:
     DomainOpConflict:
@@ -1574,6 +1603,9 @@ components:
                   remaining: {type: array, minItems: 1, items: {type: string}, description: Documents still pending for the failed operation}
     AgentDisabled:
       description: Agent is disabled; returned before reading the request body.
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
       content:
         application/json:
           schema:

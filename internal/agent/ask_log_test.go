@@ -338,6 +338,76 @@ func TestAgentAskLogContextBudget(t *testing.T) {
 	})
 }
 
+type askLogDocumentStore struct {
+	askLogStore
+	doc graph.Document
+}
+
+func (s askLogDocumentStore) DocumentsInWindow(context.Context, graph.Status, graph.Scope, int, graph.DateWindow) ([]graph.Document, error) {
+	return []graph.Document{s.doc}, nil
+}
+
+func TestAgentAskLogCredentialAcrossResultCap(t *testing.T) {
+	const credential = "fixture-credential-at-cap-boundary"
+	const note = "\n[Tool result truncated; narrow the query to retrieve a smaller result.]"
+	const visiblePrefix = 11
+	store := askLogDocumentStore{doc: graph.Document{Source: credential + strings.Repeat("é", 64)}}
+	resultJSON := func() string {
+		t.Helper()
+		raw, err := json.Marshal(documentsOut{Documents: toDocumentOuts([]graph.Document{store.doc})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	cut := toolResultCap - len(note)
+	store.doc.Source = strings.Repeat("x", cut-strings.Index(resultJSON(), credential)-visiblePrefix) + store.doc.Source
+	raw := resultJSON()
+	if !strings.HasSuffix(raw[:cut], credential[:visiblePrefix]) {
+		t.Fatal("fixture credential does not straddle the transcript boundary")
+	}
+	wantTranscript := raw[:cut] + note
+	wantLog := raw[:cut-visiblePrefix] + "[redacted]" + note // the next rune would cross the byte cap
+
+	for _, path := range []struct {
+		name    string
+		replies []stubResponse
+	}{
+		{"native", []stubResponse{toolCallReply("c1", "list_documents", `{}`), contentReply("Finished.")}},
+		{"plan", []stubResponse{{status: http.StatusBadRequest}, contentReply(`{"tool_calls":[{"name":"list_documents","arguments":{}}]}`), contentReply("Finished.")}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			stub := newLLMStub(t, path.replies...)
+			cfg := enabledCfg(stub.srv.URL)
+			cfg.Agent.Log, cfg.Agent.APIKey = config.AgentLogFull, credential
+			s := NewServer(cfg, nil, nil)
+			s.store = &store
+			rr := postAsk(t, s.AskHandler(), `{"question":"Which documents are available?"}`)
+			calls := logRecords(t, logs.String(), "agent tool call")
+			if rr.Code != http.StatusOK || len(calls) != 1 || len(stub.requests) != len(path.replies) {
+				t.Fatalf("status = %d, tool records = %d, model requests = %d", rr.Code, len(calls), len(stub.requests))
+			}
+			if strings.Contains(logs.String(), credential[:8]) {
+				t.Error("at least eight bytes of the credential prefix leaked into logs")
+			}
+			if calls[0]["result"] != wantLog {
+				t.Error("logged result did not mask the credential and cap at the next rune boundary")
+			}
+			wantLogFields(t, calls[0], map[string]any{"result_bytes": float64(len(raw)), "transcript_truncated": true})
+			msgs := requestMessages(t, stub.requests[len(stub.requests)-1])
+			if path.name == "plan" {
+				wantTranscript := "Tool results:\n" + `{"arguments":{},"tool":"list_documents"}` + "\n" + wantTranscript + "\n\n" + planFinalPrompt
+				if msgs[len(msgs)-1]["content"] != wantTranscript {
+					t.Error("plan transcript bytes differ")
+				}
+			} else if msgs[len(msgs)-1]["content"] != wantTranscript {
+				t.Error("native transcript bytes differ")
+			}
+		})
+	}
+}
+
 func TestAgentAskLogConfiguredCredentials(t *testing.T) {
 	logs := captureAskLogs(t)
 	cfg := enabledCfg("")
