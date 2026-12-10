@@ -17,6 +17,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
@@ -180,7 +181,7 @@ type chatReply struct {
 	ReasoningContent string          `json:"reasoning_content"`
 	ExtraContent     json.RawMessage `json:"extra_content"`
 	FinishReason     string          `json:"-"`
-	usage            json.RawMessage
+	usage            llmusage.TurnUsage
 	requestBytes     int
 }
 
@@ -204,7 +205,7 @@ type chatWireResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
-	Usage json.RawMessage `json:"usage"`
+	Usage llmusage.TurnUsage `json:"usage"`
 }
 
 // errStreamClosedBeforeEvent marks a streaming response that ended before

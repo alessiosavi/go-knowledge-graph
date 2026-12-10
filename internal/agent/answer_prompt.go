@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 const answerProductExample = "shop.example:123"
@@ -61,6 +62,30 @@ const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNa
 
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
 const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents."
+
+func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, answer *answerLoopState, callLimit int) ([]chatMessage, string, error) {
+	var catalogue string
+	if s.cfg.Agent.AnswerNamedProducts {
+		var candidates []graph.Product
+		catalogue, candidates = s.answerNamedProducts(ctx, question)
+		if answer.responses == nil {
+			answer.Seen.recordProducts(candidates)
+		}
+	}
+	if response := answer.responses; response != nil {
+		prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
+			input: question, instructions: response.instructions, mode: response.instructionsMode,
+			maxProducts: answer.maxProducts, callLimit: callLimit,
+			reference: responsePromptReference{context: answer.conversation, catalogue: catalogue},
+		})
+		return prompt.messages, prompt.finalSystem, err
+	}
+	system, final := configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
+	return []chatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: answerUserContent(question, answer.conversation, catalogue)},
+	}, final, nil
+}
 
 func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int) (string, string) {
 	rules, querySource, systemRule := answerEvidenceRules, answerSearchQuerySource, ""

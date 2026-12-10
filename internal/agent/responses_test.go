@@ -3,7 +3,10 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
 
 const validResponseInput = `{"input":"Find lamps","domain":"catalog"}`
@@ -115,6 +119,27 @@ func TestResponsesStrictDecoding(t *testing.T) {
 	checkResponse(t, postResponse(s, " \t\r\n"+responseBody(`,"instructions":"null"`)+"\r\n\t "))
 }
 
+func responseWithNullStringsAtBodyCap() string {
+	body := responseBody(`,"instructions":"literal \"null\" and \u006eull"`)
+	return body + strings.Repeat(" ", responseBodyCap-len(body))
+}
+
+func TestResponsesNullStringsAtBodyCap(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
+	checkResponse(t, postResponse(s, responseWithNullStringsAtBodyCap()))
+}
+
+func BenchmarkResponsesNullScanAtBodyCap(b *testing.B) {
+	body := []byte(responseWithNullStringsAtBodyCap())
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	for b.Loop() {
+		if err := rejectResponseNulls(body); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -178,6 +203,11 @@ func TestResponsesPromptAndCap(t *testing.T) {
 			}
 			for idx := range stub.requests {
 				msgs := requestMessages(t, stub.requests[idx])
+				for _, msg := range msgs {
+					if _, present := msg["reasoning_content"]; present {
+						t.Errorf("turn %d sent an empty reasoning_content field", idx)
+					}
+				}
 				prompt := msgs[0]["content"].(string)
 				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
@@ -198,6 +228,55 @@ func TestResponsesPromptAndCap(t *testing.T) {
 				t.Errorf("refused result = %v", results)
 			}
 		})
+	}
+}
+
+func TestResponsesCapPreservesToolReasoning(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 3)
+	s.cfg.Agent.ReasoningEfforts = []string{"high"}
+	reasons := []string{"first provider reasoning", "second provider reasoning"}
+	calls := 0
+	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var request chatRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			return nil, err
+		}
+		turn := calls
+		calls++
+		if len(request.Messages) != 2+turn*2 || turn > len(reasons) {
+			t.Fatalf("unexpected transcript on turn %d: %+v", turn, request.Messages)
+		}
+		if (len(request.Tools) == 0) != (turn == len(reasons)) ||
+			request.ReasoningEffort == nil || *request.ReasoningEffort != "high" {
+			t.Fatalf("unexpected provider settings on turn %d", turn)
+		}
+
+		reply := contentReply("A lamp.")
+		if turn < len(reasons) {
+			reply = toolCallReply(fmt.Sprintf("search-%d", turn), "search", lampSearch)
+			reply.body = strings.Replace(reply.body, `"tool_calls":`, `"reasoning_content":"`+reasons[turn]+`","tool_calls":`, 1)
+		}
+		for i, want := range reasons[:turn] {
+			assistant, result := request.Messages[2+i*2], request.Messages[3+i*2]
+			if assistant.Role != "assistant" || result.Role != "tool" ||
+				len(assistant.ToolCalls) != 1 || assistant.ToolCalls[0].ID != result.ToolCallID {
+				t.Fatalf("broken tool pairing on turn %d: %+v, %+v", turn, assistant, result)
+			}
+			if assistant.ReasoningContent != want {
+				reply = stubResponse{http.StatusBadRequest, `{"error":{"message":"reasoning_content required with tool continuation"}}`}
+			}
+		}
+		return &http.Response{StatusCode: reply.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(reply.body))}, nil
+	})
+	response := checkResponse(t, postResponse(s, responseBody(`,"generation":{"reasoning_effort":"high"},"max_tool_calls":2,"include":["all"]`)))
+	if calls != 3 || string(response["status"]) != `"completed"` {
+		t.Fatalf("status = %s, warnings = %s, model calls = %d", response["status"], response["warnings"], calls)
+	}
+	for _, field := range response {
+		if bytes.Contains(field, []byte("provider reasoning")) {
+			t.Fatal("provider reasoning leaked into the Responses payload")
+		}
 	}
 }
 
@@ -254,6 +333,61 @@ func TestResponsesUsageMeasurements(t *testing.T) {
 				t.Errorf("usage = %+v, want (%d, %d), estimated = %t", got, tc.in, tc.out, tc.estimated)
 			}
 		})
+	}
+}
+
+func TestResponsesSplitUsageKeepsLedgerReservation(t *testing.T) {
+	const data = `{"choices":[{"message":{"content":"A lamp."}}],"usage":{"prompt_tokens":10},"usage":{"completion_tokens":5}}`
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, stubResponse{http.StatusOK, data})
+	const header = `{"ledger":"gkg-g1t2","provider":"DS","model":"test","cap_usd":20,"price_in_per_mtok":1,"price_out_per_mtok":1,"output_ceiling_tokens":10,"ceiling_source":"fixture","created":"2026-11-22T00:00:00Z"}` + "\n"
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	if err := os.WriteFile(path, []byte(header), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := llmusage.Open(llmusage.Run{
+		Path: path, Genesis: fmt.Sprintf("%x", sha256.Sum256([]byte(header))), Provider: "DS", Model: "test",
+		RunID: "responses", Family: "A", Manifest: "fixture", AllotmentUSD: "2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	transport, err := llmusage.NewTransport(ledger, strings.TrimPrefix(stub.srv.URL, "http://"), llmusage.AskIDKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.CloseIdleConnections()
+	s.llm.http.Transport = transport
+	r := httptest.NewRequestWithContext(llmusage.WithID(t.Context(), "row"), http.MethodPost, "/v1/agent/responses",
+		strings.NewReader(responseBody(`,"include":["usage"]`)))
+	w := httptest.NewRecorder()
+	s.ResponsesHandler().ServeHTTP(w, r)
+	out := checkResponse(t, w)
+	var usage responseUsage
+	if err := json.Unmarshal(out["usage"], &usage); err != nil {
+		t.Fatal(err)
+	}
+	if !usage.Estimated || usage.InputTokens <= 0 || usage.OutputTokens <= 0 {
+		t.Errorf("Responses usage = %+v, want estimated tokens", usage)
+	}
+	if calls := transport.TakeCalls("row"); len(calls) != 1 || calls[0].Usage != nil {
+		t.Errorf("ledger calls = %+v, want one call with no measured usage", calls)
+	}
+	entries, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(entries), []byte("\n"))
+	var settlement struct {
+		Kind     string          `json:"kind"`
+		Reserved float64         `json:"reserved_usd"`
+		Settled  json.RawMessage `json:"settled_usd"`
+	}
+	if err := json.Unmarshal(lines[len(lines)-1], &settlement); err != nil {
+		t.Fatal(err)
+	}
+	if settlement.Kind != "settle" || settlement.Reserved <= 0 || string(settlement.Settled) != "null" {
+		t.Errorf("want settlement that retains the reservation, got %s", lines[len(lines)-1])
 	}
 }
 

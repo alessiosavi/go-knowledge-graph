@@ -340,31 +340,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		ev = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
 		response = answer.responses
-		var catalogue string
-		if s.cfg.Agent.AnswerNamedProducts {
-			var candidates []graph.Product
-			catalogue, candidates = s.answerNamedProducts(ctx, ask.Question)
-			if response == nil {
-				answer.Seen.recordProducts(candidates)
-			}
-		}
-		if response != nil {
-			prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
-				input: ask.Question, instructions: response.instructions, mode: response.instructionsMode,
-				maxProducts: answer.maxProducts, callLimit: callLimit,
-				reference: responsePromptReference{context: answer.conversation, catalogue: catalogue},
-			})
-			if err != nil {
-				return AskResponse{}, err
-			}
-			msgs, finalPrompt = prompt.messages, prompt.finalSystem
-		} else {
-			var prompt string
-			prompt, finalPrompt = configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
-			msgs = []chatMessage{
-				{Role: "system", Content: prompt},
-				{Role: "user", Content: answerUserContent(ask.Question, answer.conversation, catalogue)},
-			}
+		msgs, finalPrompt, err = s.structuredAnswerPrompts(ctx, ask.Question, answer, callLimit)
+		if err != nil {
+			return AskResponse{}, err
 		}
 		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
 			return !answerToolAllowed(def.Function.Name)
@@ -386,7 +364,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			return loopResponse(ctx, answer, reply, ev, steps), nil
 		}
 		assistant := chatMessage{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls, ExtraContent: reply.ExtraContent}
-		if req.keepToolReasoning() {
+		if response != nil || req.keepToolReasoning() {
 			assistant.ReasoningContent = reply.ReasoningContent
 		}
 		msgs = append(msgs, assistant)
@@ -470,13 +448,13 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	// Complete the transcript before the final turn: every requested tool
 	// call has a result, including calls skipped after a budget was reached.
-	// This final request has no tools and needs only the evidence.
-	for i := range msgs {
-		msgs[i].ReasoningContent = ""
-	}
 	if response == nil {
+		for i := range msgs {
+			msgs[i].ReasoningContent = ""
+		}
 		msgs = append(msgs, chatMessage{Role: "user", Content: finalPrompt})
 	} else {
+		// The final request continues the tool turn under the same user message.
 		msgs[0].Content = finalPrompt
 	}
 	return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), ev, steps, events.delta)

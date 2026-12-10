@@ -1,10 +1,6 @@
 package agent
 
-import (
-	"math"
-
-	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
-)
+import "math"
 
 type responseRunState struct {
 	instructions     string
@@ -25,7 +21,7 @@ type responseUsage struct {
 }
 
 func (u *responseUsage) observe(reply chatReply) {
-	input, output, ok := llmusage.DecodeTurnTokens(reply.usage)
+	input, output, ok := reply.usage.Tokens()
 	if !ok || input > math.MaxInt64-output-u.TotalTokens {
 		toolBytes := 0
 		for _, call := range reply.ToolCalls {

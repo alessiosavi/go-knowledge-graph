@@ -259,7 +259,7 @@ func TestEvalAgentResponsesMeteredRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer transport.CloseIdleConnections()
-	server := agent.NewEvalServer(cfg, evalResponsesStore{}, nil, agent.WithEvalTransport(transport, ledger.Check))
+	server := agent.NewEvalServer(cfg, nil, nil, agent.WithEvalStore(evalResponsesStore{}), agent.WithEvalTransport(transport, ledger.Check))
 	row, err := evalAgentAnswerRow(t.Context(), server.ResponsesHandler(), transport, questions[0],
 		evalAgentMetadata{ID: "row", Arm: "DS", Model: agentEvalTestModel, Manifest: f.manifest, SnapshotID: "fixture", SettingsHash: hash})
 	if err != nil || row.HTTPStatus != http.StatusOK || row.ErrorClass != "" || row.PreCleaningReply != "A lamp." {

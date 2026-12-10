@@ -4,10 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
 )
+
+func TestEvalServerMissingGraph(t *testing.T) {
+	cfg := enabledCfg("http://unused.invalid")
+	cfg.Agent.AnswerEnabled = true
+	var store *graph.Store
+	s := NewEvalServer(cfg, store, nil, WithEvalTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("an answer without a graph reached the provider")
+		return nil, nil
+	}), nil))
+	expectAnswerHTTP(t, postResponse(s, validResponseInput), http.StatusBadGateway, "hydration_error", "")
+	expectAnswerHTTP(t, postAnswer(t, s, validAnswerQuestion), http.StatusBadGateway, "hydration_error", "")
+}
 
 func TestEvalAgentErrorClasses(t *testing.T) {
 	for _, tc := range []struct {

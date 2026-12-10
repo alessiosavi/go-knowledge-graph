@@ -3,6 +3,7 @@ package llmusage
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"math"
@@ -103,7 +104,37 @@ type responseWire struct {
 			Tools []tool `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage *wireUsage `json:"usage"`
+	Usage TurnUsage `json:"usage"`
+}
+
+// TurnUsage collects the usage fields for a provider response. When decoding
+// a stream, carry it forward across frames.
+type TurnUsage struct {
+	seen     bool
+	measured *Usage
+}
+
+func (u *TurnUsage) UnmarshalJSON(raw []byte) error {
+	// Providers can emit null in frames preceding the usage report.
+	if bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if u.seen {
+		// Repeated non-null reports could be partial or cumulative.
+		u.measured = nil
+		return nil
+	}
+	u.seen = true
+	var wire wireUsage
+	if jsonv2.Unmarshal(raw, &wire, jsonv2.MatchCaseInsensitiveNames(true), json.MatchCaseSensitiveDelimiter(true)) == nil {
+		u.measured = wire.measured()
+	}
+	return nil
+}
+
+// Tokens returns the input and output totals of a single valid usage report.
+func (u TurnUsage) Tokens() (input, output int64, ok bool) {
+	return u.measured.tokens()
 }
 
 type wireUsage struct {
@@ -115,8 +146,8 @@ type wireUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
-func (u *wireUsage) measured() *Usage {
-	if u == nil || u.Prompt == nil {
+func (u wireUsage) measured() *Usage {
+	if u.Prompt == nil {
 		return nil
 	}
 	count := func(n *int64) int64 {
@@ -133,17 +164,6 @@ func (u *wireUsage) measured() *Usage {
 		return nil
 	}
 	return usage
-}
-
-// DecodeTurnTokens decodes input and output tokens from a chat completion's
-// usage field. Total minus prompt includes any reasoning tokens. A partial
-// measurement without an input or output count must be estimated by the caller.
-func DecodeTurnTokens(raw json.RawMessage) (input, output int64, ok bool) {
-	var wire wireUsage
-	if json.Unmarshal(raw, &wire) != nil {
-		return 0, 0, false
-	}
-	return wire.measured().tokens()
 }
 
 func (u *Usage) tokens() (input, output int64, ok bool) {
@@ -169,7 +189,7 @@ func (u *Usage) tokens() (input, output int64, ok bool) {
 type streamTool struct{ choice, tool int }
 
 type responseObservation struct {
-	usage       *Usage
+	usage       TurnUsage
 	toolCalls   int
 	signatures  []json.RawMessage
 	streamTools map[streamTool]json.RawMessage
@@ -186,13 +206,11 @@ func (o *responseObservation) parse(raw []byte, sse bool) {
 			return
 		}
 	}
-	var wire responseWire
+	wire := responseWire{Usage: o.usage}
 	if json.Unmarshal(raw, &wire) != nil {
 		return
 	}
-	if u := wire.Usage.measured(); u != nil {
-		o.usage = u
-	}
+	o.usage = wire.Usage
 	for _, ch := range wire.Choices {
 		if sse {
 			for _, t := range ch.Delta.Tools {

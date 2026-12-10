@@ -47,13 +47,17 @@ func evalSearchOptions(ctx context.Context, opts []search.Option) []search.Optio
 }
 
 // NewEvalServer builds the same ask agent with evaluation-only options.
-func NewEvalServer(cfg config.Config, store graphStore, emb search.QueryEmbedder, options ...EvalOption) *Server {
-	s := NewServer(cfg, nil, emb)
-	s.store = store
+func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, options ...EvalOption) *Server {
+	s := NewServer(cfg, store, emb)
 	for _, opt := range options {
 		opt(s)
 	}
 	return s
+}
+
+// WithEvalStore injects a simulated graph for offline evaluation tests.
+func WithEvalStore(store graphStore) EvalOption {
+	return func(s *Server) { s.store = store }
 }
 
 // WithEvalTransport meters provider attempts and checks for a ledger stop

@@ -142,7 +142,7 @@ func rejectResponseNulls(body []byte) error {
 	if !bytes.Contains(body, []byte("null")) {
 		return nil
 	}
-	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(body))
 	for {
 		token, err := decoder.ReadToken()
 		if err == io.EOF {
