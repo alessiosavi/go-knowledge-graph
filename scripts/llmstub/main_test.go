@@ -29,6 +29,39 @@ func TestStubDelaysAnswerUntilCanceled(t *testing.T) {
 	})
 }
 
+// The Responses route (v2) sends one user message that ends with the question
+// after the "New question:" line (internal/agent/response_prompt.go); v1 sends
+// the question alone. Both must hold the completion until the deadline.
+func TestStubDelaysFramedAnswerUntilCanceled(t *testing.T) {
+	framed := "Conversation so far (reference only)\n\nNew question:\nedge-check answer timeout"
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 20 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		defer cancel()
+		body, _ := json.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": framed}}})
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
+		recorder := httptest.NewRecorder()
+		start := time.Now()
+		completions(recorder, req)
+		if time.Since(start) != budget || recorder.Body.Len() != 0 {
+			t.Fatalf("stub returned after %s with %d response bytes, want cancellation without a completion", time.Since(start), recorder.Body.Len())
+		}
+	})
+}
+
+func TestStubTimeoutTriggerNeedsQuestionLast(t *testing.T) {
+	for content, want := range map[string]bool{
+		"edge-check answer timeout": true,
+		"Conversation so far (reference only)\n\nNew question:\nedge-check answer timeout": true,
+		"please edge-check answer timeout":                                                 false,
+		"edge-check answer timeout\n\nNew question:\nFind evidence":                        false,
+	} {
+		if got := delaysCompletion(content); got != want {
+			t.Errorf("delaysCompletion(%q) = %v, want %v", content, got, want)
+		}
+	}
+}
+
 func TestStubStreamsSeparatedFrames(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(completions))
 	defer srv.Close()

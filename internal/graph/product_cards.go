@@ -6,8 +6,9 @@ import (
 )
 
 type ProductCards struct {
-	Cards map[string]ProductCard
-	AsOf  CardsAsOf
+	Cards    map[string]ProductCard
+	AsOf     CardsAsOf
+	Resolved map[string]string // Requested ID to canonical owner ID.
 }
 
 type ProductCard struct {
@@ -43,15 +44,15 @@ CALL {
 CALL {
     WITH release_id
     UNWIND $products AS wanted
-    WITH release_id, wanted.id AS lookup_id, wanted.store AS lookup_store, wanted.product_id AS lookup_product_id` + resolveProductID + `
+    WITH release_id, wanted.id AS lookup_id, wanted.store AS lookup_store, wanted.product_id AS lookup_product_id, wanted.requested AS requested` + resolveProductID + `
     WHERE ` + productLookupSourceMatches + ` AND p.domain = $domain
-    WITH DISTINCT p, release_id
+    WITH p, release_id, collect(DISTINCT requested) AS requested_ids
     OPTIONAL MATCH (p)-[e:HAS_FEATURE]->(f:FeatureRev)
     WHERE e.release_id = release_id
-    WITH p, f, e ORDER BY f.id, e.source_key
-    WITH p, collect(CASE WHEN e IS NOT NULL THEN {feature:f, edge:e} END) AS evidence
-    WITH p, size(evidence) AS total, evidence[..$max_features] AS selected
-    RETURN collect({product:properties(p), features_omitted:total-size(selected),
+    WITH p, requested_ids, f, e ORDER BY f.id, e.source_key
+    WITH p, requested_ids, collect(CASE WHEN e IS NOT NULL THEN {feature:f, edge:e} END) AS evidence
+    WITH p, requested_ids, size(evidence) AS total, evidence[..$max_features] AS selected
+    RETURN collect({product:properties(p), requested_ids:requested_ids, features_omitted:total-size(selected),
         features:[row IN selected | {feature:properties(row.feature), edge:properties(row.edge)}]}) AS cards
 }
 RETURN release_id, activation_seq, stores, cards`
@@ -72,7 +73,7 @@ func (s *Store) ProductCards(ctx context.Context, domain string, productIDs []st
 			continue
 		}
 		products = append(products, map[string]any{
-			"id": id, "store": store, "product_id": sourceID,
+			"id": id, "store": store, "product_id": sourceID, "requested": productID,
 		})
 	}
 	rows, err := s.runRead(ctx, productCardsQuery, map[string]any{
@@ -88,7 +89,8 @@ func readProductCards(row map[string]any) (ProductCards, error) {
 	stores := productProp[[]any](row, "stores")
 	cards := productProp[[]any](row, "cards")
 	out := ProductCards{
-		Cards: make(map[string]ProductCard, len(cards)),
+		Cards:    make(map[string]ProductCard, len(cards)),
+		Resolved: make(map[string]string, len(cards)),
 		AsOf: CardsAsOf{
 			ReleaseID: productOptional[string](row, "release_id"), ActivationSeq: productOptional[int64](row, "activation_seq"),
 			Stores: make([]StoreWatermark, 0, len(stores)),
@@ -127,6 +129,11 @@ func readProductCards(row map[string]any) (ProductCards, error) {
 			item.Features = append(item.Features, value)
 		}
 		out.Cards[item.ProductID] = item
+		for _, requested := range productProp[[]any](props, "requested_ids") {
+			if id, ok := requested.(string); ok {
+				out.Resolved[id] = item.ProductID
+			}
+		}
 	}
 	return out, nil
 }

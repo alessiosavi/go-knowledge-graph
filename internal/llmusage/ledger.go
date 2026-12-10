@@ -238,12 +238,8 @@ func (l *Ledger) settle(r reservation, usage *Usage) error {
 	row := l.newRow("settle")
 	row.ID, row.Attempt, row.Reserved = r.ID, r.Attempt, r.Cost
 	row.Settled = json.RawMessage("null")
-	if usage != nil {
-		out := usage.Total - usage.Prompt
-		if usage.Total == 0 {
-			out = usage.Completion + usage.Reasoning
-		}
-		row.Settled = json.RawMessage(l.header.cost(usage.Prompt, out).text())
+	if in, out, ok := usage.tokens(); ok {
+		row.Settled = json.RawMessage(l.header.cost(in, out).text())
 	}
 	if err := l.withLock(func() error { return l.append(row) }); err != nil {
 		return stopLedger(err)

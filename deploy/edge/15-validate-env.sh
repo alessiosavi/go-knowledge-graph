@@ -8,6 +8,13 @@ fail() { printf 'edge: invalid %s\n' "$1" >&2; exit 1; }
 key=${GKG_API_KEY:-}
 case "$key" in ''|*[!A-Za-z0-9._~+/=-]*) fail GKG_API_KEY ;; esac
 [ "${#key}" -ge 16 ] && [ "${#key}" -le 256 ] || fail GKG_API_KEY
+GKG_EDGE_ASSERTION_KEY=${GKG_EDGE_ASSERTION_KEY:-}
+if [ -n "$GKG_EDGE_ASSERTION_KEY" ]; then
+ case "$GKG_EDGE_ASSERTION_KEY" in *[!A-Za-z0-9._~+/=-]*) fail GKG_EDGE_ASSERTION_KEY ;; esac
+ [ "${#GKG_EDGE_ASSERTION_KEY}" -ge 16 ] && [ "${#GKG_EDGE_ASSERTION_KEY}" -le 256 ] || fail GKG_EDGE_ASSERTION_KEY
+ [ "$GKG_EDGE_ASSERTION_KEY" != "$key" ] || fail GKG_EDGE_ASSERTION_KEY
+fi
+export GKG_EDGE_ASSERTION_KEY
 name=${SERVER_NAME:-}
 case "$name" in ''|*[!A-Za-z0-9.-]*) fail SERVER_NAME ;; esac
 [ "${#name}" -le 253 ] || fail SERVER_NAME

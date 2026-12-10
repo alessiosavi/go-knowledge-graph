@@ -1071,8 +1071,8 @@ func TestAWSSecretEnvPreservation(t *testing.T) {
 	h.write("source.env", strings.Join(source, "\n")+"\nGKG_LOG_MAX_SIZE=64m\nGKG_LOG_MAX_FILE=5\n")
 	h.ok("make-box-env.sh")
 	b = h.read("secrets.env")
-	if !strings.Contains(b, "EDGE_HSTS_MAX_AGE=31536000") || h.count("openssl rand") != 2 {
-		t.Fatal("rotation changed stable secrets or HSTS")
+	if !strings.Contains(b, "EDGE_HSTS_MAX_AGE=31536000") || !strings.Contains(b, "GKG_EDGE_ASSERTION_KEY=") || h.count("openssl rand") != 3 {
+		t.Fatal("rotation changed stable secrets or HSTS, or omitted edge assertion")
 	}
 	if !strings.Contains(b, "GKG_LOG_MAX_SIZE=64m\n") || !strings.Contains(b, "GKG_LOG_MAX_FILE=5\n") {
 		t.Error("box log overrides are missing")

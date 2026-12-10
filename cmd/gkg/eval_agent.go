@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
@@ -35,12 +36,14 @@ type evalAgentOptions struct {
 }
 
 const (
-	evalAskRoute    = "ask"
-	evalAnswerRoute = "answer"
+	evalAskRoute       = "ask"
+	evalAnswerRoute    = "answer"
+	evalResponsesRoute = "responses"
 )
 
 type evalAgentQuestion struct {
 	id     string
+	route  string
 	ask    agent.AskRequest
 	sse    bool
 	answer []byte
@@ -97,8 +100,8 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("eval-agent", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|answer] [--snapshot ID] [--provider-arm DS|GM]")
-		fmt.Fprintln(stderr, "The default route is ask. The answer route requires --snapshot.")
+		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|answer|responses] [--snapshot ID] [--provider-arm DS|GM]")
+		fmt.Fprintln(stderr, "The default route is ask. The answer and responses routes require --snapshot.")
 		fs.PrintDefaults()
 	}
 	var opt evalAgentOptions
@@ -109,7 +112,7 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.snapshotID, "snapshot", "", "frozen snapshot identifier")
 	fs.StringVar(&opt.validRows, "valid-rows", "", "require and verify the answer questions in this retrieval manifest")
 	fs.StringVar(&opt.validSubset, "valid-subset", "", "frozen JSON array of row IDs from --valid-rows")
-	fs.BoolVar(&opt.exactScope, "exact-scope", false, "restrict the answer route to the exact domain")
+	fs.BoolVar(&opt.exactScope, "exact-scope", false, "restrict structured answer routes to the exact domain")
 	evalLegFlags(fs, &opt.legs)
 	fs.StringVar(&opt.family, "family", "A", "ledger family (A for agent, S for smoke, probe or warm-up)")
 	fs.StringVar(&opt.manifest, "manifest", "", "frozen manifest SHA")
@@ -118,7 +121,7 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.runID, "run-id", "", "run ID for ledger accounting")
 	fs.StringVar(&opt.allotment, "allotment", "", "run allotment in USD")
 	fs.StringVar(&opt.only, "only", "", "comma-separated ask IDs")
-	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask or answer)")
+	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask, answer or responses)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -154,9 +157,9 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	switch opt.route {
 	case "":
 		opt.route = evalAskRoute
-	case evalAskRoute, evalAnswerRoute:
+	case evalAskRoute, evalAnswerRoute, evalResponsesRoute:
 	default:
-		return fail(errors.New("route must be ask or answer"))
+		return fail(errors.New("route must be ask, answer or responses"))
 	}
 	if opt.family != "A" && opt.family != "S" {
 		return fail(errors.New("family must be A or S"))
@@ -173,7 +176,8 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	if !cfg.Agent.Enabled {
 		return fail(errors.New("agent is not enabled (agent.enabled=false)"))
 	}
-	if opt.route == evalAnswerRoute && !cfg.Agent.AnswerEnabled {
+	structured := opt.route != evalAskRoute
+	if structured && !cfg.Agent.AnswerEnabled {
 		return fail(errors.New("structured answers are not enabled (agent.answer_enabled=false)"))
 	}
 	model, host, err := agent.EvalEndpoint(cfg.Agent)
@@ -183,11 +187,11 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	if strings.TrimSpace(opt.arm) == "" {
 		return fail(errors.New("arm name is required"))
 	}
-	if (opt.route == evalAnswerRoute || len(opt.legs) != 0 || opt.arm != opt.providerArm) && strings.TrimSpace(opt.snapshotID) == "" {
-		return fail(errors.New("--snapshot is required for the answer route, named arms and read overrides"))
+	if (structured || len(opt.legs) != 0 || opt.arm != opt.providerArm) && strings.TrimSpace(opt.snapshotID) == "" {
+		return fail(errors.New("--snapshot is required for structured answer routes, named arms and read overrides"))
 	}
-	if opt.validRows != "" && opt.route != evalAnswerRoute {
-		return fail(errors.New("--valid-rows requires --route answer"))
+	if opt.validRows != "" && !structured {
+		return fail(errors.New("--valid-rows requires --route answer or --route responses"))
 	}
 	if opt.validSubset != "" && opt.validRows == "" {
 		return fail(errors.New("--valid-subset requires --valid-rows"))
@@ -316,9 +320,12 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		var row any
 		var answerErr error
 		var stopAfterAppend bool
-		if opt.route == evalAnswerRoute {
-			answer, err := evalAgentAnswerRow(ctx, server.AnswerHandler(), q, metadata)
-			answer.Calls = transport.TakeCalls(q.id)
+		if structured {
+			handler := server.AnswerHandler()
+			if opt.route == evalResponsesRoute {
+				handler = server.ResponsesHandler()
+			}
+			answer, err := evalAgentAnswerRow(ctx, handler, transport, q, metadata)
 			row, answerErr = answer, err
 		} else {
 			row, stopAfterAppend = evalAgentAskRow(ctx, server, transport, q, metadata)
@@ -395,13 +402,17 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 	return row, permanent
 }
 
-func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
+func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
 	started := time.Now()
 	var observation agent.EvalObservation
 	ctx = withEvalAgentRequest(ctx, q.id, &observation)
-	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalAnswerRoute,
+	route, path, contract := evalAnswerRoute, "/v1/agent/answer", "gkg-answer/1"
+	if q.route == evalResponsesRoute {
+		route, path, contract = evalResponsesRoute, api.ResponsesPath, "gkg-answer/2"
+	}
+	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: route,
 		VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/answer", bytes.NewReader(q.answer))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(q.answer))
 	if err != nil {
 		row.ErrorClass = "request"
 		return row, err
@@ -409,6 +420,9 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 	req.Header.Set("Content-Type", "application/json")
 	w := evalAgentAnswerWriter{header: make(http.Header), status: http.StatusOK}
 	handler.ServeHTTP(&w, req)
+	if transport != nil {
+		row.Calls = transport.TakeCalls(q.id)
+	}
 	row.MS, row.HTTPStatus = time.Since(started).Milliseconds(), w.status
 	row.PreCleaningReply, row.NamedProducts = observation.AnswerText, observation.NamedProducts
 	if observation.Evidence != nil {
@@ -421,13 +435,15 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 		Contract string   `json:"contract"`
 		Error    string   `json:"error"`
 		Complete *bool    `json:"complete"`
+		Status   string   `json:"status"`
 		Warnings []string `json:"warnings"`
 	}
 	if err := json.Unmarshal(w.Bytes(), &response); err != nil {
 		row.ErrorClass, row.ResponseText = "decode", w.String()
 	} else {
 		row.Response = w.Bytes()
-		if w.status < 400 && response.Contract != "gkg-answer/1" {
+		if w.status < 400 && (response.Contract != contract || route == evalResponsesRoute &&
+			response.Status != "completed" && response.Status != "incomplete" && response.Status != "failed") {
 			row.ErrorClass = "decode"
 		}
 	}
@@ -448,7 +464,8 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, q evalAgentQu
 		if row.ErrorClass == "" {
 			row.ErrorClass = "http"
 		}
-	} else if w.status == http.StatusOK && response.Complete != nil && !*response.Complete {
+	} else if w.status == http.StatusOK && (response.Complete != nil && !*response.Complete ||
+		response.Status == "incomplete" || response.Status == "failed") {
 		row.ErrorClass = "incomplete"
 		for _, outcome := range []string{"final_turn_failed", "no_answer", "truncated"} {
 			if slices.Contains(response.Warnings, outcome) {
@@ -490,7 +507,7 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	ids := make(map[string]bool)
 	selectID := func(id string) bool { return len(onlyIDs) == 0 || selected[id] }
 	err = scanEvalJSONL(f, func(raw []byte) error {
-		if opt.route == evalAnswerRoute {
+		if opt.route == evalAnswerRoute || opt.route == evalResponsesRoute {
 			var row struct {
 				ID              string           `json:"id"`
 				Generation      *json.RawMessage `json:"generation"`
@@ -506,12 +523,18 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 			if selectID(row.ID) {
 				// The production handler owns request decoding and validation.
 				payload := bytes.TrimSuffix(raw, []byte("\n"))
-				if row.Generation == nil && row.ReasoningEffort != nil {
+				if opt.route == evalResponsesRoute {
+					var err error
+					payload, err = evalResponsesPayload(payload)
+					if err != nil {
+						return err
+					}
+				} else if row.Generation == nil && row.ReasoningEffort != nil {
 					// The legacy alias supplies generation for missing or null values.
 					end := bytes.LastIndexByte(payload, '}')
 					payload = slices.Concat(payload[:end], []byte(`,"generation":{"reasoning_effort":`), *row.ReasoningEffort, []byte("}"), payload[end:])
 				}
-				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload})
+				questions = append(questions, evalAgentQuestion{id: row.ID, route: opt.route, answer: payload})
 			}
 			return nil
 		}
@@ -555,6 +578,41 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 		}
 	}
 	return questions, nil
+}
+
+// evalResponsesPayload removes the eval ID while retaining production fields,
+// including duplicate fields and raw values for the handler to validate.
+func evalResponsesPayload(raw []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	payload := []byte{'{'}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		field, ok := token.(string)
+		if !ok {
+			return nil, errors.New("response evaluation row must be an object")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(field, "id") {
+			continue
+		}
+		if len(payload) > 1 {
+			payload = append(payload, ',')
+		}
+		name, _ := json.Marshal(field)
+		payload = append(payload, name...)
+		payload = append(payload, ':')
+		payload = append(payload, value...)
+	}
+	return append(payload, '}'), nil
 }
 
 func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileInfo) (*os.File, map[string]bool, error) {

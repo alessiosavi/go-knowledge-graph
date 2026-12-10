@@ -15,7 +15,11 @@ import (
 var errAskRejected = errors.New("agent request rejected")
 
 func (s *Server) startHTTPAsk(w http.ResponseWriter, r *http.Request, route string) (*http.Request, *obs.AgentAskLog) {
-	ctx, log := obs.StartAgentAsk(r.Context(), s.cfg, route)
+	ctx := r.Context()
+	log := obs.AgentAsk(ctx)
+	if log == nil {
+		ctx, log = obs.StartAgentAsk(ctx, s.cfg, route)
+	}
 	w.Header().Set(obs.AgentAskIDHeader, log.ID)
 	return r.WithContext(ctx), log
 }

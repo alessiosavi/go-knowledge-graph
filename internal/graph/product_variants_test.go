@@ -294,6 +294,11 @@ func TestProductVariantCardsResolveOwner(t *testing.T) {
 		if err != nil || len(cards.Cards) != 1 || cards.Cards[pushOne].ProductID != pushOne {
 			t.Errorf("cards for %v = %+v, %v, want one card keyed by owner", ids, cards, err)
 		}
+		for _, id := range ids {
+			if cards.Resolved[id] != pushOne {
+				t.Errorf("lookup %q resolved to %q, want %q", id, cards.Resolved[id], pushOne)
+			}
+		}
 	}
 	displays, err := f.store.ProductLinkDisplays(t.Context(), []string{memberID})
 	if err != nil || len(displays) != 1 || displays[memberID].ProductID != pushOne || displays[memberID].StoreDomain != pushDomain {

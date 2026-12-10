@@ -28,7 +28,7 @@ awk -F= '
     if (!rotation["GKG_LOG_MAX_FILE"]) print "GKG_LOG_MAX_FILE=10"
   }
 ' "$src" >"$tmp"
-for key in MEMGRAPH_PASSWORD GKG_API_KEY; do
+for key in MEMGRAPH_PASSWORD GKG_API_KEY GKG_EDGE_ASSERTION_KEY; do
   line=
   if [ -f "$out" ]; then
     count=$(awk -F= -v key="$key" '$1==key {n++} END {print n+0}' "$out")

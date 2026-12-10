@@ -26,9 +26,11 @@ const (
 	AgentRouteAsk       = "ask"
 	AgentRouteAskStream = "ask_stream"
 	AgentRouteAnswer    = "answer"
+	AgentRouteResponses = "responses"
 	AgentRouteMCPAsk    = "mcp_ask"
 
 	RefusedStepCap        = "step_cap"
+	RefusedResponseCap    = "response_cap"
 	RefusedContextBudget  = "context_budget"
 	RefusedToolNotAllowed = "tool_not_allowed"
 )
@@ -80,7 +82,7 @@ func (l *AgentAskLog) enabled() bool { return l != nil && l.logger != nil }
 
 func configuredAgentLogCredentials(cfg config.Config) []string {
 	secrets := []string{
-		cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
+		cfg.Server.APIKey, cfg.Server.EdgeAssertionKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
 		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey,
 	}
 	for _, endpoint := range []string{
@@ -271,6 +273,7 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"steps", l.steps,
 		"tool_calls", l.calls,
 		"refused_step_cap", l.refused[RefusedStepCap],
+		"refused_response_cap", l.refused[RefusedResponseCap],
 		"refused_context_budget", l.refused[RefusedContextBudget],
 		"refused_tool_not_allowed", l.refused[RefusedToolNotAllowed],
 		"step_budget_reached", l.stepBudget,

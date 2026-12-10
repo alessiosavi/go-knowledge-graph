@@ -24,6 +24,7 @@ map "$request_method:$uri" $edge_route {
     "~^POST:/v1/agent/ask$" @edge_ask;
     "~^POST:/v1/agent/ask/stream$" @edge_stream;
     "~^POST:/v1/agent/answer$" @edge_ask;
+    "~^POST:/v1/agent/responses$" @edge_ask;
     # Remove this entry to close access for external AI clients.
     "~^(GET|POST|DELETE):/mcp$" @edge_mcp;
     "~^(GET|HEAD):/$" @edge_root;
@@ -96,6 +97,8 @@ ${EDGE_MAINTENANCE_SERVER}    if ($edge_encoded_path) { return 400; }
     set $gkg_upstream http://gkg:8080;
     # Inherited by every named proxy group. Client Authorization is replaced.
     proxy_set_header Authorization "Bearer ${GKG_API_KEY}";
+    proxy_set_header X-Gkg-Caller $remote_user;
+    proxy_set_header X-Gkg-Edge-Assertion "${GKG_EDGE_ASSERTION_KEY}";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;

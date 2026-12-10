@@ -75,73 +75,23 @@ func (s *Server) AnswerHandler() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid_domain")
 			return errAskRejected
 		}
-		var maxProducts int
-		if req.MaxProducts != nil {
-			if err := json.Unmarshal(req.MaxProducts, &maxProducts); err != nil || maxProducts < 1 || maxProducts > config.MaxAnswerProducts {
-				writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("max_products must be an integer between 1 and %d", config.MaxAnswerProducts))
-				return errAskRejected
-			}
+		maxProducts, err := agentRequestLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return err
 		}
 		if err := req.Generation.validate(s.generationCapabilities()); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return err
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
-		defer cancel()
-		if s.store == nil {
-			return writeAnswerReadError(w, ctx, errors.New("graph store is unavailable"))
-		}
-		exists, stores, err := s.store.DomainStores(ctx, req.Domain)
-		if err := writeAnswerReadError(w, ctx, err); err != nil {
-			return err
-		}
-		if !exists {
-			writeError(w, http.StatusBadRequest, "invalid_request", "unknown_domain")
-			return errAskRejected
-		}
-		conversation, err := req.Context.validate(stores)
+		result, err := s.executeHTTPAnswer(w, r.Context(), AnswerRequest{
+			Question: req.Question, Domain: req.Domain, Generation: req.Generation, MaxProducts: maxProducts,
+		}, req.Context, nil, start)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
 			return err
 		}
-		scope, err := s.resolveRequestScope(ctx, req.Domain)
-		if err := writeAnswerReadError(w, ctx, err); err != nil {
-			return err
-		}
-		ctx = withScope(ctx, scope)
-
-		run, err := s.runAnswer(ctx, AnswerRequest{
-			Question: req.Question, Domain: req.Domain, Context: conversation, Generation: req.Generation, MaxProducts: maxProducts,
-		}, stores)
-		if err := writeAnswerTimeout(w, ctx, err); err != nil {
-			return err
-		}
-		if err != nil {
-			slog.Warn("agent: answer failed", "err", err)
-			kind, detail := classifyStreamError(err)
-			writeError(w, http.StatusBadGateway, kind, detail)
-			return err
-		}
-
-		marks := resolveMarks(run.Text, run.Seen, run.maxProducts)
-		cards, err := s.store.ProductCards(ctx, req.Domain, slices.Concat(marks.Products, marks.Alternatives), maxAnswerFeatures)
-		if err := writeAnswerReadError(w, ctx, err); err != nil {
-			return err
-		}
-		docs, err := s.store.ChunkDocuments(ctx, scope, marks.Chunks)
-		if err := writeAnswerReadError(w, ctx, err); err != nil {
-			return err
-		}
-		answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)
-		if err := writeAnswerTimeout(w, ctx, nil); err != nil {
-			return err
-		}
-		if slices.Contains(answer.Warnings, string(outcomeNoAnswer)) {
-			log.Answer(run.Text, string(outcomeNoAnswer))
-		}
-		answer.Trace.MS = time.Since(start).Milliseconds()
-		return writeJSON(w, http.StatusOK, answer)
+		return writeJSON(w, http.StatusOK, result.answer)
 	})
 }
 
@@ -149,14 +99,116 @@ func (s *Server) answerEnabled() bool {
 	return s.cfg.Agent.Enabled && s.cfg.Agent.AnswerEnabled
 }
 
-func decodeAnswerRequest(w http.ResponseWriter, r *http.Request, dst *answerHTTPRequest) bool {
+type answerHTTPResult struct {
+	answer    AnswerResponse
+	requested []string
+	resolved  map[string]string
+}
+
+func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerHTTPResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, input)
+	if err != nil {
+		return answerHTTPResult{}, err
+	}
+	req.Context = conversation
+	run, err := s.runStructuredAnswer(ctx, req, stores, response)
+	if err := writeAnswerRunError(w, ctx, err); err != nil {
+		return answerHTTPResult{}, err
+	}
+	var result answerHTTPResult
+	if response != nil && conversation != nil {
+		result.requested = conversation.ProductIDs
+	}
+	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, result.requested, start)
+	return result, err
+}
+
+func agentRequestLimit(raw json.RawMessage, field string, cap int) (int, error) {
+	if raw == nil {
+		return cap, nil
+	}
+	var limit int
+	if err := json.Unmarshal(raw, &limit); err != nil || limit < 1 || limit > cap {
+		return 0, fmt.Errorf("%s must be an integer between 1 and %d", field, cap)
+	}
+	return limit, nil
+}
+
+func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *answerHTTPContext) (context.Context, []string, *AnswerContext, error) {
+	if s.store == nil {
+		return ctx, nil, nil, writeAnswerReadError(w, ctx, errors.New("graph store is unavailable"))
+	}
+	exists, stores, err := s.store.DomainStores(ctx, domain)
+	if err := writeAnswerReadError(w, ctx, err); err != nil {
+		return ctx, nil, nil, err
+	}
+	if !exists {
+		writeError(w, http.StatusBadRequest, "invalid_request", "unknown_domain")
+		return ctx, nil, nil, errAskRejected
+	}
+	conversation, err := input.validate(stores)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
+		return ctx, nil, nil, err
+	}
+	scope, err := s.resolveRequestScope(ctx, domain)
+	if err := writeAnswerReadError(w, ctx, err); err != nil {
+		return ctx, nil, nil, err
+	}
+	return withScope(ctx, scope), stores, conversation, nil
+}
+
+func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, requested []string, start time.Time) (AnswerResponse, map[string]string, error) {
+	marks := resolveMarks(run.Text, run.Seen, run.maxProducts)
+	productIDs := slices.Concat(marks.Products, marks.Alternatives)
+	if len(marks.Products) != 0 {
+		productIDs = append(productIDs, requested...)
+	}
+	cards, err := s.store.ProductCards(ctx, domain, productIDs, maxAnswerFeatures)
+	if err := writeAnswerReadError(w, ctx, err); err != nil {
+		return AnswerResponse{}, nil, err
+	}
+	docs, err := s.store.ChunkDocuments(ctx, requestScope(ctx), marks.Chunks)
+	if err := writeAnswerReadError(w, ctx, err); err != nil {
+		return AnswerResponse{}, nil, err
+	}
+	answer := buildMarkedAnswer(run, marks, cards, docs, domain)
+	if err := writeAnswerTimeout(w, ctx, nil); err != nil {
+		return AnswerResponse{}, nil, err
+	}
+	if slices.Contains(answer.Warnings, string(outcomeNoAnswer)) {
+		obs.AgentAsk(ctx).Answer(run.Text, string(outcomeNoAnswer))
+	}
+	answer.Trace.MS = time.Since(start).Milliseconds()
+	return answer, cards.Resolved, nil
+}
+
+func writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
+	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
+		return timeout
+	}
+	if err == nil {
+		return nil
+	}
+	slog.WarnContext(ctx, "agent: answer failed", "err", err)
+	kind, detail := classifyStreamError(err)
+	writeError(w, http.StatusBadGateway, kind, detail)
+	return err
+}
+
+func readAnswerBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if r.ContentLength > responseBodyCap {
-		writeAgentRequestDecodeError(w, &http.MaxBytesError{Limit: responseBodyCap})
-		return false
+		return nil, &http.MaxBytesError{Limit: responseBodyCap}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, responseBodyCap)
+	return io.ReadAll(r.Body)
+}
+
+func decodeAnswerRequest(w http.ResponseWriter, r *http.Request, dst *answerHTTPRequest) bool {
 	// Enforce the limit on the entire body before validating its JSON.
-	body, err := io.ReadAll(r.Body)
+	body, err := readAnswerBody(w, r)
 	if err == nil {
 		err = json.Unmarshal(body, dst)
 	}

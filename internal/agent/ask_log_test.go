@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
@@ -127,6 +129,76 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResponsesAskIDCorrelation(t *testing.T) {
+	logs := captureAskLogs(t)
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2,
+		toolCallsReply(scriptedCall{"search-1", "search", lampSearch}, scriptedCall{"search-2", "search", lampSearch}),
+		contentReply("Here is the answer."),
+	)
+	s.cfg.Server.APIKey = "fixture-bearer"
+	s.cfg.Server.EdgeAssertionKey = "fixture-edge-assertion"
+	rest := api.NewServer(s.cfg, nil, nil)
+	rest.Mount("POST "+api.ResponsesPath, s.ResponsesHandler())
+	access, err := os.CreateTemp(t.TempDir(), "access-log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer access.Close()
+	previous := os.Stderr
+	os.Stderr = access // Handler captures the access logger at construction.
+	h := rest.Handler()
+	os.Stderr = previous
+	readAccess := func(t *testing.T) string {
+		t.Helper()
+		data, err := os.ReadFile(access.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	t.Run("completed", func(t *testing.T) {
+		rr := doReq(t, h, http.MethodPost, api.ResponsesPath, responseBody(`,"max_tool_calls":1,"include":["tool_calls"]`), map[string]string{
+			"Authorization":        "Bearer " + s.cfg.Server.APIKey,
+			"X-Gkg-Edge-Assertion": s.cfg.Server.EdgeAssertionKey,
+			"X-Gkg-Caller":         "alice",
+		})
+		response := checkResponse(t, rr)
+		id := wantAskID(t, rr, readAccess(t))
+		var bodyID string
+		if err := json.Unmarshal(response["id"], &bodyID); err != nil || bodyID != id {
+			t.Errorf("response body ID = %q, header ID = %q, error = %v", bodyID, id, err)
+		}
+		asks := logRecords(t, logs.String(), "agent ask")
+		calls := logRecords(t, logs.String(), "agent tool call")
+		if len(asks) != 1 || len(calls) != 2 {
+			t.Fatalf("ask lines = %d, tool lines = %d", len(asks), len(calls))
+		}
+		wantLogFields(t, asks[0], map[string]any{
+			"ask_id": id, "route": "responses", "domain": "catalog", "question": "Find lamps",
+			"outcome": "answered", "tool_calls": float64(2), "refused_response_cap": float64(1),
+		})
+		wantLogFields(t, calls[0], map[string]any{"ask_id": id, "route": "responses", "refused": ""})
+		wantLogFields(t, calls[1], map[string]any{"ask_id": id, "route": "responses", "refused": "response_cap"})
+		var executed []EvidenceItem
+		if err := json.Unmarshal(response["tool_calls"], &executed); err != nil || len(executed) != 1 {
+			t.Errorf("executed calls = %s (%v)", response["tool_calls"], err)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		if err := access.Truncate(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := access.Seek(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		rr := doReq(t, h, http.MethodPost, api.ResponsesPath, validResponseInput, nil)
+		expectAnswerHTTP(t, rr, http.StatusUnauthorized, "unauthorized", "")
+		wantAskID(t, rr, readAccess(t))
+	})
 }
 
 type askLogStore struct{ scopeProductStore }
@@ -276,24 +348,67 @@ func TestAgentAskLogPlanAndTimeout(t *testing.T) {
 }
 
 func TestAgentAskLogAnswerHydrationTimeout(t *testing.T) {
-	logs := captureAskLogs(t)
-	store := &answerHTTPStore{
-		answerTestStore: &answerTestStore{},
-		readCards: func(ctx context.Context) error {
-			<-ctx.Done()
-			return errors.New("graph returned an error after its deadline")
-		},
-		cards: graph.ProductCards{},
+	for _, route := range []struct {
+		name string
+		post func(*testing.T, *Server) *httptest.ResponseRecorder
+	}{
+		{"answer", func(t *testing.T, s *Server) *httptest.ResponseRecorder {
+			return postAnswer(t, s, validAnswerQuestion)
+		}},
+		{"responses", func(_ *testing.T, s *Server) *httptest.ResponseRecorder {
+			return postResponse(s, validResponseInput)
+		}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			store := &answerHTTPStore{
+				answerTestStore: &answerTestStore{},
+				readCards: func(ctx context.Context) error {
+					<-ctx.Done()
+					return errors.New("graph returned an error after its deadline")
+				},
+			}
+			s, _ := newAnswerHTTPServer(t, store, 1, contentReply("The raw reply."))
+			s.timeout = 100 * time.Millisecond
+			rr := route.post(t, s)
+			expectAnswerHTTP(t, rr, http.StatusGatewayTimeout, "agent_timeout", "")
+			records := logRecords(t, logs.String(), "agent ask")
+			id := rr.Header().Get(askIDHeaderTest)
+			if id == "" || len(records) != 1 {
+				t.Fatalf("ask ID = %q, ask lines = %d", id, len(records))
+			}
+			wantLogFields(t, records[0], map[string]any{
+				"ask_id": id, "route": route.name, "outcome": "timeout", "answer": "The raw reply.",
+			})
+		})
 	}
-	s, _ := newAnswerHTTPServer(t, store, 1, contentReply("The raw reply."))
-	s.timeout = 100 * time.Millisecond
-	rr := postAnswer(t, s, validAnswerQuestion)
+}
+
+func TestResponsesProviderCancellation(t *testing.T) {
+	logs := captureAskLogs(t)
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var called bool
+	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = true
+		cancel()
+		if !errors.Is(r.Context().Err(), context.Canceled) {
+			t.Errorf("model request context did not inherit cancellation: %v", r.Context().Err())
+		}
+		return nil, context.Canceled
+	})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, api.ResponsesPath, strings.NewReader(validResponseInput))
+	rr := httptest.NewRecorder()
+	s.ResponsesHandler().ServeHTTP(rr, r)
+	expectAnswerHTTP(t, rr, http.StatusGatewayTimeout, "agent_timeout", "")
 	records := logRecords(t, logs.String(), "agent ask")
-	if rr.Code != http.StatusGatewayTimeout || len(records) != 1 {
-		t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
+	id := rr.Header().Get(askIDHeaderTest)
+	if !called || id == "" || len(records) != 1 {
+		t.Fatalf("model called = %t, ask ID = %q, ask lines = %d", called, id, len(records))
 	}
 	wantLogFields(t, records[0], map[string]any{
-		"ask_id": rr.Header().Get(askIDHeaderTest), "outcome": "timeout", "answer": "The raw reply.",
+		"ask_id": id, "route": "responses", "outcome": "canceled",
 	})
 }
 
@@ -415,6 +530,7 @@ func TestAgentAskLogConfiguredCredentials(t *testing.T) {
 	proxy := url.URL{Scheme: "http", Host: "proxy.example", User: url.UserPassword(user, password)}
 	cfg.Ingest.FetchProxy = proxy.String()
 	cfg.Server.APIKey = "fixture-server-key"
+	cfg.Server.EdgeAssertionKey = "fixture-edge-assertion-key"
 	cfg.Agent.APIKey = "fixture-agent-key"
 	cfg.Memgraph.User = "fixture-graph-user"
 	cfg.Memgraph.Password = "fixture-graph-password"
@@ -424,7 +540,7 @@ func TestAgentAskLogConfiguredCredentials(t *testing.T) {
 	cfg.Judge.APIKey = "fixture-judge-key"
 	cfg.Judge.BaseURL = "https://example.com/v1?api_key=fixture-judge-url-key&region=fixture-region"
 	basic := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
-	secrets := []string{password, user + ":" + password, basic, cfg.Server.APIKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
+	secrets := []string{password, user + ":" + password, basic, cfg.Server.APIKey, cfg.Server.EdgeAssertionKey, cfg.Agent.APIKey, cfg.Memgraph.Password,
 		cfg.Extractor.OpenAI.APIKey, cfg.Embedder.APIKey, cfg.Converter.APIKey, cfg.Judge.APIKey, "fixture-judge-url-key"}
 	type fixtureArguments struct {
 		Values []string `json:"values"`

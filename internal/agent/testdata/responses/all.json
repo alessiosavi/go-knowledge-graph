@@ -1,0 +1,290 @@
+{
+  "alternatives": [
+    {
+      "id": "c",
+      "store": "shop.example",
+      "product_id": "shop.example:1033",
+      "domain": "catalog",
+      "title": "Lamp c",
+      "brand": "",
+      "category": "",
+      "subcategory": "",
+      "link": "",
+      "product_type": null,
+      "features": [],
+      "features_omitted": 0,
+      "texts": [],
+      "texts_omitted": 0,
+      "passage_ids": [],
+      "commerce": null
+    }
+  ],
+  "as_of": {
+    "release_id": null,
+    "activation_seq": null,
+    "stores": []
+  },
+  "comparison": {
+    "product_ids": [
+      "shop.example:1031",
+      "shop.example:1032"
+    ],
+    "rows": [
+      {
+        "feature_id": "weight",
+        "cells": {
+          "shop.example:1031": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "shop.example:1032": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "180 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "complete": true,
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "dropped": {
+    "not_returned": 0,
+    "not_found": 0
+  },
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "Try Lamp A, Lamp B. See. ",
+  "passages": [
+    {
+      "chunk_id": "chunk-a",
+      "document_id": "doc-a",
+      "document_title": "Lamp A manual",
+      "source": "manual-a.pdf",
+      "document_date": null,
+      "document_date_source": null,
+      "excerpts": [
+        {
+          "tool": "get_chunks",
+          "text": "Lamp A weighs 120 g."
+        }
+      ],
+      "links": []
+    }
+  ],
+  "products": [
+    {
+      "product_id": "shop.example:1031",
+      "title": "Lamp a",
+      "id": "a",
+      "store": "shop.example",
+      "domain": "catalog",
+      "brand": "",
+      "category": "",
+      "subcategory": "",
+      "product_type": null,
+      "link": "",
+      "commerce": null,
+      "features": [
+        {
+          "feature": {
+            "id": "weight",
+            "name": "",
+            "kind": "",
+            "cardinality": "",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "120 g",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [],
+      "texts_omitted": 0,
+      "passage_ids": []
+    },
+    {
+      "product_id": "shop.example:1032",
+      "title": "Lamp b",
+      "id": "b",
+      "store": "shop.example",
+      "domain": "catalog",
+      "brand": "",
+      "category": "",
+      "subcategory": "",
+      "product_type": null,
+      "link": "",
+      "commerce": null,
+      "features": [
+        {
+          "feature": {
+            "id": "weight",
+            "name": "",
+            "kind": "",
+            "cardinality": "",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "180 g",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [],
+      "texts_omitted": 0,
+      "passage_ids": []
+    }
+  ],
+  "sources": [
+    {
+      "key": "chunk:chunk-a",
+      "kind": "passage",
+      "title": "Lamp A manual",
+      "documents": [
+        {
+          "document_id": "doc-a",
+          "title": "Lamp A manual",
+          "source": "manual-a.pdf",
+          "label": "",
+          "page_start": null,
+          "page_end": null,
+          "passage_ids": [
+            "chunk-a"
+          ]
+        }
+      ]
+    }
+  ],
+  "status": "completed",
+  "stored": false,
+  "tool_calls": [
+    {
+      "tool": "search",
+      "arguments": {
+        "query": "lamps",
+        "kind": "product"
+      },
+      "result": {
+        "hits": [
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "a",
+            "title": "Lamp a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031"
+          },
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "b",
+            "title": "Lamp b",
+            "store": "shop.example",
+            "product_id": "shop.example:1032"
+          },
+          {
+            "domain": "catalog",
+            "kind": "product",
+            "id": "c",
+            "title": "Lamp c",
+            "store": "shop.example",
+            "product_id": "shop.example:1033"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "get_chunks",
+      "arguments": {
+        "ids": [
+          "chunk-a"
+        ],
+        "with_products": false
+      },
+      "result": {
+        "chunks": [
+          {
+            "id": "chunk-a",
+            "doc_id": "doc-a",
+            "seq": 0,
+            "text": "Lamp A weighs 120 g."
+          }
+        ],
+        "meta": {
+          "returned": 1,
+          "missing": [],
+          "truncated": [],
+          "omitted_for_budget": []
+        }
+      }
+    }
+  ],
+  "trace": {
+    "steps": 1,
+    "tools": [
+      "search",
+      "get_chunks"
+    ],
+    "ms": 0
+  },
+  "usage": {
+    "input_tokens": 32,
+    "output_tokens": 10,
+    "total_tokens": 42,
+    "steps": 1,
+    "tool_calls": 2,
+    "estimated": false
+  },
+  "warnings": []
+}
