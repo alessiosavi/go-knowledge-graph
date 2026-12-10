@@ -70,7 +70,7 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 func searchAt(ctx context.Context, d Deps, query, kind string, limit int, scope graph.Scope, window graph.DateWindow, override search.Option) ([]string, map[string]int, error) {
 	legs := map[string]int{}
 	observe := search.ObserveLegs(func(leg string, hits int) { legs[leg] = hits })
-	hits, err := search.Query(ctx, d.Store, d.Embedder, query, kind, limit, search.InScope(scope), search.InDateWindow(window), override, observe)
+	hits, err := search.Query(ctx, d.Store, d.Embedder, query, kind, limit, search.InScope(scope), search.InDateWindow(window), override, observe, search.ReservePassage(nil))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -1,5 +1,5 @@
 // Package search implements the text read paths: search over entities and
-// chunks with optional rank fusion against entity embeddings. Traversal
+// chunks with optional vector legs and within-kind rank fusion. Traversal
 // lives in the graph store (graph.Store.Traverse).
 package search
 
@@ -21,43 +21,6 @@ import (
 // providers); nil means text-only search.
 type QueryEmbedder interface {
 	EmbedQuery(ctx context.Context, text string) ([]float64, error)
-}
-
-// QueryEmbedding shares one embedding of a fixed query among search legs.
-type QueryEmbedding struct {
-	done chan struct{}
-	vec  []float64
-	err  error
-}
-
-// StartQueryEmbedding starts the provider call under the request context.
-// Each leg can stop waiting independently of the provider and other legs.
-func StartQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string) *QueryEmbedding {
-	future := &QueryEmbedding{done: make(chan struct{})}
-	go func() {
-		future.vec, future.err = emb.EmbedQuery(ctx, query)
-		close(future.done)
-	}()
-	return future
-}
-
-// EmbedQuery lets Query's vector leg wait within its existing embed budget.
-// The query was already supplied to StartQueryEmbedding.
-func (f *QueryEmbedding) EmbedQuery(ctx context.Context, _ string) ([]float64, error) {
-	return f.Wait(ctx)
-}
-
-// Wait returns the shared result if it arrives within the caller's context.
-func (f *QueryEmbedding) Wait(ctx context.Context) ([]float64, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-f.done:
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		return f.vec, f.err
-	}
 }
 
 // Store provides the text, vector and batched entity lookups used by search.
@@ -111,10 +74,12 @@ func FuseRanks(legs [][]string) map[string]float64 {
 }
 
 type options struct {
-	scope        graph.Scope
-	window       graph.DateWindow
-	observeLeg   func(string, int)
-	legOverrides map[string]bool
+	scope          graph.Scope
+	window         graph.DateWindow
+	observeLeg     func(string, int)
+	legOverrides   map[string]bool
+	reservePassage bool
+	observePassage func(Hit)
 }
 
 // Option configures a search.
@@ -132,8 +97,7 @@ func ObserveLegs(observe func(string, int)) Option {
 	return func(o *options) { o.observeLeg = observe }
 }
 
-// WithEvalLegOverrides carries eval-only read settings for future search
-// legs. The existing entity and chunk legs ignore these settings.
+// WithEvalLegOverrides carries eval-only read settings for optional search legs.
 func WithEvalLegOverrides(overrides map[string]bool) Option {
 	overrides = maps.Clone(overrides)
 	return func(o *options) { o.legOverrides = overrides }
@@ -145,8 +109,13 @@ func (o options) recordLeg(leg string, hits int) {
 	}
 }
 
-// Query searches entities, chunks or both. With an embedder, entity search
-// fuses text and vector hits. Chunks use text search.
+// ReservePassage requests evidence in mixed results and optionally exposes the
+// top fused passage to callers combining search with another result kind.
+func ReservePassage(observe func(Hit)) Option {
+	return func(o *options) { o.reservePassage, o.observePassage = true, observe }
+}
+
+// Query searches entities, chunks or both. Each kind fuses its own ranked lists.
 func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, limit int, opts ...Option) ([]Hit, error) {
 	opt := options{}
 	for _, apply := range opts {
@@ -163,35 +132,123 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	default:
 		return nil, argerr.Errorf("search: kind %q not in entity|chunk|auto", kind)
 	}
-	// A query with no searchable word (only punctuation or symbols) matches
-	// nothing: skip every leg, the vector leg included, rather than return
-	// embedding neighbours of punctuation.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(graph.TextQueryWords(q)) == 0 {
 		return []Hit{}, nil
 	}
 	if limit <= 0 {
 		limit = 20
 	}
-	if kind == "chunk" {
-		return chunkHits(ctx, st, q, limit, opt)
+
+	space := embeddingSpace(emb)
+	dense := eligibleChunkDense(ctx, st, space, kind, opt)
+	entityVector := emb != nil && kind != "chunk" && eligibleEntityVector(ctx, st, space)
+	var future *QueryEmbedding
+	if entityVector || dense != nil {
+		var shared bool
+		future, shared = emb.(*QueryEmbedding)
+		if !shared {
+			embedCtx, cancel := vectorBudget(ctx, 500*time.Millisecond)
+			defer cancel()
+			future = NewQueryEmbedding(embedCtx, emb, q)
+		}
+		future.start()
 	}
-	hits, err := entityCandidates(ctx, st, emb, q, limit, opt)
-	if err != nil {
-		return nil, err
+
+	var chunkRows []graph.ChunkSearchRow
+	if kind != "entity" {
+		var err error
+		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
+		if err != nil {
+			opt.recordLeg("chunk_bm25", 0)
+			return nil, fmt.Errorf("search: chunk text leg: %w", err)
+		}
+		opt.recordLeg("chunk_bm25", len(chunkRows))
 	}
-	if kind == "auto" {
-		chunks, err := chunkHits(ctx, st, q, limit, opt)
+	var entities []Hit
+	if kind != "chunk" {
+		var entityFuture *QueryEmbedding
+		if entityVector {
+			entityFuture = future
+		}
+		var err error
+		entities, err = entityCandidates(ctx, st, entityFuture, q, limit, opt)
 		if err != nil {
 			return nil, err
 		}
-		hits = append(hits, chunks...)
 	}
-	return topHits(hits, limit), nil
+	if kind == "entity" {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return topHits(entities, limit), nil
+	}
+	chunks, denseUsed := chunkHits(ctx, chunkRows, dense, future, q, limit, opt)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if kind == "chunk" {
+		return chunks, nil
+	}
+	return mixedHits(entities, chunks, q, limit, denseUsed, opt), nil
+}
+
+// Mixed search keeps the lexical ordering when dense contributes no hits.
+// With dense evidence, exact entity names lead and the remaining kinds
+// alternate by within-kind rank. One-slot evidence requests prefer a passage
+// when there is no exact entity.
+func mixedHits(entities, chunks []Hit, q string, limit int, denseUsed bool, opt options) []Hit {
+	if len(chunks) != 0 && opt.observePassage != nil {
+		opt.observePassage(chunks[0])
+	}
+	if !denseUsed {
+		return topHits(append(entities, chunks...), limit)
+	}
+	entities = topHits(entities, len(entities))
+	hits := make([]Hit, 0, min(limit, len(entities)+len(chunks)))
+	for i, hit := range entities {
+		if strings.EqualFold(strings.TrimSpace(q), hit.Title) {
+			hits = append(hits, hit)
+			entities = append(entities[:i], entities[i+1:]...)
+			break
+		}
+	}
+	first, second := chunks, entities
+	if len(hits) == 0 && !opt.reservePassage {
+		first, second = entities, chunks
+	}
+	for i := 0; len(hits) < limit && i < max(len(first), len(second)); i++ {
+		if i < len(first) {
+			hits = append(hits, first[i])
+		}
+		if i < len(second) && len(hits) < limit {
+			hits = append(hits, second[i])
+		}
+	}
+	return hits
+}
+
+func eligibleEntityVector(ctx context.Context, st Store, space string) bool {
+	probe, ok := st.(interface {
+		EntityVectorEligible(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return true
+	}
+	readCtx, cancel := vectorReadContext(ctx)
+	defer cancel()
+	eligible, err := probe.EntityVectorEligible(readCtx, space)
+	if err != nil {
+		slog.WarnContext(ctx, "search: entity vector readiness check failed", "err", err)
+	}
+	return err == nil && eligible
 }
 
 // entityCandidates keeps both legs' hits until the final ranking, which can
 // also include chunks in auto mode.
-func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int, opt options) ([]Hit, error) {
+func entityCandidates(ctx context.Context, st Store, future *QueryEmbedding, q string, limit int, opt options) ([]Hit, error) {
 	scope := opt.scope
 	recs, err := st.EntityTextSearchIn(ctx, q, scope, limit)
 	if err != nil {
@@ -207,58 +264,16 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 	}
 
 	legs := [][]string{textLeg}
-	if emb != nil {
-		vectorLimit := limit
-		if !scope.All() {
-			vectorLimit *= 5
-		}
-		vecLeg, searched, err := vectorLeg(ctx, st, emb, q, vectorLimit)
-		if err != nil {
-			if searched {
-				opt.recordLeg("entity_vector", 0)
-			}
-			return nil, err
-		}
-		var kept []string
-		if len(vecLeg) > 0 {
-			var unknown []string
-			for _, id := range vecLeg {
-				if _, known := rows[id]; !known {
-					unknown = append(unknown, id)
-				}
-			}
-			if len(unknown) > 0 {
-				resolved, err := st.EntitySearchRowsByID(ctx, unknown)
-				if err != nil {
-					if _, timed := ctx.Deadline(); timed && graph.IsQueryTimeout(ctx, err) {
-						opt.recordLeg("entity_vector", 0)
-						return nil, fmt.Errorf("search: vector entity lookup: %w", err)
-					}
-					slog.Warn("search: vector entity lookup failed", "err", err)
-				} else {
-					for _, r := range resolved {
-						if _, known := rows[r.ID]; !known {
-							rows[r.ID] = r
-						}
-					}
-				}
-			}
-			// Rank only resolved, in-domain ids in their original vector order.
-			kept = make([]string, 0, min(len(vecLeg), limit))
-			for _, id := range vecLeg {
-				if len(kept) == limit {
-					break
-				}
-				row, known := rows[id]
-				if !known || !scope.Contains(row.Domain) {
-					continue
-				}
-				kept = append(kept, id)
-			}
-			legs = append(legs, kept)
-		}
-		if searched {
+	if future != nil {
+		embedCtx, cancel := vectorBudget(ctx, queryProviderTimeout)
+		vec, err := future.Wait(embedCtx)
+		cancel()
+		if err == nil && len(vec) != 0 {
+			readCtx, cancel := vectorReadContext(ctx)
+			kept := entityVectorRanks(readCtx, st, vec, limit, scope, rows)
+			cancel()
 			opt.recordLeg("entity_vector", len(kept))
+			legs = append(legs, kept)
 		}
 	}
 
@@ -273,78 +288,74 @@ func entityCandidates(ctx context.Context, st Store, emb QueryEmbedder, q string
 	return hits, nil
 }
 
-// vectorLeg embeds the query and returns entity ids ordered by vector
-// distance. Failures skip the leg unless the search reaches its deadline.
-func vectorLeg(ctx context.Context, st Store, emb QueryEmbedder, q string, limit int) ([]string, bool, error) {
-	embedCtx := ctx
-	cancel := func() {}
-	if deadline, ok := ctx.Deadline(); ok {
-		now := time.Now()
-		embedCtx, cancel = context.WithDeadline(ctx, now.Add(deadline.Sub(now)/2))
+func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, scope graph.Scope, rows map[string]graph.EntitySearchRow) []string {
+	vectorLimit := limit
+	if !scope.All() {
+		vectorLimit *= 5
 	}
-	vec, err := emb.EmbedQuery(embedCtx, q)
-	shareExpired := embedCtx.Err() == context.DeadlineExceeded
-	if err == nil && shareExpired {
-		err = context.DeadlineExceeded
-	}
-	cancel()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, false, fmt.Errorf("search: embedding: %w", context.DeadlineExceeded)
-	}
-	if err != nil {
-		if shareExpired {
-			// By design, not an outage: a slow embedder leaves the read budget to the text leg.
-			slog.Warn("search: embedding exceeded its share of the read budget, text-only results", "err", err)
-		} else {
-			slog.Warn("search: embedding failed, text-only results", "err", err)
+	ranked, err := st.EntityVectorSearch(ctx, vec, vectorLimit)
+	if err != nil || ctx.Err() != nil {
+		if err != nil {
+			slog.WarnContext(ctx, "search: entity vector leg unavailable", "err", err)
 		}
-		return nil, false, nil
+		return nil
 	}
-	if len(vec) == 0 {
-		return nil, false, nil
-	}
-	ids, err := st.EntityVectorSearch(ctx, vec, limit)
-	if err != nil {
-		if _, timed := ctx.Deadline(); timed && graph.IsQueryTimeout(ctx, err) {
-			return nil, true, fmt.Errorf("search: entity vector leg: %w", err)
+	var unknown []string
+	for _, id := range ranked {
+		if _, known := rows[id]; !known {
+			unknown = append(unknown, id)
 		}
-		slog.Warn("search: vector index unavailable, text-only results", "err", err)
-		return nil, true, nil
 	}
-	return ids, true, nil
+	if len(unknown) > 0 {
+		resolved, err := st.EntitySearchRowsByID(ctx, unknown)
+		if err != nil {
+			slog.WarnContext(ctx, "search: vector entity lookup failed", "err", err)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err == nil {
+			for _, r := range resolved {
+				if _, known := rows[r.ID]; !known {
+					rows[r.ID] = r
+				}
+			}
+		}
+	}
+	kept := make([]string, 0, min(len(ranked), limit))
+	for _, id := range ranked {
+		if row, known := rows[id]; known && scope.Contains(row.Domain) {
+			kept = append(kept, id)
+			if len(kept) == limit {
+				break
+			}
+		}
+	}
+	return kept
 }
 
-func chunkHits(ctx context.Context, st Store, q string, limit int, opt options) ([]Hit, error) {
-	recs, err := st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
-	if err != nil {
-		opt.recordLeg("chunk_bm25", 0)
-		return nil, fmt.Errorf("search: chunk text leg: %w", err)
+func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDenseStore, future *QueryEmbedding, q string, limit int, opt options) ([]Hit, bool) {
+	byID := make(map[string]graph.ChunkSearchRow, len(recs))
+	lexical := make([]string, 0, len(recs))
+	for _, row := range recs {
+		byID[row.ID] = row
+		lexical = append(lexical, row.ID)
 	}
-	opt.recordLeg("chunk_bm25", len(recs))
-	leg := make([]string, 0, len(recs))
-	byID := make(map[string]Hit, len(recs))
-	for _, r := range recs {
-		leg = append(leg, r.ID)
-		byID[r.ID] = Hit{
-			Domain:  r.Domain,
-			Kind:    "chunk",
-			ID:      r.ID,
-			DocID:   r.DocID,
-			Title:   r.Title,
-			Snippet: Snippet(r.Text, snippetQuery(q)),
-
-			DocumentDate:       r.DocumentDate,
-			DocumentDateSource: r.DocumentDateSource,
-		}
+	var semantic []string
+	if dense != nil {
+		semantic = chunkDenseRanks(ctx, dense, future, limit, opt, byID)
 	}
-	fused := FuseRanks([][]string{leg})
+	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
+	words := snippetQuery(q)
 	for id, score := range fused {
-		h := byID[id]
-		h.Score = score
-		hits = append(hits, h)
+		r := byID[id]
+		hits = append(hits, Hit{
+			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
+			Snippet: Snippet(r.Text, words), DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
+		})
 	}
-	return topHits(hits, limit), nil
+	return topHits(hits, limit), len(semantic) > 0
 }
 
 // snippetQuery returns the query's search words, longest first, so the

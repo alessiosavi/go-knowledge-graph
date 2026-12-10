@@ -151,6 +151,12 @@ func txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id strin
 		"document_date": in.DocumentDate,
 	}
 	if err := txRun(ctx, tx, `
+MATCH (d:Document {id:$id})-[:HAS_CHUNK]->(ch:Chunk)
+WHERE coalesce(d.title, '') <> $title AND `+chunkHasVectorState+`
+`+clearChunkVector, params); err != nil {
+		return UpsertResult{}, fmt.Errorf("graph: clear vectors for changed document title: %w", err)
+	}
+	if err := txRun(ctx, tx, `
 MERGE (d:Document {id: $id})
 ON CREATE SET d.created_at = $now
 SET d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $title,
@@ -367,6 +373,13 @@ DELETE rf`, params); err != nil {
 			return fmt.Errorf("graph: clear rejections on changed or missing chunks: %w", err)
 		}
 		if err := txRun(ctx, tx, `
+UNWIND $chunks AS c
+MATCH (ch:Chunk {id:c.id})
+WHERE coalesce(ch.text, '') <> c.text AND `+chunkHasVectorState+`
+`+clearChunkVector, params); err != nil {
+			return fmt.Errorf("graph: clear vectors for changed chunks: %w", err)
+		}
+		if err := txRun(ctx, tx, `
 MATCH (d:Document {id: $docID})
 UNWIND $chunks AS c
 MERGE (ch:Chunk {id: c.id})
@@ -419,8 +432,8 @@ MATCH (:Entity)-[r]->(:Entity) WHERE r.chunk_id IN $ids DELETE r`,
 		}
 		if err := txRun(ctx, tx, `
 UNWIND $ids AS cid
-MATCH (stale:Chunk {id: cid})
-DETACH DELETE stale`,
+MATCH (ch:Chunk {id: cid})
+`+clearChunkVector+`DETACH DELETE ch`,
 			map[string]any{"ids": ids}); err != nil {
 			return fmt.Errorf("graph: prune stale chunks: %w", err)
 		}
@@ -795,7 +808,8 @@ MATCH (:Entity)-[r]->(:Entity) WHERE r.doc_id = $doc DELETE r`,
 		return fmt.Errorf("graph: delete fact candidates: %w", err)
 	}
 	if err := txRun(ctx, tx, `
-MATCH (:Document {id: $doc})-[:HAS_CHUNK]->(c:Chunk) DETACH DELETE c`,
+MATCH (:Document {id: $doc})-[:HAS_CHUNK]->(ch:Chunk)
+`+clearChunkVector+`DETACH DELETE ch`,
 		map[string]any{"doc": docID}); err != nil {
 		return fmt.Errorf("graph: delete chunks: %w", err)
 	}

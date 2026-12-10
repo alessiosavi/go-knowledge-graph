@@ -505,6 +505,9 @@ func buildPipeline(ctx context.Context, cfg config.Config, st *graph.Store) (*in
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := st.CheckChunkVectorSpace(ctx, emb.Space()); err != nil {
+			return nil, nil, err
+		}
 		// Warn-only space tripwire: two providers can share a dimension,
 		// so the store cannot detect a source switch — a mismatch means
 		// the stored vectors must be cleared and re-ingested first.
@@ -567,6 +570,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	metrics := obs.NewWithJudgeFailureClasses(cfg.Judge.Auth == config.AuthGCP)
+	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, true, false, metrics)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
+	defer startChunkVectorWorker(ctx, chunkWorker)()
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
@@ -837,6 +846,12 @@ func runMCP(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
 		return 1
 	}
+	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, true, false, obs.New())
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
+		return 1
+	}
+	defer startChunkVectorWorker(ctx, chunkWorker)()
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
 	workers.Start(ctx)
 	if err := pipe.Recover(ctx); err != nil {

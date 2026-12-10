@@ -453,39 +453,37 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 
 	emb := s.emb
 	var future *search.QueryEmbedding
-	meaningCtx := ctx
 	var availability string
 	meaningEnabled := s.cfg.ProductText.Search
 	searchMeaning := meaningEnabled && productLimit > 0 && (domain == "" || graph.ValidDomain(domain)) && len(graph.TextQueryWords(args.Query)) > 0
 	if searchMeaning {
 		availability = search.ProductMeaningAvailability(true, emb)
 		if availability == "" {
-			if kind == "product" {
-				var cancel context.CancelFunc
-				meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
-				defer cancel()
-			}
-			future = search.StartQueryEmbedding(ctx, emb, args.Query)
+			future = search.NewQueryEmbedding(ctx, emb, args.Query)
 			emb = future
 		}
 	}
 
 	var regular []search.Hit
-	var regularOpts []search.Option
-	var regularStore search.Store = s.store
-	withPassages := passageSearchStore{Store: s.store}
-	if kind == "auto" && productLimit > 0 {
-		regularStore = &withPassages
-	}
+	var bestPassage search.Hit
 	if kind != "product" {
-		regularOpts = evalSearchOptions(ctx, []search.Option{search.InScope(scope), search.InDateWindow(window)})
-		regular, err = search.Query(ctx, regularStore, emb, args.Query, kind, limit, regularOpts...)
+		opts := []search.Option{search.InScope(scope), search.InDateWindow(window)}
+		if kind == "auto" {
+			opts = append(opts, search.ReservePassage(func(hit search.Hit) { bestPassage = hit }))
+		}
+		regular, err = search.Query(ctx, s.store, emb, args.Query, kind, limit, evalSearchOptions(ctx, opts)...)
 		if err != nil {
 			return nil, err
 		}
 	}
 	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
 	if productLimit > 0 {
+		meaningCtx := ctx
+		if future != nil && kind == "product" {
+			var cancel context.CancelFunc
+			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
+			defer cancel()
+		}
 		out.Hits, out.ProductsError = s.searchProductHits(ctx, out.Hits, args.Query, domain, productLimit)
 		if meaningEnabled {
 			for i := range out.Hits {
@@ -494,7 +492,6 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 			if searchMeaning && len(out.Hits) < productLimit {
 				out.MeaningError = availability
 				if future != nil {
-					// Auto starts its allowance after the regular and title legs.
 					if kind == "auto" {
 						var cancel context.CancelFunc
 						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
@@ -503,32 +500,21 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
 				}
 			}
-			if ctx.Err() == context.Canceled {
-				return nil, ctx.Err()
-			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
 		slots := limit - len(out.Hits)
-		passage := slices.IndexFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" })
-		if passage == -1 && len(withPassages.passages) != 0 {
-			// Entity rank fusion can put every passage below auto's cutoff.
-			// Reuse its chunk rows to recover the best passage.
-			opts := append(regularOpts, search.ObserveLegs(nil))
-			chunks, err := search.Query(ctx, regularStore, nil, args.Query, "chunk", 1, opts...)
-			if err != nil {
-				return nil, err
-			}
-			if o := evalObservation(ctx); o != nil {
-				o.SearchLegs = append(o.SearchLegs, map[string]int{"chunk_bm25_cached": len(chunks)})
-			}
-			passage = len(regular)
-			regular = append(regular, chunks[0])
-		}
-		if passage >= slots {
-			regular[slots-1] = regular[passage]
-		}
 		regular = regular[:min(slots, len(regular))]
+		if bestPassage.ID != "" && !slices.ContainsFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" }) {
+			if len(regular) == slots {
+				regular[slots-1] = bestPassage
+			} else {
+				regular = append(regular, bestPassage)
+			}
+		}
 	}
 	for _, h := range regular {
 		out.Hits = append(out.Hits, searchHitOut{

@@ -31,6 +31,7 @@ type Store struct {
 	productLinks        productLinkCache
 	productTextFloor    float64
 	productTextCoverage productTextCoverageCache
+	chunkVectors        chunkVectorRuntime
 }
 
 // SetWriteLockWaitObserver registers the optional lock wait observer.

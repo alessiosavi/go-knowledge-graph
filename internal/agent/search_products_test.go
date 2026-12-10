@@ -30,7 +30,44 @@ type productSearchToolStore struct {
 	chunkRead        int
 }
 
-func TestAgentEvalSearchLegsDistinguishCachedPassage(t *testing.T) {
+func TestAgentDensePassageSurvivesEntityLedByteFitting(t *testing.T) {
+	st := &densePassageToolStore{productSearchToolStore: productSearchToolStore{
+		entities: []graph.EntitySearchRow{
+			{ID: "entity", Name: "exact lookup", Domain: "dental", Type: strings.Repeat("x", 3000)},
+			{ID: "long", Name: strings.Repeat("x", toolResultCap), Domain: "dental"},
+		},
+		products: func(context.Context, string, string, int) ([]graph.Product, error) { return nil, nil },
+	}}
+	server := &Server{store: st, emb: densePassageEmbedder{}}
+	ctx := WithEvalSearchLegOverrides(withDomain(t.Context(), "dental"), map[string]bool{"chunk_dense": true})
+	value, err := server.toolSearch(ctx, json.RawMessage(`{"query":"exact lookup","kind":"auto","limit":3}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := value.(searchOut).Hits
+	if len(hits) != 2 || hits[0].ID != "entity" || hits[1].ID != "dense-only" {
+		t.Fatalf("got %d hits, want entity followed by dense-only passage", len(hits))
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) > toolResultCap {
+		t.Fatalf("size=%d, error=%v", len(raw), err)
+	}
+}
+
+type densePassageEmbedder struct{ productSearchTestEmbedder }
+
+func (densePassageEmbedder) Space() string { return "test-space" }
+
+type densePassageToolStore struct{ productSearchToolStore }
+
+func (*densePassageToolStore) ChunkDenseEligible(_ context.Context, override *bool, _ string, _ graph.Scope, _ graph.DateWindow) (bool, error) {
+	return override != nil && *override, nil
+}
+func (*densePassageToolStore) ChunkDenseRound(context.Context, []float64, int, graph.Scope, graph.DateWindow, string) ([]graph.ChunkDenseHit, error) {
+	return []graph.ChunkDenseHit{{ChunkSearchRow: graph.ChunkSearchRow{ID: "dense-only", Title: strings.Repeat("é", toolResultCap), Text: "Dense passage"}}}, nil
+}
+
+func TestAgentEvalSearchLegsReadPassageOnce(t *testing.T) {
 	st := &productSearchToolStore{
 		vectorIDs: []string{"entity-a", "entity-b"},
 		entities:  []graph.EntitySearchRow{{ID: "entity-a", Domain: "dental"}, {ID: "entity-b", Domain: "dental"}},
@@ -50,15 +87,14 @@ func TestAgentEvalSearchLegsDistinguishCachedPassage(t *testing.T) {
 	if len(hits) != 2 || hits[1].ID != "passage" {
 		t.Fatalf("recovered passage missing: %+v", hits)
 	}
-	reads, reused := 0, 0
+	reads := 0
 	for _, legs := range observation.SearchLegs {
 		if _, ok := legs["chunk_bm25"]; ok {
 			reads++
 		}
-		reused += legs["chunk_bm25_cached"]
 	}
-	if st.chunkRead != 1 || reads != st.chunkRead || reused != 1 {
-		t.Errorf("physical reads=%d, observed reads=%d, cached hits=%d, telemetry=%v", st.chunkRead, reads, reused, observation.SearchLegs)
+	if st.chunkRead != 1 || reads != st.chunkRead {
+		t.Errorf("physical reads=%d, observed reads=%d, telemetry=%v", st.chunkRead, reads, observation.SearchLegs)
 	}
 }
 
@@ -93,6 +129,8 @@ func (s *productSearchToolStore) EntitySearchRowsByID(_ context.Context, ids []s
 func (s *productSearchToolStore) SearchProductLinks(ctx context.Context, query, domain string, limit int) ([]graph.Product, error) {
 	return s.products(ctx, query, domain, limit)
 }
+
+func (*productSearchToolStore) CheckProductTextIndex(context.Context) error { return nil }
 
 func (s *productSearchToolStore) SearchProductTexts(ctx context.Context, vec []float64, domain string, limit int, exclude []string) (graph.ProductTextSearchResult, error) {
 	s.textSearchCalled = true

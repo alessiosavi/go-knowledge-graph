@@ -47,6 +47,7 @@ type Metrics struct {
 	requestDuration     *prometheus.HistogramVec
 	writeLockWait       prometheus.Histogram
 	productText         productTextMetrics
+	chunkVectors        chunkVectorMetrics
 }
 
 // New builds the registry and registers every metric.
@@ -57,8 +58,9 @@ func New() *Metrics { return NewWithJudgeFailureClasses(false) }
 func NewWithJudgeFailureClasses(classify bool) *Metrics {
 	reg := prometheus.NewRegistry()
 	m := &Metrics{
-		reg:         reg,
-		productText: newProductTextMetrics(reg),
+		reg:          reg,
+		productText:  newProductTextMetrics(reg),
+		chunkVectors: newChunkVectorMetrics(reg),
 		documents: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "documents_total",
 			Help: "Documents by pipeline status transition.",

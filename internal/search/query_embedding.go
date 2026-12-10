@@ -1,0 +1,94 @@
+package search
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// QueryEmbedding starts one bounded provider call when an eligible leg needs it.
+type QueryEmbedding struct {
+	parent   context.Context
+	provider context.Context
+	emb      QueryEmbedder
+	query    string
+	once     sync.Once
+	done     chan struct{}
+	vec      []float64
+	err      error
+}
+
+const queryProviderTimeout = 1500 * time.Millisecond
+
+func NewQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string) *QueryEmbedding {
+	return &QueryEmbedding{parent: ctx, emb: emb, query: query, done: make(chan struct{})}
+}
+
+func (f *QueryEmbedding) start() {
+	f.once.Do(func() {
+		ctx, cancel := context.WithTimeout(f.parent, queryProviderTimeout)
+		f.provider = ctx
+		go func() {
+			defer cancel()
+			defer close(f.done)
+			if f.err = ctx.Err(); f.err != nil {
+				return
+			}
+			f.vec, f.err = f.emb.EmbedQuery(ctx, f.query)
+			if ctx.Err() != nil {
+				f.vec, f.err = nil, ctx.Err()
+				slog.DebugContext(ctx, "search: embedding exceeded its share of the read budget")
+			} else if f.err != nil {
+				slog.WarnContext(ctx, "search: embedding failed", "err", f.err)
+			}
+		}()
+	})
+}
+
+func (f *QueryEmbedding) Space() string { return embeddingSpace(f.emb) }
+
+func (f *QueryEmbedding) EmbedQuery(ctx context.Context, _ string) ([]float64, error) {
+	return f.Wait(ctx)
+}
+
+// Wait allows each leg to stop waiting without canceling the other waiters.
+func (f *QueryEmbedding) Wait(ctx context.Context) ([]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.start()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-f.done:
+	case <-f.provider.Done():
+		select {
+		case <-f.done:
+		default:
+			return nil, f.provider.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.vec, f.err
+}
+
+func embeddingSpace(emb QueryEmbedder) string {
+	if spaced, ok := emb.(interface{ Space() string }); ok {
+		return spaced.Space()
+	}
+	return ""
+}
+
+func vectorReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return vectorBudget(ctx, 350*time.Millisecond)
+}
+
+func vectorBudget(ctx context.Context, maximum time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		maximum = min(maximum, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, maximum)
+}

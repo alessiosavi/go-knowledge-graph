@@ -15,6 +15,29 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestChunkVectorModesAndAllowlist(t *testing.T) {
+	cfg, err := config.Load("")
+	if err != nil || cfg.ChunkVectors.Mode != config.ChunkVectorsOff || len(cfg.ChunkVectors.Domains) != 0 {
+		t.Fatalf("default chunk vectors = %+v, %v", cfg.ChunkVectors, err)
+	}
+	t.Setenv("GKG_CHUNK_VECTORS", "backfill")
+	t.Setenv("GKG_CHUNK_VECTORS_DOMAINS", "parent, child")
+	t.Setenv("GKG_CHUNK_VECTORS_CAPACITY", "128")
+	t.Setenv("GKG_CHUNK_VECTORS_MEMORY_LIMIT_MIB", "832")
+	cfg, err = config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.ChunkVectors
+	if !got.Writes() || got.Reads() || !reflect.DeepEqual(got.Domains, []string{"parent", "child"}) || got.Capacity != 128 || got.MemoryLimitMiB != 832 {
+		t.Fatalf("chunk vector env config = %+v", got)
+	}
+	t.Setenv("GKG_CHUNK_VECTORS_DOMAINS", "*")
+	if _, err := config.Load(""); err == nil {
+		t.Fatal("wildcard allowlist was accepted")
+	}
+}
+
 func TestProductTextConfig(t *testing.T) {
 	values := map[string]string{
 		"GKG_PRODUCT_TEXT_SEARCH":           "true",

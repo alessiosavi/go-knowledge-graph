@@ -26,20 +26,21 @@ import (
 
 // Config is the root configuration.
 type Config struct {
-	Memgraph    MemgraphConfig    `yaml:"memgraph"`
-	Server      ServerConfig      `yaml:"server"`
-	Extractor   ExtractorConfig   `yaml:"extractor"`
-	Embedder    EmbedderConfig    `yaml:"embedder"`
-	ProductText ProductTextConfig `yaml:"product_text"`
-	Converter   ConverterConfig   `yaml:"converter"`
-	Judge       JudgeConfig       `yaml:"judge"`
-	GCP         GCPConfig         `yaml:"gcp"`
-	Facts       FactsConfig       `yaml:"facts"`
-	Domain      DomainConfig      `yaml:"domain"`
-	Agent       AgentConfig       `yaml:"agent"`
-	Ingest      IngestConfig      `yaml:"ingest"`
-	Labels      LabelsConfig      `yaml:"labels"`
-	Limits      LimitsConfig      `yaml:"limits"`
+	Memgraph     MemgraphConfig    `yaml:"memgraph"`
+	Server       ServerConfig      `yaml:"server"`
+	Extractor    ExtractorConfig   `yaml:"extractor"`
+	Embedder     EmbedderConfig    `yaml:"embedder"`
+	ProductText  ProductTextConfig `yaml:"product_text"`
+	ChunkVectors ChunkVectorConfig `yaml:"chunk_vectors"`
+	Converter    ConverterConfig   `yaml:"converter"`
+	Judge        JudgeConfig       `yaml:"judge"`
+	GCP          GCPConfig         `yaml:"gcp"`
+	Facts        FactsConfig       `yaml:"facts"`
+	Domain       DomainConfig      `yaml:"domain"`
+	Agent        AgentConfig       `yaml:"agent"`
+	Ingest       IngestConfig      `yaml:"ingest"`
+	Labels       LabelsConfig      `yaml:"labels"`
+	Limits       LimitsConfig      `yaml:"limits"`
 }
 
 // MemgraphConfig points at the Memgraph instance.
@@ -340,6 +341,7 @@ func defaults() Config {
 			BaseURL: "https://api.openai.com/v1",
 			Dim:     768,
 		},
+		ChunkVectors: ChunkVectorConfig{Mode: ChunkVectorsOff},
 		ProductText: ProductTextConfig{
 			SearchTimeout:  defaultProductTextSearchTimeout,
 			AutoTimeout:    defaultProductTextAutoTimeout,
@@ -425,6 +427,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Ingest.FetchRetries < 0 || cfg.Ingest.FetchRetries > 10 {
 		return Config{}, errors.New("config: GKG_INGEST_FETCH_RETRIES must be between 0 and 10")
+	}
+	if err := cfg.ChunkVectors.validate(); err != nil {
+		return Config{}, err
 	}
 	if err := cfg.ProductText.validate(); err != nil {
 		return Config{}, err
@@ -520,6 +525,9 @@ func Load(path string) (Config, error) {
 // GKG_SERVER_ADDR, GKG_EXTRACTOR_OPENAI_BASE_URL.
 func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	return walkEnv(reflect.ValueOf(cfg).Elem(), "GKG", func(key string) (string, bool) {
+		if key == "GKG_CHUNK_VECTORS_MODE" {
+			return lookup("GKG_CHUNK_VECTORS")
+		}
 		val, ok := lookup(key)
 		switch key {
 		case "GKG_CONVERTER_SYNC_WAIT_S", "GKG_CONVERTER_DOCUMENT_TIMEOUT_S":
