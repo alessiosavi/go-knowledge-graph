@@ -108,6 +108,8 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 	for _, tc := range []struct{ fields, want string }{
 		{question + `,"max_products":1`, `{"id":"one",` + question + `,"max_products":1}`},
 		{question + `,"reasoning_effort":"low"`, `"generation":{"reasoning_effort":"low"}`},
+		{question + `,"generation":null,"reasoning_effort":"low"`, `"generation":{"reasoning_effort":"low"}`},
+		{question + `,"generation":{},"reasoning_effort":"low"`, `"generation":{},"reasoning_effort":"low"}`},
 	} {
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			got, err := io.ReadAll(r.Body)

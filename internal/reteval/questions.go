@@ -97,10 +97,15 @@ func prepare(set QuestionSet) (QuestionSet, error) {
 		if len(q.Kinds) == 0 {
 			q.Kinds = []string{"chunk", "auto"}
 		}
+		seenKinds := map[string]bool{}
 		for _, k := range q.Kinds {
 			if k != "chunk" && k != "auto" {
 				return fail(fmt.Sprintf("unsupported kind %q; kind must be chunk or auto", k))
 			}
+			if seenKinds[k] {
+				return fail(fmt.Sprintf("duplicate kind %q", k))
+			}
+			seenKinds[k] = true
 		}
 		window, err := graph.ParseDateWindow(q.Since, q.Until)
 		if err != nil {

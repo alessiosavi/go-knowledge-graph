@@ -492,9 +492,9 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	err = scanEvalJSONL(f, func(raw []byte) error {
 		if opt.route == evalAnswerRoute {
 			var row struct {
-				ID              string          `json:"id"`
-				Generation      json.RawMessage `json:"generation"`
-				ReasoningEffort json.RawMessage `json:"reasoning_effort"`
+				ID              string           `json:"id"`
+				Generation      *json.RawMessage `json:"generation"`
+				ReasoningEffort *json.RawMessage `json:"reasoning_effort"`
 			}
 			if err := json.Unmarshal(raw, &row); err != nil {
 				return err
@@ -506,10 +506,10 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 			if selectID(row.ID) {
 				// The production handler owns request decoding and validation.
 				payload := bytes.TrimSuffix(raw, []byte("\n"))
-				if row.Generation == nil && row.ReasoningEffort != nil && string(row.ReasoningEffort) != "null" {
-					// Keep the legacy JSONL alias when no wire generation field is supplied.
+				if row.Generation == nil && row.ReasoningEffort != nil {
+					// The legacy alias supplies generation for missing or null values.
 					end := bytes.LastIndexByte(payload, '}')
-					payload = slices.Concat(payload[:end], []byte(`,"generation":{"reasoning_effort":`), row.ReasoningEffort, []byte("}"), payload[end:])
+					payload = slices.Concat(payload[:end], []byte(`,"generation":{"reasoning_effort":`), *row.ReasoningEffort, []byte("}"), payload[end:])
 				}
 				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload})
 			}

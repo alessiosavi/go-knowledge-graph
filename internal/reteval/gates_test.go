@@ -131,6 +131,75 @@ func TestGateManifestAndRetrieval(t *testing.T) {
 	}
 }
 
+func TestGateManifestRejectsMismatchedRun(t *testing.T) {
+	const source = "guide.pdf"
+	q := Question{ID: "fixture", Question: "What fits?", Domain: "parent", Language: "en",
+		Slices: []string{"paraphrase"}, Kinds: []string{"chunk"}, Gold: []Anchor{{Source: source, Quote: "gold"}},
+		AnswerItems: []AnswerItem{{Names: []string{"fixture item"}, Evidence: []Anchor{{Source: source, Quote: "item"}}}}}
+	st := &gateStore{anchors: map[string][]graph.GoldChunk{
+		"gold": {{ChunkID: "a-gold", Source: source, Domain: "child"}},
+		"item": {{ChunkID: "b-gold", Source: source, Domain: "child"}},
+	}}
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(*Manifest, *Options, *QuestionSet)
+	}{
+		{name: "unchanged"},
+		{"snapshot", "snapshot id differs from manifest", func(_ *Manifest, opt *Options, _ *QuestionSet) {
+			opt.SnapshotID = "another-snapshot"
+		}},
+		{"domain-override", "scope differs from manifest", func(_ *Manifest, opt *Options, _ *QuestionSet) {
+			opt.Domain = "other"
+		}},
+		{"exact-scope", "scope differs from manifest", func(_ *Manifest, opt *Options, _ *QuestionSet) {
+			opt.ExactScope = true
+		}},
+		{"gold-file", "gold differs from manifest", func(_ *Manifest, _ *Options, set *QuestionSet) {
+			set.Questions[0].Gold = []Anchor{{Source: source, Quote: "changed gold"}}
+		}},
+		{"row-question", "manifest question or domain differs from gold", func(m *Manifest, _ *Options, _ *QuestionSet) {
+			m.Rows[0].Question = "Where is it?"
+		}},
+		{"row-domain", "manifest question or domain differs from gold", func(m *Manifest, _ *Options, _ *QuestionSet) {
+			m.Rows[0].Domain = "other"
+		}},
+		{"missing-item-start", "invalid manifest items", func(m *Manifest, _ *Options, _ *QuestionSet) {
+			m.Rows[0].ItemStarts = nil
+		}},
+		{"wrong-item-start", "invalid manifest item size", func(m *Manifest, _ *Options, _ *QuestionSet) {
+			m.Rows[0].ItemStarts[0] = 0
+		}},
+		{"extra-anchor", "invalid manifest anchors", func(m *Manifest, _ *Options, _ *QuestionSet) {
+			m.Rows[0].Anchors = append(m.Rows[0].Anchors, m.Rows[0].Anchors[0])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := QuestionSet{Schema: 2, Questions: []Question{q}}
+			opt := Options{SnapshotID: "frozen", Ks: []int{1}}
+			manifest, err := Validate(t.Context(), st, set, opt)
+			if err != nil || len(manifest.Rows) != 1 {
+				t.Fatalf("validate = %+v, %v", manifest, err)
+			}
+			if tc.mutate != nil {
+				tc.mutate(&manifest, &opt, &set)
+			}
+			set, err = Load(questionFile(t, set))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opt.Manifest = &manifest
+			report, err := Run(t.Context(), Deps{Store: st}, set, opt)
+			if tc.want == "" {
+				if err != nil || len(report.Questions) != 1 || report.Questions[0].ID != q.ID {
+					t.Fatalf("unchanged run = %+v, %v", report, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestGatePairedBootstrap(t *testing.T) {
 	deltas := [][]float64{{1, 1}, {-1}, {0}, {1}}
 	opt := CompareOptions{Resamples: 1000, Seed: 29, MinFamilies: 4}
