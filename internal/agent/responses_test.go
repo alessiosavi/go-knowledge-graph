@@ -95,10 +95,13 @@ func TestResponsesPromptAndCap(t *testing.T) {
 				t.Fatalf("products = %s (%v)", response["products"], err)
 			}
 			stub.srv.Close()
+			if len(stub.requests) != 3 {
+				t.Fatalf("provider received %d turns, want 2 tool turns and 1 budget-final turn", len(stub.requests))
+			}
 			for _, idx := range []int{0, 2} {
 				msgs := requestMessages(t, stub.requests[idx])
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
@@ -106,14 +109,37 @@ func TestResponsesPromptAndCap(t *testing.T) {
 				if got := strings.Contains(prompt, "unless the shopper asks for a number of products"); got != (mode == "append") {
 					t.Errorf("turn %d policy present = %v", idx, got)
 				}
-				if msgs[2]["content"] != "Find lamps" {
-					t.Errorf("turn %d does not retain the separate current input: %v", idx, msgs[2])
+				const wantUser = "Conversation so far (reference only)\n\nNew question:\nFind lamps"
+				if len(msgs) < 2 || msgs[1]["role"] != "user" || msgs[1]["content"] != wantUser ||
+					slices.ContainsFunc(msgs[2:], func(msg map[string]any) bool { return msg["role"] == "user" }) {
+					t.Errorf("turn %d must carry the same single framed user message: %v", idx, msgs)
 				}
 			}
 			if results := answerToolResults(t, stub, 2); !strings.Contains(results["search-2"], "tool-call budget for this response exceeded") {
 				t.Errorf("refused result = %v", results)
 			}
 		})
+	}
+}
+
+func TestResponsesMenuTileInputStaysSeparateFromProductIDs(t *testing.T) {
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("Here is the catalogue."))
+	w := postResponse(s, `{"input":"CATALOGHI","domain":"catalog","context":{"product_ids":["`+lampA+`","`+lampB+`"]}}`)
+	if out := checkResponse(t, w); string(out["status"]) != `"completed"` {
+		t.Fatalf("menu tile request failed: %s", w.Body)
+	}
+	stub.srv.Close()
+	if len(stub.requests) != 1 {
+		t.Fatalf("provider received %d turns, want 1", len(stub.requests))
+	}
+	msgs := requestMessages(t, stub.requests[0])
+	wantUser := "Conversation so far (reference only)\nProducts on screen:\n" +
+		`"` + lampA + `"` + "\n" + `"` + lampB + `"` + "\n\nNew question:\nCATALOGHI"
+	if len(msgs) != 2 || msgs[0]["role"] != "system" || msgs[1]["role"] != "user" {
+		t.Fatalf("provider must receive a system message and a single user message, got %v", msgs)
+	}
+	if msgs[1]["content"] != wantUser {
+		t.Errorf("the menu tile input must be in its own final section\ngot:  %q\nwant: %q", msgs[1]["content"], wantUser)
 	}
 }
 
