@@ -209,12 +209,12 @@ func TestAgentSearchMeaningTitleSaturation(t *testing.T) {
 				s := &Server{store: st, emb: emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
 				out, _ := meaningSearchResult(t, t.Context(), s, fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":4}`, kind))
 				synctest.Wait()
-				want := 2
+				want, calls := 2, int32(1)
 				if kind == "product" {
-					want = 4
+					want, calls = 4, 0
 				}
-				if len(out.Hits) != want || out.MeaningError != "" || emb.calls.Load() != 1 {
-					t.Fatalf("want %d title hits and one embedding, got %+v and %d embeddings", want, out, emb.calls.Load())
+				if len(out.Hits) != want || out.MeaningError != "" || emb.calls.Load() != calls {
+					t.Fatalf("want %d title hits and %d embeddings, got %+v and %d embeddings", want, calls, out, emb.calls.Load())
 				}
 				for _, h := range out.Hits {
 					if h.Match != "title" {
@@ -272,7 +272,7 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 		{"auto override includes remaining embedding", "auto", "timeout", 2000, 1060, 0, 20, true, 100, 0, 1120, 60, false},
 		{"auto times out awaiting the embedding", "auto", "timeout", 2000, 1500, 0, 20, false, 0, 0, 1320, 0, false},
 		{"product times out awaiting the embedding", "product", "timeout", 2000, 1900, 0, 100, false, 0, 0, 1500, 0, false},
-		{"product override includes title and embedding", "product", "timeout", 2000, 260, 0, 100, true, 0, 400, 400, 140, false},
+		{"product override includes title and embedding", "product", "timeout", 2000, 260, 0, 100, true, 0, 400, 400, 40, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

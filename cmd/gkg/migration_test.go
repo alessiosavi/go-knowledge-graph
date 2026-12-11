@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,14 +33,11 @@ func TestCommandsRefuseNewerSchema(t *testing.T) {
 					migrationQuery(t, `MATCH (e:Entity {id: 'repair-newer'}) DELETE e`, nil)
 				})
 			}
-			// Keep an accidental serve startup bounded; it must report the
-			// schema error before attempting to bind this occupied address.
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
+			if args[0] == "serve" {
+				t.Setenv("GKG_SERVER_ADDR", "127.0.0.1:0")
+				// Stop an accidental startup after the schema guard.
+				t.Setenv("GKG_EXTRACTOR_MODE", "invalid-test-mode")
 			}
-			defer ln.Close()
-			t.Setenv("GKG_SERVER_ADDR", ln.Addr().String())
 			t.Setenv("GKG_MEMGRAPH_URI", os.Getenv(graphtest.URIEnv))
 			// An accidental MCP startup must also return instead of waiting
 			// for the test runner's stdin. No MCP transport should be opened.

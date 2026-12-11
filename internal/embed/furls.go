@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alessiosavi/GoGPUtils/retry"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
@@ -112,13 +113,16 @@ func (f *Furls) BatchOnceLimit() int {
 
 // EmbedBatchOnce sends one product-side POST and returns individual outcomes.
 func (f *Furls) EmbedBatchOnce(ctx context.Context, texts []string) ([]EntryResult, error) {
+	return f.embedBatchOnce(ctx, texts, furlsSingleBatch)
+}
+
+func (f *Furls) embedBatchOnce(ctx context.Context, texts []string, policy furlsCallPolicy) ([]EntryResult, error) {
 	if len(texts) == 0 || len(texts) > f.BatchOnceLimit() {
 		return nil, fmt.Errorf("embed: furls: expected 1 to %d texts, got %d", f.BatchOnceLimit(), len(texts))
 	}
-	client := *f.productClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	vecs, failures, err := f.call(ctx, &client, f.productURL, furlsEntries(texts), true)
-	if err != nil {
+	client := withoutRedirects(f.productClient)
+	vecs, failures, err := f.call(ctx, client, f.productURL, furlsEntries(texts), policy)
+	if vecs == nil {
 		return nil, err
 	}
 	results := make([]EntryResult, len(texts))
@@ -139,15 +143,24 @@ func (f *Furls) EmbedBatchOnce(ctx context.Context, texts []string) ([]EntryResu
 		}
 		results[fl.index] = EntryResult{ErrorCode: code, Error: fl.message}
 	}
-	return results, nil
+	return results, err
 }
 
 // EmbedQuery embeds one query text through the query FURL (cache-only
 // side; a single-entry body).
 func (f *Furls) EmbedQuery(ctx context.Context, text string) ([]float64, error) {
-	vecs, err := f.embed(ctx, f.queryClient, f.queryURL, []string{text})
+	client := withoutRedirects(f.queryClient)
+	entries := furlsEntries([]string{text})
+	vecs, failures, err := f.call(ctx, client, f.queryURL, entries, furlsSingleQuery)
 	if err != nil {
 		return nil, err
+	}
+	if len(failures) != 0 {
+		failure := failures[0]
+		return nil, furlsEntryError(entries[0].ID, failure.errorCode, failure.message)
+	}
+	if f.dim > 0 && len(vecs[0]) != f.dim {
+		return nil, fmt.Errorf("embed: furls: vector dimension %d does not match the configured dim %d", len(vecs[0]), f.dim)
 	}
 	return vecs[0], nil
 }
@@ -260,7 +273,7 @@ func (f *Furls) embed(ctx context.Context, client *http.Client, url string, text
 // vector.
 func (f *Furls) embedChunk(ctx context.Context, client *http.Client, url string, texts []string) ([][]float64, error) {
 	entries := furlsEntries(texts)
-	vecs, failures, err := f.call(ctx, client, url, entries, false)
+	vecs, failures, err := f.call(ctx, client, url, entries, furlsLegacy)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +287,7 @@ func (f *Furls) embedChunk(ctx context.Context, client *http.Client, url string,
 		for i, fl := range failures {
 			failed[i] = entries[fl.index]
 		}
-		vecs2, failures2, err := f.call(ctx, client, url, failed, false)
+		vecs2, failures2, err := f.call(ctx, client, url, failed, furlsLegacy)
 		if err != nil {
 			return nil, err
 		}
@@ -322,6 +335,15 @@ func furlsEntries(texts []string) []furlsEntry {
 	return entries
 }
 
+type furlsCallPolicy uint8
+
+const (
+	furlsLegacy furlsCallPolicy = iota
+	furlsSingleBatch
+	furlsChunkBatch
+	furlsSingleQuery
+)
+
 // call posts one batch and returns vectors aligned to entries (nil where
 // the entry has no usable vector) plus its failures. Results are mapped by
 // id; a slot without its own id is a positional fallback for lenient
@@ -329,7 +351,8 @@ func furlsEntries(texts []string) []furlsEntry {
 // (that would attach one entry's vector to another). A present non-empty
 // embedding is usable even when error/error_code accompany it for the
 // legacy document/query path (persistence may fail after computation).
-func (f *Furls) call(ctx context.Context, client *http.Client, url string, entries []furlsEntry, once bool) ([][]float64, []furlsFailure, error) {
+func (f *Furls) call(ctx context.Context, client *http.Client, url string, entries []furlsEntry, policy furlsCallPolicy) ([][]float64, []furlsFailure, error) {
+	once := policy != furlsLegacy
 	payload := struct {
 		Entries    []furlsEntry `json:"entries"`
 		Dimensions int          `json:"dimensions,omitempty"`
@@ -381,23 +404,33 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	receivedAt := time.Now()
+	hint, _ := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), receivedAt)
+	status := HTTPError{Status: resp.StatusCode, RetryAfter: hint, ReceivedAt: receivedAt}
+	var rejection error
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if once {
-			return nil, nil, HTTPError{Status: resp.StatusCode}
+		if !once {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
+			return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 		}
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
-		return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		if policy != furlsChunkBatch || !errors.Is(status, ErrInputRejected) {
+			return nil, nil, status
+		}
+		rejection = status
 	}
 	var parsed struct {
 		Results []furlsResult `json:"results"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, furlsResponseCap)).Decode(&parsed); err != nil {
+		if rejection != nil {
+			return nil, nil, rejection
+		}
 		if once {
 			return nil, nil, fmt.Errorf("%w: cannot read furls response", ErrTransport)
 		}
 		return nil, nil, fmt.Errorf("embed: furls: decode response: %w", err)
 	}
-	if once && parsed.Results == nil {
+	if once && parsed.Results == nil && rejection == nil {
 		return nil, nil, errors.New("embed: furls: response missing results")
 	}
 	byID := make(map[string]furlsResult, len(parsed.Results))
@@ -406,17 +439,28 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 	}
 	vecs := make([][]float64, len(entries))
 	var failures []furlsFailure
+	structuredRejection := false
 	for i, e := range entries {
 		r, ok := byID[e.ID]
 		if !ok && i < len(parsed.Results) && parsed.Results[i].ID == "" {
 			// A slot without an id is safe to use positionally.
 			r = parsed.Results[i]
 		}
-		if len(r.Embedding) > 0 && (!once || (r.ErrorCode == "" && r.Error == "")) {
+		if rejection != nil {
+			structuredRejection = structuredRejection || chunkInputRejected(r.ErrorCode)
+		}
+		strict := policy == furlsSingleBatch || policy == furlsChunkBatch
+		if len(r.Embedding) > 0 && (!strict || (r.ErrorCode == "" && r.Error == "")) {
 			vecs[i] = r.Embedding
 			continue
 		}
 		failures = append(failures, furlsFailure{index: i, errorCode: r.ErrorCode, message: r.Error})
+	}
+	if rejection != nil && !structuredRejection {
+		return nil, nil, rejection
+	}
+	if policy == furlsChunkBatch && hint > 0 {
+		return vecs, failures, status
 	}
 	return vecs, failures, nil
 }

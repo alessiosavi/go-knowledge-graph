@@ -508,6 +508,11 @@ func buildPipeline(ctx context.Context, cfg config.Config, st *graph.Store) (*in
 		if err != nil {
 			return nil, nil, err
 		}
+		if mode := cfg.ChunkVectors.Mode; mode != "" && mode != config.ChunkVectorsOff {
+			if err := st.CheckChunkVectorSpace(ctx, emb.Space()); err != nil {
+				return nil, nil, err
+			}
+		}
 		// Warn-only space tripwire: two providers can share a dimension,
 		// so the store cannot detect a source switch — a mismatch means
 		// the stored vectors must be cleared and re-ingested first.
@@ -558,6 +563,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	if profilerListener != nil {
 		defer profilerListener.Close()
 	}
+	listener, err := net.Listen("tcp", cfg.Server.Addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
+	defer listener.Close()
 	st, err := graph.Open(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
@@ -577,6 +588,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
+	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, pipe.HasQueuedDocuments, false, metrics)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
@@ -586,16 +602,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	defer startChunkVectorWorker(ctx, chunkWorker)()
+
 	rest := newAPIServer(state, cfg, st, pipe, emb, metrics)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-	}
-	listener, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
-		return 1
 	}
 	errCh := make(chan error, 2)
 	if profiler != nil {
@@ -849,6 +862,10 @@ func runMCP(args []string, stdout, stderr io.Writer) int {
 	}
 	pipe, emb, err := buildPipeline(ctx, cfg, st)
 	if err != nil {
+		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
+		return 1
+	}
+	if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, false, nil); err != nil {
 		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
 		return 1
 	}

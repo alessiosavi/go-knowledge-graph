@@ -14,22 +14,6 @@ import (
 
 const productSearchTimeout = 200 * time.Millisecond
 
-// passageSearchStore remembers the chunk rows for a single search. If auto
-// needs to recover a passage cut by rank fusion, the chunk search reuses them.
-type passageSearchStore struct {
-	search.Store
-	passages []graph.ChunkSearchRow
-}
-
-func (s *passageSearchStore) ChunkTextSearchInWindow(ctx context.Context, query string, scope graph.Scope, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error) {
-	if len(s.passages) != 0 {
-		return s.passages[:min(limit, len(s.passages))], nil
-	}
-	rows, err := s.Store.ChunkTextSearchInWindow(ctx, query, scope, limit, window)
-	s.passages = rows
-	return rows, err
-}
-
 func (s *Server) searchProductHits(ctx context.Context, hits []searchHitOut, query, domain string, limit int) ([]searchHitOut, string) {
 	ctx, cancel := context.WithTimeout(ctx, productSearchTimeout)
 	defer cancel()
@@ -76,10 +60,14 @@ func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbe
 	for _, hit := range out.Hits {
 		excluded = append(excluded, hit.ID)
 	}
-	vec, err := future.Wait(ctx)
+	err := s.store.CheckProductTextIndex(ctx)
 	var result graph.ProductTextSearchResult
 	if err == nil {
-		result, err = search.ReadProductMeaning(ctx, s.store, vec, domain, remaining, excluded)
+		var vec []float64
+		vec, err = future.Wait(ctx)
+		if err == nil {
+			result, err = search.ReadProductMeaning(ctx, s.store, vec, domain, remaining, excluded)
+		}
 	}
 	switch {
 	case graph.IsQueryTimeout(ctx, err):
@@ -176,11 +164,8 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 	}
 	budget = toolResultCap - len(raw) + 1
 
-	passage := -1
-	if out.Hits[0].Kind == "product" {
-		passage = slices.IndexFunc(out.Hits, func(hit searchHitOut) bool { return hit.Kind == "chunk" })
-	}
-	if passage >= 0 {
+	passage := slices.IndexFunc(out.Hits, func(hit searchHitOut) bool { return hit.Kind == "chunk" })
+	if passage > 0 {
 		if sizes[0]+sizes[passage] > budget {
 			hit := &out.Hits[passage]
 			hit.Title = truncateSearchRunes(hit.Title, 200)
@@ -213,7 +198,7 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 	hits := out.Hits[:0]
 	omitProducts := false
 	for i, hit := range out.Hits {
-		if i == passage {
+		if i == passage && passage > 0 {
 			hits = append(hits, hit) // already paid for
 			continue
 		}

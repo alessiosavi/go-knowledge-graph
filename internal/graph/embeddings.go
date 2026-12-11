@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -23,15 +24,12 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dim int) error {
 	if dim <= 0 {
 		return fmt.Errorf("graph: vector index: dimension %d must be positive", dim)
 	}
-	recs, err := s.runRead(ctx, "SHOW VECTOR INDEX INFO", nil)
+	index, err := s.entityVectorIndex(ctx)
 	if err != nil {
-		return fmt.Errorf("graph: inspect vector indexes: %w", err)
+		return err
 	}
-	for _, r := range recs {
-		if getString(r, "index_name") != entityVectorIndexName {
-			continue
-		}
-		if existing := getInt(r, "dimension"); existing != dim {
+	if index != nil {
+		if existing := getInt(index, "dimension"); existing != dim {
 			return fmt.Errorf("graph: vector index %s exists with dimension %d, want %d", entityVectorIndexName, existing, dim)
 		}
 		return nil
@@ -45,6 +43,34 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dim int) error {
 		return fmt.Errorf("graph: create vector index: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) entityVectorIndex(ctx context.Context) (*neo4j.Record, error) {
+	rows, err := s.runRead(ctx, "SHOW VECTOR INDEX INFO", nil)
+	if err != nil {
+		return nil, fmt.Errorf("graph: inspect entity_vec: %w", err)
+	}
+	for _, row := range rows {
+		if getString(row, "index_name") == entityVectorIndexName {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
+
+// EntityVectorEligible lets search skip embedding when there are no indexed
+// entities or the requested embedding dimension cannot query the index.
+func (s *Store) EntityVectorEligible(ctx context.Context, space string) (bool, error) {
+	index, err := s.entityVectorIndex(ctx)
+	if err != nil || index == nil || getInt(index, "size") <= 0 {
+		return false, err
+	}
+	if sep := strings.LastIndexByte(space, '|'); sep >= 0 {
+		if dim, err := strconv.Atoi(space[sep+1:]); err == nil && dim > 0 {
+			return getInt(index, "dimension") == dim, nil
+		}
+	}
+	return true, nil
 }
 
 // SetEntityEmbeddings stores a batch of entity embeddings inside one

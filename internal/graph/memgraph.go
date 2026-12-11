@@ -27,10 +27,13 @@ type Store struct {
 	// processes against one database are out of scope for v0 (one gkg
 	// process owns the store).
 	mu                  sync.Mutex
+	chunkInputRevision  uint64 // guarded by mu
 	writeLockWait       func(time.Duration)
 	productLinks        productLinkCache
 	productTextFloor    float64
 	productTextCoverage productTextCoverageCache
+	chunkVectors        chunkVectorRuntime
+	chunkReadiness      chunkReadinessCache
 }
 
 // SetWriteLockWaitObserver registers the optional lock wait observer.
@@ -221,6 +224,14 @@ func (s *Store) runWriteTxLocked(ctx context.Context, fn func(tx neo4j.ManagedTr
 	}
 	defer s.mu.Unlock()
 	return s.runWriteTx(ctx, fn)
+}
+
+// runChunkInputMutation fences approval snapshots taken during this write.
+func (s *Store) runChunkInputMutation(ctx context.Context, fn func(neo4j.ManagedTransaction) error) error {
+	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+		s.chunkInputRevision++
+		return fn(tx)
+	})
 }
 
 // txRun runs one query inside a managed transaction, draining its result.

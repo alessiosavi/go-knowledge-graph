@@ -512,19 +512,18 @@ ORDER BY score DESC`, params)
 	}
 	out := make([]ChunkSearchRow, 0, len(recs))
 	for _, r := range recs {
-		date, origin := recordDocumentDate(r)
-		out = append(out, ChunkSearchRow{
-			ID:     getString(r, "id"),
-			DocID:  getString(r, "doc_id"),
-			Title:  getString(r, "title"),
-			Text:   getString(r, "text"),
-			Domain: getString(r, "domain"),
-
-			DocumentDate:       date,
-			DocumentDateSource: origin,
-		})
+		out = append(out, chunkSearchRow(r))
 	}
 	return out, nil
+}
+
+func chunkSearchRow(r *neo4j.Record) ChunkSearchRow {
+	date, origin := recordDocumentDate(r)
+	return ChunkSearchRow{
+		ID: getString(r, "id"), DocID: getString(r, "doc_id"),
+		Title: getString(r, "title"), Text: getString(r, "text"), Domain: getString(r, "domain"),
+		DocumentDate: date, DocumentDateSource: origin,
+	}
 }
 
 // EntityVectorSearch returns entity ids ordered by vector distance; it
