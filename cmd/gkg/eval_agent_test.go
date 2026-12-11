@@ -129,7 +129,7 @@ func (f agentEvalFixture) args(flags ...string) []string {
 	args := []string{"eval-agent", "--questions", f.questions, "--out", f.out, "--arm", "DS", "--manifest", f.manifest,
 		"--ledger", f.ledger, "--ledger-genesis", f.genesis, "--run-id", f.runID, "--allotment", f.allotment}
 	for i := 0; i+1 < len(flags); i++ {
-		if flags[i] == "--route" && flags[i+1] == "answer" {
+		if flags[i] == "--route" && flags[i+1] == "responses" {
 			args = append(args, "--snapshot", "answer-fixture")
 			break
 		}
@@ -333,6 +333,10 @@ func seedEvalAnswerDomain(t *testing.T) {
 	}
 }
 
+func structuredEvalQuestion(id string) map[string]any {
+	return map[string]any{"id": id, "input": "Question " + id}
+}
+
 func TestEvalAgentAnswerRouteRow(t *testing.T) {
 	const (
 		product = "shop.example:eval-answer-lamp"
@@ -346,17 +350,18 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 		}
 		agentEvalReply(w, reply)
 	})
-	q := agentEvalQuestion("answer", false)
-	q["domain"], q["reasoning_effort"] = evalAnswerTestDomain, "low"
-	delete(q, "sse")
-	unknown := agentEvalQuestion("unknown", false)
+	q := structuredEvalQuestion("answer")
+	q["domain"] = evalAnswerTestDomain
+	q["generation"] = map[string]any{"reasoning_effort": "low"}
+	q["include"] = []string{"all"}
+	unknown := structuredEvalQuestion("unknown")
 	unknown["domain"] = "eval-unknown-domain"
-	foreign := agentEvalQuestion("foreign", false)
+	foreign := structuredEvalQuestion("foreign")
 	foreign["domain"] = evalAnswerTestDomain
 	foreign["context"] = map[string]any{"product_ids": []string{"other.example:lamp"}}
-	malformed := agentEvalQuestion("malformed", false)
+	malformed := structuredEvalQuestion("malformed")
 	malformed["domain"], malformed["context"] = evalAnswerTestDomain, "invalid context type"
-	f := newAgentEvalFixture(t, srv, q, agentEvalQuestion("missing", false), unknown, foreign, malformed)
+	f := newAgentEvalFixture(t, srv, q, structuredEvalQuestion("missing"), unknown, foreign, malformed)
 	seedEvalAnswerDomain(t)
 	migrationQuery(t, `CREATE (:Product:EvalAnswerFixture {id:$id, domain:$domain, store:'shop.example', product_id:$product, title:'Fixture Lamp'}),
 		(d:Document:EvalAnswerFixture {id:'eval-answer-doc', domain:$domain, title:'Fixture Manual', source:'manual'}),
@@ -364,10 +369,10 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 		map[string]any{"id": productobs.ProductID("shop.example", product), "domain": evalAnswerTestDomain,
 			"product": product, "text": strings.Repeat("x", 5<<10)})
 
-	f.dispatch(t, 0, "--route", "answer")
+	f.dispatch(t, 0, "--route", "responses")
 	rows := agentEvalRows(t, f, 5)
 	row := rows[0]
-	if row["id"] != "answer" || row["route"] != "answer" || row["arm"] != "DS" || row["model"] != agentEvalTestModel ||
+	if row["id"] != "answer" || row["route"] != "responses" || row["arm"] != "DS" || row["model"] != agentEvalTestModel ||
 		row["manifest"] != f.manifest || row["http_status"] != float64(200) || row["pre_cleaning_reply"] != reply {
 		t.Fatalf("incorrect answer capture metadata: id=%v route=%v arm=%v model=%v manifest=%v status=%v reply=%q",
 			row["id"], row["route"], row["arm"], row["model"], row["manifest"], row["http_status"], row["pre_cleaning_reply"])
@@ -376,8 +381,8 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 		t.Fatalf("invalid elapsed milliseconds: %v", row["ms"])
 	}
 	response := row["response"].(map[string]any)
-	if response["summary"] != "Pick the lamp." || response["contract"] != "gkg-answer/1" ||
-		response["domain"] != evalAnswerTestDomain || response["complete"] != true || len(response) != 13 {
+	if response["output_text"] != "Pick the lamp." || response["contract"] != "gkg-answer/2" ||
+		response["domain"] != evalAnswerTestDomain || response["status"] != "completed" || response["stored"] != false {
 		t.Fatal("capture does not contain the full cleaned answer response")
 	}
 	if sources, ok := response["sources"].([]any); !ok || len(sources) != 1 || sources[0].(map[string]any)["kind"] != "passage" {
@@ -425,15 +430,17 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 		{"error": "invalid_request", "detail": "domain_required"},
 		{"error": "invalid_request", "detail": "unknown_domain"},
 		{"error": "invalid_context", "detail": "context product IDs must have a valid store prefix bound to the domain and be at most 1 KiB"},
-		{"error": "invalid_json", "detail": "json: cannot unmarshal string into Go struct field answerHTTPRequest.context of type agent.answerHTTPContext"},
+		{"error": "invalid_request", "detail": "/context"},
 	} {
 		row := rows[i+1]
-		if row["http_status"] != float64(400) || !reflect.DeepEqual(row["response"], want) ||
+		got, ok := row["response"].(map[string]any)
+		if row["http_status"] != float64(400) || !ok || got["error"] != want["error"] ||
+			!strings.Contains(fmt.Sprint(got["detail"]), fmt.Sprint(want["detail"])) ||
 			row["pre_cleaning_reply"] != "" || !reflect.DeepEqual(row["visible_evidence"], []any{}) {
 			t.Errorf("invalid question row = %v, want HTTP 400 with %v and no model output", row, want)
 		}
 	}
-	f.dispatch(t, 0, "--route", "answer")
+	f.dispatch(t, 0, "--route", "responses")
 	if len(script.sent()) != 2 || !reflect.DeepEqual(agentEvalRows(t, f, 5), rows) || !reflect.DeepEqual(readJudgeEvalRows(t, f.ledger), ledger) {
 		t.Fatal("same-route resume rewrote rows, changed the closed ledger or reached the provider")
 	}
@@ -443,7 +450,7 @@ func TestEvalAgentAnswerContextForwarded(t *testing.T) {
 	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
 		agentEvalReply(w, "I can compare them.")
 	})
-	q := agentEvalQuestion("context", true)
+	q := structuredEvalQuestion("context")
 	q["domain"] = evalAnswerTestDomain
 	q["context"] = agent.AnswerContext{
 		ProductIDs: []string{"shop.example:lamp", "shop.example:shade"},
@@ -451,18 +458,18 @@ func TestEvalAgentAnswerContextForwarded(t *testing.T) {
 	}
 	f := newAgentEvalFixture(t, srv, q)
 	seedEvalAnswerDomain(t)
-	f.dispatch(t, 0, "--route", "answer")
+	f.dispatch(t, 0, "--route", "responses")
 	requests := script.sent()
 	if len(requests) != 1 || requests[0].Stream || len(requests[0].Messages) != 2 || requests[0].Messages[0].Role != "system" {
 		t.Fatalf("expected a single non-streaming answer request with context, got %v", requests)
 	}
 	msg := requests[0].Messages[1]
-	const want = `Conversation context (same shop, for reference only).
+	const want = `Conversation so far (reference only)
 Products on screen:
 "shop.example:lamp"
 "shop.example:shade"
-Conversation so far:
-user: "Find a lamp and shade."
+Caller history delta:
+shopper: "Find a lamp and shade."
 assistant: "I found both."
 
 New question:
@@ -478,16 +485,15 @@ func TestEvalAgentAnswerNamedProductsRow(t *testing.T) {
 			srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
 				agentEvalReply(w, "The fixture lamp is available.")
 			})
-			q := agentEvalQuestion("named", false)
-			q["domain"], q["question"] = evalAnswerTestDomain, "Do you have the Fixture Lamp?"
-			delete(q, "sse")
+			q := structuredEvalQuestion("named")
+			q["domain"], q["input"] = evalAnswerTestDomain, "Do you have the Fixture Lamp?"
 			f := newAgentEvalFixture(t, srv, q)
 			seedEvalAnswerDomain(t)
 			t.Setenv("GKG_AGENT_ANSWER_NAMED_PRODUCTS", strconv.FormatBool(enabled))
 			const product = "shop.example:eval-named-lamp"
 			migrationQuery(t, `CREATE (:Product:EvalAnswerFixture {id:$id, domain:$domain, store:'shop.example', product_id:$product, title:'Fixture Lamp'})`,
 				map[string]any{"id": productobs.ProductID("shop.example", product), "domain": evalAnswerTestDomain, "product": product})
-			f.dispatch(t, 0, "--route", "answer")
+			f.dispatch(t, 0, "--route", "responses")
 			row := agentEvalRows(t, f, 1)[0]
 			value, present := row["named_products"]
 			if present != enabled || row["http_status"] != float64(200) || len(script.sent()) != 1 {
@@ -498,7 +504,8 @@ func TestEvalAgentAnswerNamedProductsRow(t *testing.T) {
 				block := observation["block"].(string)
 				message := script.sent()[0].Messages[1].Content
 				if !reflect.DeepEqual(observation["names"], []any{"fixture lamp"}) || observation["shown"] != float64(1) ||
-					observation["block_bytes"] != float64(len(block)) || message != block+"\n\nNew question:\n"+q["question"].(string) ||
+					observation["block_bytes"] != float64(len(block)) || !strings.Contains(message, product) ||
+					!strings.HasSuffix(message, "\n\nNew question:\n"+q["input"].(string)) ||
 					!strings.Contains(block, product) {
 					t.Fatalf("named_products=%v, message=%q", observation, message)
 				}
@@ -541,7 +548,7 @@ func TestEvalAgentAnswerDisabledFailsFast(t *testing.T) {
 		{"answer-disabled", "GKG_AGENT_ANSWER_ENABLED", "agent.answer_enabled=false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q := agentEvalQuestion("disabled", false)
+			q := structuredEvalQuestion("disabled")
 			q["domain"] = evalAnswerTestDomain
 			f := newAgentEvalFixture(t, srv, q)
 			t.Setenv("GKG_AGENT_ANSWER_ENABLED", "true")
@@ -552,7 +559,7 @@ func TestEvalAgentAnswerDisabledFailsFast(t *testing.T) {
 			}
 
 			var stderr bytes.Buffer
-			if code := run(f.args("--route", "answer"), io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), tc.setting) {
+			if code := run(f.args("--route", "responses"), io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), tc.setting) {
 				t.Errorf("exit = %d, stderr = %q, want a refusal naming %s", code, stderr.String(), tc.setting)
 			}
 			if _, err := os.Stat(f.out); !os.IsNotExist(err) {
@@ -574,13 +581,13 @@ func TestEvalAgentAnswerPermanentAuthRecorded(t *testing.T) {
 	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
 		http.Error(w, "credential rejected", http.StatusUnauthorized)
 	})
-	q := agentEvalQuestion(id, false)
+	q := structuredEvalQuestion(id)
 	q["domain"] = evalAnswerTestDomain
 	f := newAgentEvalFixture(t, srv, q)
 	seedEvalAnswerDomain(t)
 
 	var stderr bytes.Buffer
-	if code := run(f.args("--route", "answer"), io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), "permanent") ||
+	if code := run(f.args("--route", "responses"), io.Discard, &stderr); code == 0 || !strings.Contains(stderr.String(), "permanent") ||
 		!strings.Contains(stderr.String(), "auth") {
 		t.Errorf("exit = %d, stderr = %q, want a permanent authentication failure", code, stderr.String())
 	}
@@ -594,7 +601,7 @@ func TestEvalAgentAnswerPermanentAuthRecorded(t *testing.T) {
 		t.Fatalf("want the failed attempt retained in an open run, got %v", ledger)
 	}
 
-	f.dispatch(t, 0, "--route", "answer")
+	f.dispatch(t, 0, "--route", "responses")
 	if len(script.sent()) != 1 || !reflect.DeepEqual(agentEvalRows(t, f, 1)[0], row) {
 		t.Fatal("resuming the answer run retried or rewrote the recorded failure")
 	}
@@ -607,9 +614,12 @@ func TestEvalAgentResumeRefusesOtherRoute(t *testing.T) {
 	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
 		http.Error(w, "unexpected request", http.StatusBadRequest)
 	})
-	for _, tc := range []struct{ existing, requested string }{{"", "answer"}, {"ask", "answer"}, {"answer", "ask"}} {
+	for _, tc := range []struct{ existing, requested string }{{"", "responses"}, {"ask", "responses"}, {"answer", "responses"}, {"responses", "ask"}} {
 		t.Run(fmt.Sprintf("%q-to-%s", tc.existing, tc.requested), func(t *testing.T) {
 			q := agentEvalQuestion("resume", false)
+			if tc.requested == "responses" {
+				q = structuredEvalQuestion("resume")
+			}
 			q["domain"] = evalAnswerTestDomain
 			f := newAgentEvalFixture(t, srv, q)
 			t.Setenv("GKG_AGENT_ANSWER_ENABLED", "true")

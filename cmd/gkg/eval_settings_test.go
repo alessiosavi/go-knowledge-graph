@@ -21,7 +21,10 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	got, _ := readEvalSettings(t)
 	assertSettingsKeys(t, got, "projection", "overrides", "asserted", "hash")
 	proj := got["projection"].(map[string]any)
-	assertSettingsKeys(t, proj, "judge", "agent", "gcp", "embedder", "limits")
+	assertSettingsKeys(t, proj, "version", "judge", "agent", "gcp", "embedder", "limits")
+	if proj["version"] != float64(2) {
+		t.Errorf("settings projection version = %v, want 2", proj["version"])
+	}
 	assertSettingsKeys(t, proj["judge"].(map[string]any), "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_effort", "prompt_version", "prompt_sha256")
 	agentFields := proj["agent"].(map[string]any)
 	assertSettingsKeys(t, agentFields, "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_efforts", "stream", "max_steps",

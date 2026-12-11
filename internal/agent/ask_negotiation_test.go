@@ -119,10 +119,6 @@ func TestDeprecatedStreamSuccessorHeader(t *testing.T) {
 	if rr.Code != http.StatusNotImplemented || rr.Header().Get("Deprecation") != "true" || rr.Header().Get("Link") != `</v1/agent/ask>; rel="successor-version"` {
 		t.Errorf("legacy stream response = %d, %v", rr.Code, rr.Header())
 	}
-	rr = doReq(t, s.AnswerHandler(), http.MethodPost, "/v1/agent/answer", `{}`, nil)
-	if rr.Header().Get("Deprecation") != "" {
-		t.Errorf("legacy answer carries an early deprecation header: %v", rr.Header())
-	}
 }
 
 func TestAgentStatusEmptyDeprecatedRoutes(t *testing.T) {

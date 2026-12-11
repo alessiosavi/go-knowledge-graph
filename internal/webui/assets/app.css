@@ -227,10 +227,10 @@ svg#graph .edge text {
   font-size: 10px;
 }
 #ask-mode-row,
-#ask-settings {
+.ask-settings {
   margin: 0.55rem 0;
 }
-#ask-settings summary {
+.ask-settings summary {
   width: fit-content;
   color: var(--accent);
   cursor: pointer;
@@ -242,11 +242,18 @@ svg#graph .edge text {
   margin: 0.5rem 0 0.85rem;
 }
 .generation-fields input,
-.generation-fields select {
+.generation-fields select,
+.answer-settings-fields textarea {
   display: block;
   width: 100%;
   margin-top: 0.15rem;
   color: var(--fg);
+}
+.answer-settings-fields {
+  margin: 0.5rem 0 0.85rem;
+}
+.answer-settings-fields .generation-fields {
+  margin-bottom: 0.35rem;
 }
 #ask-download {
   color: var(--accent);

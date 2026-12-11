@@ -136,6 +136,7 @@ function el(tag, className, text) {
   querySelectorAll() { return this.links; },
  };
 }
+
 const nodes = {"ask-download":{removeAttribute(){ delete this.href; }}, "ask-answer":el("div"), "ask-evidence":el("ul"), "ask-status":el("span"), "ask-domain":{value:"a"}};
 const context = {el, $:id => nodes[id], apiKey:"", TextDecoder, Blob, URL};
 vm.createContext(context);
@@ -185,5 +186,35 @@ context.stream({question:"question", domain:"a"}, nodes["ask-status"]).catch(err
 	rr = do(t, apiHandler(t, config.Config{}, nil, nil), http.MethodGet, "/ui/", nil, nil)
 	if !strings.Contains(rr.Body.String(), `id="reader-body" class="markdown-body"`) || !strings.Contains(app, "insertMarkdown(body, html);") {
 		t.Error("reader and answers must share Markdown insertion and styling")
+	}
+}
+
+func TestUIServedStructuredResponse(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("GKG_REQUIRE_NODE") == "1" {
+			t.Fatal("node is required for the UI behavior check")
+		}
+		t.Skip("node is required for the UI behavior check")
+	}
+	rr := do(t, apiHandler(t, config.Config{}, nil, nil), http.MethodGet, "/ui/app.js", nil, nil)
+	cmd := exec.Command(node, "--input-type=module", "-e", `
+import assert from "node:assert/strict";
+import { deepText, page } from "../webui/jstest/page.mjs";
+const fixture = { id: "catalog", name: "Catalog", products_bound: true };
+const p = await page(undefined, { enabled: true, answer: true }, [fixture], true, process.argv[1]);
+const path = "/v1/agent/responses";
+p.replies.set(path, { contract: "gkg-answer/2", status: "completed", output_text: "Structured prose.", stored: false, products: [] });
+p.elements.get("ask-mode").value = "structured";
+await p.fire("ask-mode", "change");
+p.elements.get("ask-input").value = "Find lamps";
+await p.fire("ask-form", "submit");
+const [request] = p.requests.filter(r => r.method === "POST");
+assert.equal(request.path, path);
+assert.deepEqual(JSON.parse(request.body), { input: "Find lamps", domain: "catalog", store: false, include: ["all"] });
+assert.match(deepText(p.elements.get("ask-answer")), /Structured prose/);
+`, rr.Body.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("structured response UI: %v\n%s", err, out)
 	}
 }

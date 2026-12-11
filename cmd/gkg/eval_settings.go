@@ -22,6 +22,9 @@ import (
 // Eval commands run without judge workers, regardless of the loaded mode.
 const evalJudgeMode = "off"
 
+// Version 2 binds structured evaluations to the Responses contract.
+const evalSettingsVersion = 2
+
 func runEvalSettings(args []string, stdout, stderr io.Writer) int {
 	const usage = "usage: gkg eval-settings"
 	fs := flag.NewFlagSet("eval-settings", flag.ContinueOnError)
@@ -83,6 +86,7 @@ func evalSettingsProjection(cfg config.Config) map[string]any {
 	agentBase, agentModel := agent.ResolveEndpoint(cfg.Agent)
 	embedderModel := embed.ResolveModel(cfg.Embedder.Provider, cfg.Embedder.Model)
 	return map[string]any{
+		"version": evalSettingsVersion,
 		"judge": map[string]any{
 			"auth": cfg.Judge.Auth, "base_url": redactSettingsURL(judgeBase), "model": judgeModel,
 			"temperature": cfg.Judge.Temperature, "max_tokens": cfg.Judge.MaxTokens, "reasoning_effort": cfg.Judge.ReasoningEffort,

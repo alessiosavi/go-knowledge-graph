@@ -23,12 +23,9 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		"enabled": cfg.ProductText.Search, "floor": cfg.ProductText.Floor,
 		"search_timeout": cfg.ProductText.SearchTimeout, "auto_timeout": cfg.ProductText.AutoTimeout,
 	}
-	if opt.route == evalAnswerRoute {
-		system, final := agent.EvalAnswerPrompts(cfg)
-		settings["answer_system_prompt"] = settingsSHA256([]byte(system))
-		settings["answer_final_prompt"] = settingsSHA256([]byte(final))
-	} else if opt.route == evalResponsesRoute {
+	if opt.route == evalResponsesRoute {
 		system, final, user := agent.EvalResponsePrompts(cfg)
+		settings["responses_contract"] = evalResponsesContract
 		settings["responses_system_prompt"] = settingsSHA256([]byte(system))
 		settings["responses_final_prompt"] = settingsSHA256([]byte(final))
 		settings["responses_user_message"] = settingsSHA256([]byte(user))
@@ -92,18 +89,13 @@ func selectEvalValidRows(questions []evalAgentQuestion, m reteval.Manifest, subs
 			return nil, fmt.Errorf("valid row %q is missing frozen question metadata; rerun eval-retrieval validate", q.id)
 		}
 		var request struct {
-			Question string `json:"question"`
-			Input    string `json:"input"`
-			Domain   string `json:"domain"`
+			Input  string `json:"input"`
+			Domain string `json:"domain"`
 		}
 		if err := json.Unmarshal(q.answer, &request); err != nil {
 			return nil, fmt.Errorf("verify answer row %q: %w", q.id, err)
 		}
-		question := request.Question
-		if q.route == evalResponsesRoute {
-			question = request.Input
-		}
-		if question != row.Question {
+		if request.Input != row.Question {
 			return nil, fmt.Errorf("answer row %q question differs from frozen gold", q.id)
 		}
 		if request.Domain != row.Domain {

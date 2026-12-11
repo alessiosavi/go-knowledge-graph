@@ -22,14 +22,15 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 		status            int
 		wantStop          bool
 	}{
-		{"success", `{"contract":"gkg-answer/1"}`, "", 200, false},
-		{"final_turn_failed", `{"contract":"gkg-answer/1","complete":false,"warnings":["final_turn_failed","budget_final"]}`, "final_turn_failed", 200, false},
-		{"no_answer", `{"contract":"gkg-answer/1","complete":false,"warnings":["no_answer"]}`, "no_answer", 200, false},
-		{"truncated", `{"contract":"gkg-answer/1","complete":false,"warnings":["truncated"]}`, "truncated", 200, false},
-		{"incomplete", `{"contract":"gkg-answer/1","complete":false,"warnings":["budget_final"]}`, "incomplete", 200, false},
-		{"budget_final_success", `{"contract":"gkg-answer/1","complete":true,"warnings":["budget_final"]}`, "", 200, false},
+		{"success", `{"contract":"gkg-answer/2","status":"completed"}`, "", 200, false},
+		{"final_turn_failed", `{"contract":"gkg-answer/2","status":"failed","warnings":["final_turn_failed","budget_final"]}`, "final_turn_failed", 200, false},
+		{"no_answer", `{"contract":"gkg-answer/2","status":"failed","warnings":["no_answer"]}`, "no_answer", 200, false},
+		{"truncated", `{"contract":"gkg-answer/2","status":"incomplete","warnings":["truncated"]}`, "truncated", 200, false},
+		{"incomplete", `{"contract":"gkg-answer/2","status":"incomplete","warnings":["budget_final"]}`, "incomplete", 200, false},
+		{"budget_final_success", `{"contract":"gkg-answer/2","status":"completed","warnings":["budget_final"]}`, "", 200, false},
 		{"http", `{"error":"invalid_request"}`, "invalid_request", 400, false},
 		{"timeout", `{"error":"timeout"}`, "timeout", 504, false},
+		{"legacy contract", `{"contract":"gkg-answer/1","complete":true}`, "decode", 200, true},
 		{"decode", `{"invalid":`, "decode", 200, true},
 		{"empty", "", "decode", 200, true},
 	} {
@@ -58,12 +59,19 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 	}
 }
 
+func TestEvalAgentRejectsLegacyAnswerRoute(t *testing.T) {
+	var stderr strings.Builder
+	if code := runEvalAgent([]string{"--route", "answer"}, &stderr); code != 2 || !strings.Contains(stderr.String(), "use --route responses") {
+		t.Fatalf("exit %d, stderr %q, want a refusal naming the successor", code, stderr.String())
+	}
+}
+
 func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = true, true
-	handler := agent.NewServer(cfg, nil, nil).AnswerHandler()
-	const question = `"question":"What fits?","domain":"manuals"`
-	opt := evalAgentOptions{route: evalAnswerRoute, questions: filepath.Join(t.TempDir(), "questions.jsonl")}
+	handler := agent.NewServer(cfg, nil, nil).ResponsesHandler()
+	const question = `"input":"What fits?","domain":"manuals"`
+	opt := evalAgentOptions{route: evalResponsesRoute, questions: filepath.Join(t.TempDir(), "questions.jsonl")}
 	read := func(t *testing.T, body string) []evalAgentQuestion {
 		t.Helper()
 		if err := os.WriteFile(opt.questions, []byte(`{"id":"one",`+body+"}\n"), 0600); err != nil {
@@ -93,32 +101,31 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 		question + `,"max_products":"1"`,
 		question + `,"generation":{"temperature":3}`,
 		question + `,"generation":{"temperature":3},"reasoning_effort":"low"`,
-		`"question":42,"domain":"manuals"`,
-		`"question":42,"question":"What fits?","domain":"manuals"`,
+		`"input":42,"domain":"manuals"`,
+		`"input":42,"input":"What fits?","domain":"manuals"`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			direct := httptest.NewRecorder()
-			handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/answer", strings.NewReader("{"+body+"}")))
+			handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader("{"+body+"}")))
 			row, err := evalAgentAnswerRow(t.Context(), handler, nil, read(t, body)[0], evalAgentMetadata{})
 			if err != nil || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
 				t.Errorf("production returned HTTP %d %s, evaluator returned HTTP %d %s (%v)", direct.Code, direct.Body, row.HTTPStatus, row.Response, err)
 			}
 		})
 	}
-	for _, tc := range []struct{ fields, want string }{
-		{question + `,"max_products":1`, `{"id":"one",` + question + `,"max_products":1}`},
-		{question + `,"reasoning_effort":"low"`, `"generation":{"reasoning_effort":"low"}`},
-		{question + `,"generation":null,"reasoning_effort":"low"`, `"generation":{"reasoning_effort":"low"}`},
-		{question + `,"generation":{},"reasoning_effort":"low"`, `"generation":{},"reasoning_effort":"low"}`},
+	for _, fields := range []string{
+		question + `,"max_products":1`,
+		question + `,"generation":{"reasoning_effort":"low"}`,
+		question + `,"instructions":"Use metric units.","instructions_mode":"replace","max_tool_calls":1`,
 	} {
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			got, err := io.ReadAll(r.Body)
-			if err != nil || !strings.Contains(string(got), tc.want) {
-				t.Errorf("handler received %s, want %s (%v)", got, tc.want, err)
+			if want := "{" + fields + "}"; err != nil || string(got) != want || r.URL.Path != "/v1/agent/responses" {
+				t.Errorf("handler received %s %s, want /v1/agent/responses %s (%v)", r.URL.Path, got, want, err)
 			}
-			_, _ = w.Write([]byte(`{"contract":"gkg-answer/1","complete":true}`))
+			_, _ = w.Write([]byte(`{"contract":"gkg-answer/2","status":"completed"}`))
 		})
-		if _, err := evalAgentAnswerRow(t.Context(), h, nil, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
+		if _, err := evalAgentAnswerRow(t.Context(), h, nil, read(t, fields)[0], evalAgentMetadata{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +136,7 @@ func TestEvalAgentManifestRequiresAllRows(t *testing.T) {
 		{ID: "one", Question: "What fits?", Domain: "manuals"},
 		{ID: "two", Question: "Where is it?", Domain: "manuals"},
 	}}
-	q := evalAgentQuestion{id: "one", answer: []byte(`{"question":"What fits?","domain":"manuals"}`)}
+	q := evalAgentQuestion{id: "one", answer: []byte(`{"input":"What fits?","domain":"manuals"}`)}
 	questions := []evalAgentQuestion{q}
 	if _, err := selectEvalValidRows(questions, m, nil); err == nil || !strings.Contains(err.Error(), `missing answer question for expected manifest row "two"`) {
 		t.Errorf("omitted manifest row was accepted or misdiagnosed: %v", err)
@@ -158,8 +165,8 @@ func TestEvalAgentManifestRequiresAllRows(t *testing.T) {
 func TestEvalAgentManifestRejectsChangedRequest(t *testing.T) {
 	m := reteval.Manifest{Rows: []reteval.ManifestRow{{ID: "one", Question: "What fits?", Domain: "manuals"}}}
 	for _, test := range []struct{ field, body string }{
-		{"question", `{"question":"Another question","domain":"manuals"}`},
-		{"domain", `{"question":"What fits?","domain":"other"}`},
+		{"question", `{"input":"Another question","domain":"manuals"}`},
+		{"domain", `{"input":"What fits?","domain":"other"}`},
 	} {
 		q := evalAgentQuestion{id: "one", answer: []byte(test.body)}
 		if _, err := selectEvalValidRows([]evalAgentQuestion{q}, m, nil); err == nil || !strings.Contains(err.Error(), test.field) {
@@ -167,7 +174,7 @@ func TestEvalAgentManifestRejectsChangedRequest(t *testing.T) {
 		}
 	}
 	m.Domain = "manuals" // A validation override is part of the frozen scope.
-	q := evalAgentQuestion{id: "one", answer: []byte(`{"question":"What fits?","domain":"other"}`)}
+	q := evalAgentQuestion{id: "one", answer: []byte(`{"input":"What fits?","domain":"other"}`)}
 	if _, err := selectEvalValidRows([]evalAgentQuestion{q}, m, nil); err == nil || !strings.Contains(err.Error(), "domain") {
 		t.Errorf("domain override rewrote a mismatched request: %v", err)
 	}
@@ -179,8 +186,8 @@ func TestEvalAgentManifestRejectsChangedRequest(t *testing.T) {
 
 func TestEvalAgentSettingsHashBindsAnswerInputs(t *testing.T) {
 	cfg := config.Config{}
-	opt := evalAgentOptions{route: evalAnswerRoute, providerArm: "DS", legs: map[string]bool{"chunk_dense": false}}
-	questions := []evalAgentQuestion{{id: "row", answer: []byte(`{"question":"Where is it?"}`)}}
+	opt := evalAgentOptions{route: evalResponsesRoute, providerArm: "DS", legs: map[string]bool{"chunk_dense": false}}
+	questions := []evalAgentQuestion{{id: "row", answer: []byte(`{"input":"Where is it?"}`)}}
 	base, err := boundEvalAgentSettings(cfg, opt, questions, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +207,7 @@ func TestEvalAgentSettingsHashBindsAnswerInputs(t *testing.T) {
 	dense := opt
 	dense.legs = map[string]bool{"chunk_dense": true}
 	check(cfg, dense, questions)
-	check(cfg, opt, []evalAgentQuestion{{id: "row", answer: []byte(`{"question":"What changed?"}`)}})
+	check(cfg, opt, []evalAgentQuestion{{id: "row", answer: []byte(`{"input":"What changed?"}`)}})
 }
 
 func TestEvalAgentResumeBinding(t *testing.T) {
@@ -216,9 +223,9 @@ func TestEvalAgentResumeBinding(t *testing.T) {
 	}
 	writeJudgeEvalInput(t, path, map[string]any{
 		"id": "row", "arm": "baseline", "model": "fixture", "manifest": "manifest",
-		"route": "answer", "snapshot_id": "snap-a", "settings_hash": "hash-a",
+		"route": "responses", "snapshot_id": "snap-a", "settings_hash": "hash-a",
 	})
-	opt := evalAgentOptions{out: path, arm: "baseline", manifest: "manifest", route: "answer", snapshotID: "snap-a", settingsHash: "hash-a"}
+	opt := evalAgentOptions{out: path, arm: "baseline", manifest: "manifest", route: "responses", snapshotID: "snap-a", settingsHash: "hash-a"}
 	for _, field := range []string{"snapshot", "arm", "settings", ""} {
 		other := opt
 		switch field {

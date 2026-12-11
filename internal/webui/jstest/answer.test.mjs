@@ -4,7 +4,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { deepText, holdJSONReply, page } from "./page.mjs";
 
-const path = "/v1/agent/answer";
+const path = "/v1/agent/responses";
 const status = { enabled: true, answer: true };
 const catalogue = { id: "d-catalogue", name: "Catalogue", products_bound: true };
 const manuals = { id: "d-manuals", name: "Manuals", products_bound: false };
@@ -27,7 +27,8 @@ function card(n, fields = {}) {
 
 function answer(fields = {}) {
   return {
-    contract: "gkg-answer/1", domain: catalogue.id, summary: firstSummary, complete: true, warnings: [],
+    contract: "gkg-answer/2", id: "ask_fixture", object: "agent.response", domain: catalogue.id,
+    output_text: firstSummary, status: "completed", stored: false, warnings: [],
     products: [card(1125), card(1111)], alternatives: [], comparison: null, passages: [],
     dropped: { not_returned: 2, not_found: 1 }, trace: { steps: 3, ms: 120, tools: [] },
     ...fields,
@@ -278,7 +279,7 @@ test("structured mode pre-selects a single product domain and requires a domain 
   const single = await structured();
   assert.equal(get(single, "ask-domain").value, catalogue.id);
   await ask(single);
-  assert.deepEqual(latestBody(single), { question: firstQuestion, domain: catalogue.id });
+  assert.deepEqual(latestBody(single), { input: firstQuestion, domain: catalogue.id, store: false, include: ["all"] });
 
   for (const candidates of [[manuals], [...domains, secondStore]]) {
     const p = await page(undefined, status, candidates);
@@ -316,9 +317,112 @@ test("structured asks share generation settings and keep an explicit domain", as
   get(p, "ask-reasoning").value = "low";
   await ask(p);
   assert.deepEqual(latestBody(p), {
-    question: firstQuestion, domain: manuals.id,
+    input: firstQuestion, domain: manuals.id, store: false, include: ["all"],
     generation: { temperature: 0, top_p: 0.5, reasoning_effort: "low" },
   });
+});
+
+test("answer settings are stateless, persist through a reset and stay out of text requests", async () => {
+  const p = await structured({ ...status, stream: true });
+  const settings = get(p, "ask-answer-settings");
+  const prompt = get(p, "ask-instructions");
+  const promptMode = get(p, "ask-instructions-mode");
+  const products = get(p, "ask-max-products");
+  const tools = get(p, "ask-max-tool-calls");
+  const fields = [prompt, promptMode, products, tools];
+  assert.equal(settings.hidden, false);
+  assert.ok(fields.every((field) => !field.disabled));
+  assert.equal(promptMode.value, "append");
+
+  get(p, "ask-domain").value = "catalog";
+  const base = { input: "Find lamps", domain: "catalog", store: false, include: ["all"] };
+  prompt.value = " \n ";
+  await ask(p, base.input);
+  assert.deepEqual(latestBody(p), base);
+
+  prompt.value = "Use metric units.";
+  await p.fire("ask-new-conversation", "click");
+  await ask(p, base.input);
+  assert.deepEqual(latestBody(p), { ...base, instructions: prompt.value, instructions_mode: "append" });
+
+  promptMode.value = "replace";
+  products.value = "2";
+  tools.value = "3";
+  const withSettings = {
+    ...base, instructions: "Use metric units.", instructions_mode: "replace", max_products: 2, max_tool_calls: 3,
+  };
+  await p.fire("ask-new-conversation", "click");
+  await ask(p, base.input);
+  assert.deepEqual(latestBody(p), withSettings);
+  tick(checkboxes(p)[0]);
+  await ask(p, "Compare this one.");
+  assert.deepEqual(latestBody(p), {
+    ...withSettings, input: "Compare this one.",
+    context: {
+      product_ids: ["shop.example:1125"],
+      history: [{ role: "user", text: base.input }, { role: "assistant", text: firstSummary }],
+    },
+  });
+  await p.fire("ask-new-conversation", "click");
+  await ask(p, base.input);
+  assert.deepEqual(latestBody(p), withSettings);
+
+  await mode(p, "text");
+  assert.equal(settings.hidden, true);
+  assert.ok(fields.every((field) => field.disabled));
+  p.replies.set("/v1/agent/ask", () => new Response("event: delta\ndata: {\"text\":\"unfinished\"}\n\n",
+    { headers: { "Content-Type": "text/event-stream" } }));
+  const posts = p.requests.filter((r) => r.method === "POST").length;
+  await ask(p, base.input);
+  const textRequests = p.requests.filter((r) => r.method === "POST").slice(posts);
+  assert.equal(textRequests.length, 1);
+  assert.equal(textRequests[0].path, "/v1/agent/ask");
+  assert.equal(textRequests[0].headers.Accept, "text/event-stream");
+  assert.deepEqual(JSON.parse(textRequests[0].body), { question: base.input, domain: base.domain });
+  assert.match(get(p, "ask-status").textContent, /ended early/);
+});
+
+test("structured validation counts question code points and prompt bytes before posting", async () => {
+  const p = await structured();
+  const astral = "💡";
+  const status = get(p, "ask-status");
+  const prompt = get(p, "ask-instructions");
+  await ask(p, astral.repeat(8001));
+  assert.equal(p.requests.filter((r) => r.method === "POST").length, 0);
+  assert.equal(status.className, "muted error");
+  assert.match(status.textContent, /8,000 characters/);
+  await ask(p, astral.repeat(8000));
+  assert.equal(latestBody(p).input, astral.repeat(8000));
+
+  prompt.value = astral.repeat(8192) + "a";
+  await ask(p);
+  assert.equal(requests(p).length, 1);
+  assert.equal(status.className, "muted error");
+  assert.match(status.textContent, /32 KiB/);
+  prompt.value = astral.repeat(8192);
+  await ask(p);
+  assert.equal(latestBody(p).instructions, prompt.value);
+});
+
+test("invalid answer limits give a visible error without posting", async () => {
+  const p = await structured();
+  for (const [id, values, message] of [
+    ["ask-max-products", ["0", "11", "1.5"], /Max products.*1.*10/],
+    ["ask-max-tool-calls", ["0", "1.5"], /Max tool calls.*positive integer/],
+  ]) {
+    const field = get(p, id);
+    for (const value of values) {
+      field.value = value;
+      await ask(p);
+      assert.equal(p.requests.filter((r) => r.method === "POST").length, 0);
+      assert.equal(get(p, "ask-status").className, "muted error");
+      assert.match(get(p, "ask-status").textContent, message);
+    }
+    // Number inputs in a browser block form submission before the submit event.
+    field.dispatch("invalid");
+    assert.match(get(p, "ask-status").textContent, message);
+    field.value = "";
+  }
 });
 
 test("structured results use text nodes, safe links, cards, comparison and passage evidence", async () => {
@@ -330,7 +434,7 @@ test("structured results use text nodes, safe links, cards, comparison and passa
   const unsafe = card(1111, { link: "javascript:alert(1)", price: "PRICEMARKER" });
   const third = card(1112);
   p.replies.set(path, answer({
-    summary: summaryAsText, complete: false, warnings: ["truncated", "budget_final"],
+    output_text: summaryAsText, status: "incomplete", warnings: ["truncated", "budget_final"],
     products: [featured, unsafe, third], alternatives: [card(1113)],
     comparison: {
       product_ids: [featured.product_id, unsafe.product_id, third.product_id, "shop.example:unlisted"],
@@ -390,7 +494,7 @@ test("empty alternatives and null or rowless comparisons are omitted", async () 
   const p = await structured();
   for (const comparison of [null, { product_ids: ["shop.example:1125"], rows: [] }]) {
     p.replies.set(path, answer({
-      products: [], summary: "", comparison, warnings: ["budget_final"],
+      products: [], output_text: "", comparison, warnings: ["budget_final"],
       passages: [
         { document_id: "doc-source", source: "Fixture source", excerpts: [] },
         { document_id: "doc-id", excerpts: [] },
@@ -411,18 +515,24 @@ test("empty alternatives and null or rowless comparisons are omitted", async () 
   ]);
 });
 
-test("incomplete answers name their cause: cut short versus no usable answer", async () => {
+test("incomplete replies keep prose, and failed replies show an error without adding a turn", async () => {
   const p = await structured();
-  const noAnswer = "No usable answer";
-  for (const [warnings, summary, want] of [
-    [["truncated"], firstSummary, "Partial: reply cut short"],
-    [["no_answer"], "No answer could be produced.", noAnswer],
-    [["final_turn_failed", "budget_final"], "No answer could be produced.", noAnswer],
-  ]) {
-    p.replies.set(path, answer({ complete: false, warnings, summary, products: [] }));
-    await ask(p);
-    assert.equal(deepText(withClass(result(p), "answer-status-pill")), want);
-  }
+  p.replies.set(path, answer({ status: "incomplete", output_text: "Some usable prose.", warnings: ["truncated"] }));
+  await ask(p, "Partial question.");
+  assert.equal(deepText(withClass(result(p), "answer-status-pill")), "Partial: reply cut short");
+  assert.match(deepText(reading(p)), /Some usable prose/);
+  const failed = answer({ status: "failed", warnings: ["final_turn_failed", "budget_final"], output_text: "" });
+  p.replies.set(path, failed);
+  await ask(p, "Failed question.");
+  assert.equal(get(p, "ask-status").className, "muted error");
+  assert.match(get(p, "ask-status").textContent, /No usable answer.*final model turn failed.*tool budget reached/);
+  assert.ok(!descendants(result(p)).some((node) => node.classList.contains("answer-model")));
+  assert.equal(deepText(withClass(result(p), "answer-json")), JSON.stringify(failed, null, 2));
+  p.replies.set(path, answer());
+  await ask(p, "Try again.");
+  assert.deepEqual(latestBody(p).context.history, [
+    { role: "user", text: "Partial question." }, { role: "assistant", text: "Some usable prose." },
+  ]);
 });
 
 test("follow-ups send checked product identities in display order with prior turns", async () => {
@@ -465,7 +575,7 @@ test("a tenth selection disables the remaining checkbox until a product is untic
 test("four successful exchanges retain only the last six prior turns", async () => {
   const p = await structured();
   for (let n = 1; n <= 4; n++) {
-    p.replies.set(path, answer({ summary: `summary ${n}` }));
+    p.replies.set(path, answer({ output_text: `summary ${n}` }));
     await ask(p, `question ${n}`);
   }
   await ask(p, "question 5");
@@ -478,7 +588,7 @@ test("history truncates by code point and drops oldest turns by UTF-8 bytes", as
   const p = await structured();
   const astral = "😀";
   await ask(p, "x".repeat(100));
-  p.replies.set(path, answer({ summary: astral.repeat(1001) }));
+  p.replies.set(path, answer({ output_text: astral.repeat(1001) }));
   await ask(p, "recent");
   await ask(p, "next");
   const history = latestBody(p).context.history;
@@ -554,13 +664,13 @@ for (const [action, reset, nextDomain] of [
     assert.equal(get(p, "ask-new-conversation").hidden, true);
     const resetResult = deepText(result(p));
 
-    reply({ summary: "Superseded answer." });
+    reply({ output_text: "Superseded answer." });
     await setImmediate();
     assert.equal(deepText(result(p)), resetResult);
     assert.equal(status.textContent, "");
     p.replies.set(path, answer({ domain: nextDomain.id }));
     await ask(p, "Start over.");
-    assert.deepEqual(latestBody(p), { question: "Start over.", domain: nextDomain.id });
+    assert.deepEqual(latestBody(p), { input: "Start over.", domain: nextDomain.id, store: false, include: ["all"] });
   });
 
   test(`${action} ignores a stale successful body while the next ask is pending`, async () => {
@@ -576,10 +686,10 @@ for (const [action, reset, nextDomain] of [
     assert.equal(signalA.aborted, true);
     const replyB = holdAnswer(p);
     await ask(p, "Ask B.");
-    assert.deepEqual(latestBody(p), { question: "Ask B.", domain: nextDomain.id });
+    assert.deepEqual(latestBody(p), { input: "Ask B.", domain: nextDomain.id, store: false, include: ["all"] });
     assert.equal(submit.disabled, true);
 
-    replyA.sendBody(answer({ summary: "Superseded answer A.", products: [] }));
+    replyA.sendBody(answer({ output_text: "Superseded answer A.", products: [] }));
     await setImmediate();
     assert.doesNotMatch(deepText(result(p)), /Superseded answer A/, "the superseded body must never render");
     assert.equal(get(p, "ask-context-note").textContent, "");
@@ -587,7 +697,7 @@ for (const [action, reset, nextDomain] of [
     assert.equal(submit.textContent, "Asking…");
     assert.equal(get(p, "ask-status").textContent, "thinking…");
 
-    replyB({ domain: nextDomain.id, summary: "Current answer B." });
+    replyB({ domain: nextDomain.id, output_text: "Current answer B." });
     await setImmediate();
     assert.match(deepText(result(p)), /Current answer B/);
     assert.equal(submit.disabled, false);
@@ -616,7 +726,7 @@ test("a domain refresh removing the selected domain aborts the follow-up and cle
   await ask(p, "Slow follow-up.");
   const { signal } = requests(p).at(-1);
   assert.deepEqual(latestBody(p), {
-    question: "Slow follow-up.", domain: catalogue.id,
+    input: "Slow follow-up.", domain: catalogue.id, store: false, include: ["all"],
     context: {
       product_ids: [box.value],
       history: [{ role: "user", text: firstQuestion }, { role: "assistant", text: firstSummary }],
@@ -639,8 +749,8 @@ test("a domain refresh removing the selected domain aborts the follow-up and cle
 
   p.replies.set(path, answer({ domain: secondStore.id }));
   await ask(p, "Ask the remaining store.");
-  assert.deepEqual(latestBody(p), { question: "Ask the remaining store.", domain: secondStore.id });
-  reply({ summary: "Superseded follow-up." });
+  assert.deepEqual(latestBody(p), { input: "Ask the remaining store.", domain: secondStore.id, store: false, include: ["all"] });
+  reply({ output_text: "Superseded follow-up." });
   await setImmediate();
 });
 
@@ -657,9 +767,9 @@ test("an aborted ask settling after a new ask starts leaves the new ask busy", a
   get(p, "ask-new-conversation").dispatch("click");
   const replyB = holdAnswer(p);
   const startedB = ask(p, "Ask B.");
-  assert.deepEqual(latestBody(p), { question: "Ask B.", domain: catalogue.id });
+  assert.deepEqual(latestBody(p), { input: "Ask B.", domain: catalogue.id, store: false, include: ["all"] });
   assert.equal(signalA?.aborted, true);
-  replyA({ summary: "Superseded answer A." });
+  replyA({ output_text: "Superseded answer A." });
   await startedB;
   assert.equal(requests(p).at(-1).signal.aborted, false);
   assert.equal(submit.disabled, true);
@@ -667,7 +777,7 @@ test("an aborted ask settling after a new ask starts leaves the new ask busy", a
   assert.equal(status.textContent, "thinking…");
   assert.doesNotMatch(deepText(result(p)), /Superseded answer A/);
 
-  replyB({ summary: "Current answer B." });
+  replyB({ output_text: "Current answer B." });
   await setImmediate();
   assert.match(deepText(result(p)), /Current answer B/);
   assert.equal(submit.disabled, false);
@@ -682,6 +792,11 @@ test("structured request errors keep prior turns and ticks for a retry", async (
   for (const [code, body, message] of [
     [201, { detail: "unexpected success status" }, "unexpected success status"],
     [400, { error: "invalid_request", detail: "unknown_domain" }, "unknown_domain"],
+    [400, { error: "invalid_request", detail: "max_tool_calls must be between 1 and 32" }, "max_tool_calls must be between 1 and 32"],
+    [403, { error: "caller_unattested" }, "gkg could not verify the caller. Check how you signed in and try again."],
+    [409, { error: "conversation_deleted" }, "The conversation was deleted. Start a new conversation and try again."],
+    [502, { error: "compaction_failed" }, "gkg could not compact the conversation. Start a new conversation or shorten the question."],
+    [502, { error: "agent_error" }, "gkg is unavailable right now (the agent or a graph read failed). Try again."],
     [400, { error: "invalid_request" }, "The request was rejected (HTTP 400)."],
     [413, "<html>too large</html>", "The question or conversation is too large. Shorten it or start a new conversation."],
     [502, { error: "hydration_error", detail: "graph read failed" }, "gkg is unavailable right now (the agent or a graph read failed). Try again."],
@@ -690,7 +805,9 @@ test("structured request errors keep prior turns and ticks for a retry", async (
     [503, { message: "service unavailable" }, "service unavailable"],
   ]) {
     respond(p, code, body);
+    const posts = p.requests.filter((r) => r.method === "POST").length;
     await ask(p, "Retry me.");
+    assert.equal(p.requests.filter((r) => r.method === "POST").length, posts + 1);
     assert.equal(get(p, "ask-status").textContent, message);
     assert.equal(get(p, "ask-status").className, "muted error");
     assert.equal(checkboxes(p)[0].checked, true);
@@ -752,7 +869,7 @@ test("structured Markdown renders the safe subset without HTML writes", async ()
     "| no header | first row |",
     "| **bold cell** | _soft cell_ |",
   ].join("\n");
-  p.replies.set(path, answer({ summary }));
+  p.replies.set(path, answer({ output_text: summary }));
   const htmlWrites = p.innerHTMLWrites.length;
   await ask(p);
   const model = withClass(reading(p), "answer-model");
@@ -797,7 +914,7 @@ test("nested Markdown lists render the answer and link a product mention to its 
     "    1.  **A:** cartucce da 50 ml.",
     "    2.  **B:** maxi cartuccia da 380 ml.",
   ].join("\n");
-  p.replies.set(path, answer({ summary, products: [card(1, { title: "Luma Flex" })] }));
+  p.replies.set(path, answer({ output_text: summary, products: [card(1, { title: "Luma Flex" })] }));
   const htmlWrites = p.innerHTMLWrites.length;
   await ask(p);
   const view = reading(p);
@@ -827,7 +944,7 @@ test("nested Markdown lists render the answer and link a product mention to its 
 
 test("Markdown list continuations stop at discarded table debris", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "* Conditions", "----|", "  Warranty applies", "",
     "* Returns", "  Contact support", "|---", "  Keep your receipt",
   ].join("\n") }));
@@ -844,7 +961,7 @@ test("Markdown list continuations stop at discarded table debris", async () => {
 
 test("nested Markdown lists use four columns per tab and restart when the list type changes", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "- Root", "\t3.\tThree", "    4) Four", " \t5. Five", "\t+ Bullet", "    7. Seven", "- Sibling",
   ].join("\n") }));
   await ask(p);
@@ -861,7 +978,7 @@ test("nested Markdown lists use four columns per tab and restart when the list t
 
 test("a tab nests a Markdown bullet two columns deeper than a two-space bullet", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "* Root\n  * Child\n\t* Grandchild" }));
+  p.replies.set(path, answer({ output_text: "* Root\n  * Child\n\t* Grandchild" }));
   await ask(p);
   const lists = tags(withClass(reading(p), "answer-model"), "ul");
   assert.deepEqual(lists.map((list) => list.children.length), [1, 1, 1]);
@@ -873,7 +990,7 @@ test("a tab nests a Markdown bullet two columns deeper than a two-space bullet",
 
 test("a shallower continuation line joins the list item at its indentation", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "* parent\n    * child\n  back to parent" }));
+  p.replies.set(path, answer({ output_text: "* parent\n    * child\n  back to parent" }));
   await ask(p);
   const [outer] = tags(withClass(reading(p), "answer-model"), "ul");
   const [parentItem] = outer.children;
@@ -884,7 +1001,7 @@ test("a shallower continuation line joins the list item at its indentation", asy
 
 test("nested Markdown ordered lists set only valid nondefault starts", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "* Parent\n  2147483648. Child", "* Parent\n  2147483647. Limit", "* Parent\n  3. x",
     "* Parent\n  0. Zero", "* Parent\n  1. First",
   ].join("\n\n") }));
@@ -896,7 +1013,7 @@ test("nested Markdown ordered lists set only valid nondefault starts", async () 
 
 test("nested Markdown lists clamp to four levels and use the nearest shallower level for an unmatched outdent", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "* Root", " * One-column shift", "   * Second level", "       * Third level", "         * Fourth level",
     "           * Clamped", "             * Also clamped", "     * Nearest level", "* Root sibling",
   ].join("\n") }));
@@ -934,7 +1051,7 @@ test("indented Markdown lists and continuations respect block boundaries in sour
 test("product mentions match within individual Markdown list items", async () => {
   const p = await structured();
   p.replies.set(path, answer({
-    summary: "* Luma\n    * Flex\n    * Beacon Mini",
+    output_text: "* Luma\n    * Flex\n    * Beacon Mini",
     products: [card(1, { title: "Luma" }), card(2, { title: "Flex" }), card(3, { title: "LumaFlex" }),
       card(4, { title: "Beacon Mini" })],
   }));
@@ -948,7 +1065,7 @@ test("product mentions match within individual Markdown list items", async () =>
 
 test("Markdown tables keep dash-valued data and recognize a separator only in the second row", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "| Spec | Value |", "| -- | 20 N |", "| -- | -- |",
     "",
     "| Spec | Value |", "| :-- | --: |", "| -- | 20 N |", "| -- | -- |",
@@ -963,7 +1080,7 @@ test("Markdown tables keep dash-valued data and recognize a separator only in th
 
 test("Markdown tables keep complete rows that fail separator validation", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "| Input | Output |\n| : | - |\n\n| Input | Output |\n| :-- |" }));
+  p.replies.set(path, answer({ output_text: "| Input | Output |\n| : | - |\n\n| Input | Output |\n| :-- |" }));
   await ask(p);
   const tables = tags(withClass(reading(p), "answer-model"), "table");
   assert.deepEqual(tables.map((table) => tags(table, "th").map(deepText)), [[], []]);
@@ -975,7 +1092,7 @@ test("Markdown tables keep complete rows that fail separator validation", async 
 
 test("Markdown horizontal rules end tables without a blank line", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "| A | B |\n---\n| C | D |\n***  \n| E | F |" }));
+  p.replies.set(path, answer({ output_text: "| A | B |\n---\n| C | D |\n***  \n| E | F |" }));
   await ask(p);
   const model = withClass(reading(p), "answer-model");
   assert.deepEqual(model.children.map((node) => node.tag), ["div", "hr", "div", "hr", "div"]);
@@ -986,7 +1103,7 @@ test("Markdown horizontal rules end tables without a blank line", async () => {
 
 test("Markdown tables discard an incomplete delimiter immediately after a header candidate", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: [
+  p.replies.set(path, answer({ output_text: [
     "| Spec | Value |", "----|", "| Force | 20 N |",
     "",
     "| Spec | Value |", "|---", "| Force | 20 N |",
@@ -1002,7 +1119,7 @@ test("Markdown tables discard an incomplete delimiter immediately after a header
 
 test("Markdown tables drop incomplete delimiters between data rows", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "| Spec | Value |\n----|\n| Force | 20 N |\n|---\n--|--\n| Width | 5 cm |" }));
+  p.replies.set(path, answer({ output_text: "| Spec | Value |\n----|\n| Force | 20 N |\n|---\n--|--\n| Width | 5 cm |" }));
   await ask(p);
   const model = withClass(reading(p), "answer-model");
   assert.deepEqual(model.children.map((node) => node.className), ["md-table"]);
@@ -1012,7 +1129,7 @@ test("Markdown tables drop incomplete delimiters between data rows", async () =>
 
 test("Markdown drops leading delimiter debris from a chunk boundary before a table", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: ["----|", "| Cartridge | X1 |", "| Maxi pack | X2 |", "", "Plain --- text | stays"].join("\n") }));
+  p.replies.set(path, answer({ output_text: ["----|", "| Cartridge | X1 |", "| Maxi pack | X2 |", "", "Plain --- text | stays"].join("\n") }));
   await ask(p);
   const model = withClass(reading(p), "answer-model");
   assert.deepEqual(model.children.map((node) => node.className), ["md-table", ""]);
@@ -1024,7 +1141,7 @@ test("Markdown drops leading delimiter debris from a chunk boundary before a tab
 test("product mentions respect boundaries and scroll to matching cards with motion preferences", async () => {
   const p = await structured();
   p.replies.set(path, answer({
-    summary: "Try **lamp PRO max ** or Lamp Pro. xLamp Pro, Lamp Pro2, éLamp Pro, x**Lamp Pro**, " +
+    output_text: "Try **lamp PRO max ** or Lamp Pro. xLamp Pro, Lamp Pro2, éLamp Pro, x**Lamp Pro**, " +
       "**Lamp Pro**2, LED and [Lamp Pro](https://shop.example/catalogue).",
     products: [card(1, { title: "Lamp Pro" }), card(2, { title: "LED" })],
     alternatives: [card(3, { title: "Lamp Pro Max" })],
@@ -1055,7 +1172,7 @@ test("product mentions respect boundaries and scroll to matching cards with moti
 test("product mentions resolve across inline formatting and keep existing links intact", async () => {
   const p = await structured();
   p.replies.set(path, answer({
-    summary: "**Lamp Pro** Max and Lamp Pro. Desk Clip Set Deluxe. " +
+    output_text: "**Lamp Pro** Max and Lamp Pro. Desk Clip Set Deluxe. " +
       "Lamp [Pro](https://shop.example/catalogue) Max. Lamp\nPro.",
     products: [card(1, { title: "Lamp Pro" }), card(2, { title: "Desk Clip" })],
     alternatives: [card(3, { title: "Lamp Pro Max" }), card(4, { title: "Clip Set Deluxe" })],
@@ -1084,7 +1201,7 @@ test("product mentions resolve across inline formatting and keep existing links 
 
 test("product mention activation focuses its card before scrolling", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "Try Lamp Pro.", products: [card(1, { title: "Lamp Pro" })] }));
+  p.replies.set(path, answer({ output_text: "Try Lamp Pro.", products: [card(1, { title: "Lamp Pro" })] }));
   await ask(p);
   const view = reading(p);
   const mention = withClass(view, "mention");
@@ -1100,7 +1217,7 @@ test("product mention activation focuses its card before scrolling", async () =>
 test("product mentions treat combining marks as word characters", async () => {
   const p = await structured();
   p.replies.set(path, answer({
-    summary: "éLamp Pro, e\u0301Lamp Pro, and Lamp Pro.",
+    output_text: "éLamp Pro, e\u0301Lamp Pro, and Lamp Pro.",
     products: [card(1, { title: "Lamp Pro" })],
   }));
   await ask(p);
@@ -1117,9 +1234,8 @@ test("the structured live region announces completion counts and incomplete outc
     [{ products: [card(1)] }, "Answer ready: 1 product"],
     [{ products: [], passages: [source] }, "Answer ready: 1 source"],
     [{ products: [] }, "Answer ready: no products"],
-    [{ complete: false, warnings: ["truncated"] }, "Partial answer: reply cut short"],
-    [{ complete: false, warnings: ["no_answer"] }, "No usable answer"],
-    [{ complete: false, warnings: ["final_turn_failed"] }, "No usable answer"],
+    [{ status: "incomplete", warnings: ["truncated"] }, "Partial answer: reply cut short"],
+    [{ status: "incomplete", warnings: [] }, "Partial answer"],
   ]) {
     p.replies.set(path, answer(fields));
     await ask(p);
@@ -1139,15 +1255,13 @@ test("the structured live region announces an alternatives-only answer", async (
 
 test("structured run status shows elapsed time, warning words and empty results", async () => {
   const p = await structured();
-  for (const [complete, warnings, label, warningText] of [
-    [true, [], "Complete", null],
-    [false, ["truncated"], "Partial: reply cut short", "reply cut short"],
-    [false, ["no_answer"], "No usable answer", "no answer produced"],
-    [false, ["final_turn_failed", "budget_final", "future_code"], "No usable answer",
-      "final model turn failed, tool budget reached, future_code"],
+  for (const [status, warnings, label, warningText] of [
+    ["completed", [], "Complete", null],
+    ["incomplete", ["truncated", "future_code"], "Partial: reply cut short", "reply cut short, future_code"],
   ]) {
     p.replies.set(path, answer({
-      complete, warnings, products: [], trace: { steps: 2, ms: 3300, tools: ["find_products", "get_product"] },
+      status, warnings, products: [], trace: { steps: 2, ms: 3300, tools: ["find_products", "get_product"] },
+      usage: { input_tokens: 91, output_tokens: 15, total_tokens: 106, steps: 3, tool_calls: 2, estimated: true },
     }));
     await ask(p);
     assert.equal(deepText(withClass(result(p), "answer-status-pill")), label);
@@ -1155,7 +1269,7 @@ test("structured run status shows elapsed time, warning words and empty results"
     const view = reading(p);
     assert.match(deepText(view), /No products cited\./);
     assert.match(deepText(view), /find_products › get_product/);
-    assert.match(deepText(view), /2 steps/);
+    assert.match(deepText(view), /3 steps.*2 tool calls.*106 tokens.*91 input.*15 output.*estimated/);
     assert.match(deepText(view), /dropped 2 not returned, 1 not found/);
     assert.match(deepText(withClass(view, "answer-model")), /Here are two lamps/);
     assert.equal(tags(view, "article").length, 0);
@@ -1416,7 +1530,7 @@ test("ordered source excerpts preserve their opening step number", async () => {
 test("Markdown converts supported inline math commands and keeps literal prices", async () => {
   const p = await structured();
   p.replies.set(path, answer({
-    summary: "($\\le 0,4\\%$)\n\n$5 and $6\n\n**$7 \\geq 6$** and \x60$\\le 3$\x60",
+    output_text: "($\\le 0,4\\%$)\n\n$5 and $6\n\n**$7 \\geq 6$** and \x60$\\le 3$\x60",
     passages: [{ chunk_id: "chunk-a", document_id: "doc-a", excerpts: [
       { text: "$2 \\ge 1 \\pm 1 \\times 3 \\approx 4\\,kg \\leq 5\\left$" },
     ] }],
@@ -1435,7 +1549,7 @@ test("Markdown converts supported inline math commands and keeps literal prices"
 test("Markdown math preserves same-line prices around code spans", async () => {
   const p = await structured();
   const price = "Price $5, use `\\le`, or $6.";
-  p.replies.set(path, answer({ summary: `${price}\n\n**${price}**\n\n($\\le 0,4\\%$)` }));
+  p.replies.set(path, answer({ output_text: `${price}\n\n**${price}**\n\n($\\le 0,4\\%$)` }));
   await ask(p);
   const model = withClass(reading(p), "answer-model");
   assert.deepEqual(tags(model, "p").map(deepText), ["Price $5, use \\le, or $6.", "Price $5, use \\le, or $6.", "(≤ 0,4%)"]);
@@ -1445,7 +1559,7 @@ test("Markdown math preserves same-line prices around code spans", async () => {
 
 test("Markdown math preserves same-line prices around links", async () => {
   const p = await structured();
-  p.replies.set(path, answer({ summary: "Price $5, see [\\le](https://shop.example/guide), or $6." }));
+  p.replies.set(path, answer({ output_text: "Price $5, see [\\le](https://shop.example/guide), or $6." }));
   await ask(p);
   const model = withClass(reading(p), "answer-model");
   assert.equal(deepText(model), "Price $5, see \\le, or $6.");
@@ -1456,7 +1570,7 @@ test("Markdown math preserves same-line prices around links", async () => {
 
 test("Data view preserves selections, copies and downloads exact JSON, and resets on a new answer", async () => {
   const p = await structured();
-  const payload = answer({ summary: 'A "quoted" résumé with {"braces": true}.', Extra: { "a\"b": null, value: -1.25e-8 } });
+  const payload = answer({ output_text: 'A "quoted" résumé with {"braces": true}.', Extra: { "a\"b": null, value: -1.25e-8 } });
   const expected = JSON.stringify(payload, null, 2);
   p.replies.set(path, payload);
   await ask(p);
@@ -1504,7 +1618,7 @@ test("Data view preserves selections, copies and downloads exact JSON, and reset
   assert.equal(view.hidden, false);
   assert.equal(selected.checked, true);
   dataButton.dispatch("click");
-  p.replies.set(path, answer({ summary: "New answer" }));
+  p.replies.set(path, answer({ output_text: "New answer" }));
   await ask(p, "Try again?");
   assert.deepEqual(latestBody(p).context.product_ids, [selected.value]);
   assert.equal(reading(p).hidden, false);

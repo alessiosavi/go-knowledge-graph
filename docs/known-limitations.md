@@ -16,7 +16,7 @@
   replayed on a continuation, so long conversations grow the prompt.
 - Stateful requests through the edge need `GKG_EDGE_ASSERTION_KEY`; a caller
   header without a valid assertion gets `403 caller_unattested`.
-- The web UI still uses `/v1/agent/answer`.
+- The web UI uses stateless `/v1/agent/responses` requests and keeps follow-up history in the page.
 
 ## Document dates and windows
 

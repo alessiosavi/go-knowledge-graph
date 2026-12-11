@@ -260,6 +260,10 @@ func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 				if rr.Code != want {
 					t.Errorf("authorized=%v code=%d, want %d", authorized, rr.Code, want)
 				}
+				if authorized && tc.path == "/v1/agent/answer" && (rr.Result().Header.Get("Deprecation") != "true" ||
+					rr.Result().Header.Get("Link") != `</v1/agent/responses>; rel="successor-version"`) {
+					t.Errorf("authorized=%v deprecation headers = %v", authorized, rr.Result().Header)
+				}
 			}
 		})
 	}

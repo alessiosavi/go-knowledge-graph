@@ -504,9 +504,21 @@
   let answerHistory = [];
   let autoStructuredDomain = null;
   let structuredRequest = null;
+  const answerLimits = [
+    { key: "max_products", id: "ask-max-products", max: 10, error: "Max products must be a whole number from 1 to 10." },
+    { key: "max_tool_calls", id: "ask-max-tool-calls", max: Infinity, error: "Max tool calls must be a positive integer." },
+  ];
 
   function structuredMode() {
     return $("ask-mode").value === "structured";
+  }
+
+  function updateAnswerSettings() {
+    const disabled = !structuredMode();
+    $("ask-answer-settings").hidden = disabled;
+    for (const id of ["ask-instructions", "ask-instructions-mode", ...answerLimits.map((limit) => limit.id)]) {
+      $(id).disabled = disabled;
+    }
   }
 
   function chooseStructuredDomain() {
@@ -573,11 +585,13 @@
 
   function showAskModes(available) {
     $("ask-mode-row").hidden = !available;
-    if (available) return;
-    const wasStructured = structuredMode();
-    $("ask-mode").value = "text";
-    clearAutomaticAskDomain();
-    resetAnswerConversation(wasStructured);
+    if (!available) {
+      const wasStructured = structuredMode();
+      $("ask-mode").value = "text";
+      clearAutomaticAskDomain();
+      resetAnswerConversation(wasStructured);
+    }
+    updateAnswerSettings();
   }
 
   async function probeAgent() {
@@ -1534,9 +1548,13 @@
     ["no_answer", "no answer produced"], ["final_turn_failed", "final model turn failed"],
   ]);
 
+  function answerWarningLabels(res) {
+    return (res.warnings || []).map((code) => answerWarnings.get(code) || code);
+  }
+
   function incompleteAnswerLabel(res, partialLabel) {
-    if (res.complete !== false) return "";
-    return res.warnings?.includes("truncated") ? partialLabel + ": reply cut short" : "No usable answer";
+    if (res.status !== "incomplete") return "";
+    return res.warnings?.includes("truncated") ? partialLabel + ": reply cut short" : partialLabel;
   }
 
   function structuredAnswerAnnouncement(res) {
@@ -1574,7 +1592,7 @@
     const status = el("div", "answer-status");
     const label = incompleteAnswerLabel(res, "Partial") || "Complete";
     status.append(
-      el("span", res.complete === false ? "answer-status-pill partial" : "answer-status-pill complete", label),
+      el("span", res.status === "incomplete" ? "answer-status-pill partial" : "answer-status-pill complete", label),
       el("span", "muted", ((res.trace?.ms ?? 0) / 1000).toFixed(1) + " s"),
     );
     bar.append(switcher, status);
@@ -1600,13 +1618,12 @@
 
     const summary = el("section", "answer-summary");
     const prose = el("div", "answer-model");
-    renderMarkdownInto(prose, res.summary, { decorate: (container) => linkAnswerMentions(container, entries) });
+    renderMarkdownInto(prose, res.output_text, { decorate: (container) => linkAnswerMentions(container, entries) });
     summary.append(prose, el("p", "answer-summary-note muted",
       "Written by the model. Check it against the products and sources below.",
     ));
     if (res.warnings?.length) {
-      const warnings = res.warnings.map((code) => answerWarnings.get(code) || code);
-      summary.append(el("p", "answer-warnings muted", "Warnings: " + warnings.join(", ")));
+      summary.append(el("p", "answer-warnings muted", "Warnings: " + answerWarningLabels(res).join(", ")));
     }
     reading.append(summary, renderAnswerProducts("Products", entries.slice(0, products.length), boxes));
     if (alternatives.length) reading.append(renderAnswerProducts("Alternatives", entries.slice(products.length), boxes));
@@ -1617,10 +1634,13 @@
     const trace = res.trace || {};
     const trail = el("p", "muted answer-debug");
     if (trace.tools?.length) trail.append(el("span", "", trace.tools.join(" › ")));
-    trail.append(
-      el("span", "", answerCount(trace.steps ?? 0, "step")),
-      el("span", "", "dropped " + (dropped.not_returned ?? 0) + " not returned, " + (dropped.not_found ?? 0) + " not found"),
-    );
+    const usage = res.usage;
+    trail.append(el("span", "", answerCount(usage?.steps ?? trace.steps ?? 0, "step")));
+    if (usage) {
+      const tokens = `${answerCount(usage.total_tokens, "token")} (${usage.input_tokens} input, ${usage.output_tokens} output${usage.estimated ? ", estimated" : ""})`;
+      trail.append(el("span", "", answerCount(usage.tool_calls, "tool call")), el("span", "", tokens));
+    }
+    trail.append(el("span", "", "dropped " + (dropped.not_returned ?? 0) + " not returned, " + (dropped.not_found ?? 0) + " not found"));
     reading.append(trail);
     const data = renderAnswerJSON(res);
     result.append(answerViewBar(res, reading, data), reading, data);
@@ -1630,10 +1650,26 @@
     followUpBoxes = boxes;
   }
 
+  function renderFailedStructuredAnswer(res, statusNode) {
+    const data = el("details");
+    data.append(el("summary", "", "Data"), renderAnswerJSON(res));
+    setAnswerDownload("");
+    $("ask-evidence").replaceChildren();
+    $("ask-answer").replaceChildren(data);
+    const warnings = answerWarningLabels(res);
+    statusNode.textContent = warnings.length ? "No usable answer. " + warnings.join(", ") + "." : "No usable answer. Try again.";
+    statusNode.className = "muted error";
+  }
+
   function structuredError(err) {
     if (err.status === 501 || err.code === "agent_disabled") {
       showAskModes(false);
       return "Structured answers are not enabled on this server.";
+    }
+    switch (err.code) {
+      case "caller_unattested": return "gkg could not verify the caller. Check how you signed in and try again.";
+      case "conversation_deleted": return "The conversation was deleted. Start a new conversation and try again.";
+      case "compaction_failed": return "gkg could not compact the conversation. Start a new conversation or shorten the question.";
     }
     switch (err.status) {
       case 400: return err.detail || "The request was rejected (HTTP 400).";
@@ -1644,11 +1680,25 @@
     }
   }
 
-  async function askStructured(request, statusNode, submit) {
-    if (!request.domain) {
-      statusNode.textContent = "Choose a domain: structured answers are scoped to one domain.";
-      statusNode.className = "muted error";
-      return;
+  function structuredPayload({ question, domain, generation }) {
+    if (!domain) throw new Error("Choose a domain: structured answers are scoped to one domain.");
+    if (Array.from(question).length > 8000) throw new Error("Structured questions are limited to 8,000 characters.");
+    const request = { input: question, domain, store: false, include: ["all"] };
+    const instructions = $("ask-instructions").value;
+    if (instructions.trim()) {
+      if (new TextEncoder().encode(instructions).length > 32 * 1024) {
+        throw new Error("The system prompt is limited to 32 KiB of UTF-8 text.");
+      }
+      request.instructions = instructions;
+      request.instructions_mode = $("ask-instructions-mode").value;
+    }
+    for (const { key, id, max, error } of answerLimits) {
+      const field = $(id);
+      if (field.validity?.badInput) throw new Error(error);
+      if (field.value === "") continue;
+      const value = Number(field.value);
+      if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(error);
+      request[key] = value;
     }
     const productIDs = selectedProducts();
     const history = boundedAnswerHistory();
@@ -1656,21 +1706,38 @@
     if (productIDs.length) context.product_ids = productIDs;
     if (history.length) context.history = history;
     if (productIDs.length || history.length) request.context = context;
+    if (generation) {
+      if (Object.values(generation).some((value) => typeof value === "number" && !Number.isFinite(value))) {
+        throw new Error("Generation settings must contain finite values.");
+      }
+      request.generation = generation;
+    }
+    return request;
+  }
 
+  async function askStructured(askRequest, statusNode, submit) {
     const controller = new AbortController();
     structuredRequest = controller;
     setBusy(submit, true, "Asking…");
     statusNode.className = "muted";
     statusNode.textContent = "thinking…";
     try {
-      const res = await api("/v1/agent/answer", {
+      const request = structuredPayload(askRequest);
+      const res = await api("/v1/agent/responses", {
         method: "POST", json: request, expectedStatus: 200, signal: controller.signal,
       });
       // The user may reset the conversation or leave its domain while waiting.
       if (structuredRequest !== controller) return;
+      if (res?.contract !== "gkg-answer/2" || !["completed", "incomplete", "failed"].includes(res.status)) {
+        throw new Error("Unexpected structured answer format.");
+      }
+      if (res.status === "failed") {
+        renderFailedStructuredAnswer(res, statusNode);
+        return;
+      }
       renderStructuredAnswer(res);
-      answerHistory.push({ role: "user", text: request.question });
-      if (res.summary) answerHistory.push({ role: "assistant", text: res.summary });
+      answerHistory.push({ role: "user", text: request.input });
+      if (res.output_text) answerHistory.push({ role: "assistant", text: res.output_text });
       answerHistory = answerHistory.slice(-6);
       updateAnswerContext();
       statusNode.textContent = structuredAnswerAnnouncement(res);
@@ -2026,7 +2093,16 @@
     $("ask-settings").addEventListener("invalid", () => {
       $("ask-settings").open = true;
     }, true);
+    for (const { id, error } of answerLimits) {
+      $(id).addEventListener("invalid", () => {
+        $("ask-answer-settings").open = true;
+        const statusNode = $("ask-status");
+        statusNode.textContent = error;
+        statusNode.className = "muted error";
+      });
+    }
     $("ask-mode").addEventListener("change", () => {
+      updateAnswerSettings();
       resetAnswerConversation(true);
       if (structuredMode()) chooseStructuredDomain();
       else clearAutomaticAskDomain();

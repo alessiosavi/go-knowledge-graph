@@ -104,6 +104,29 @@ func postAnswer(t *testing.T, s *Server, body string) *httptest.ResponseRecorder
 	return doReq(t, s.AnswerHandler(), http.MethodPost, "/v1/agent/answer", body, map[string]string{"Content-Type": "application/json"})
 }
 
+func TestAnswerHTTPDeprecation(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"success", validAnswerQuestion, http.StatusOK},
+		{"invalid request", "{}", http.StatusBadRequest},
+		{"body cap", strings.Repeat(" ", 1<<20) + validAnswerQuestion, http.StatusRequestEntityTooLarge},
+		{"disabled", validAnswerQuestion, http.StatusNotImplemented},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.cfg.Agent.AnswerEnabled = tc.status != http.StatusNotImplemented
+			w := postAnswer(t, s, tc.body)
+			expectAnswerHTTP(t, w, tc.status, "", "")
+			if w.Result().Header.Get("Deprecation") != "true" ||
+				w.Result().Header.Get("Link") != `</v1/agent/responses>; rel="successor-version"` {
+				t.Fatalf("headers = %v", w.Result().Header)
+			}
+		})
+	}
+}
+
 func expectAnswerHTTP(t *testing.T, rr *httptest.ResponseRecorder, status int, kind, detail string) {
 	t.Helper()
 	if rr.Code != status {

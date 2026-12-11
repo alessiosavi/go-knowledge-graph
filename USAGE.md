@@ -543,6 +543,15 @@ Tick **Use in follow-up** on up to ten cards to send them with the next question
 The panel also sends recent turns from this conversation. **New conversation**
 clears the selections and history, as does changing the domain or mode.
 
+Open **Answer settings** in structured mode to enter a **System prompt**
+(up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Replace swaps only
+the caller part of the prompt. gkg keeps its tool, product and citation rules.
+Set **Max products** from 1 to 10 or **Max tool calls** to a positive integer
+within the server's limit. Blank settings use server defaults. The settings
+apply to every structured turn, including after **New conversation**, and a
+page reload clears them. Structured questions can be up to 8,000 Unicode code
+points. The panel sends `store: false` on every structured turn.
+
 Product searches default to 10 hits and cap the requested limit at 20. The
 byte budget can shorten a page or omit hit evidence. Pass the returned cursor
 with the same filters and effective limit to continue. The feature list shows
@@ -685,17 +694,23 @@ answers `501` and the panel stays hidden. Answers are LLM-generated — the
 ### Structured answers
 
 Enable `GKG_AGENT_ENABLED=true` and `GKG_AGENT_ANSWER_ENABLED=true` to use
-`POST /v1/agent/answer`. The structured answer flag defaults to false.
+`POST /v1/agent/responses`. The structured answer flag defaults to false.
 `GET /v1/agent/status` reports `answer: true` when both flags are on.
 The endpoint returns `501` when either flag is off.
 
+`POST /v1/agent/answer` is deprecated since 2026-12-11 and sends
+`Deprecation: true` with a successor-version link to `/v1/agent/responses`.
+E4 will remove it after seven consecutive days without a recorded call
+on any gkg box.
+
 ```sh
-curl -s http://localhost:8080/v1/agent/answer -H 'Content-Type: application/json' \
-     -d '{"question":"Which lamp is lighter?","domain":"catalog","max_products":2,"context":{"product_ids":["shop.example:1031","shop.example:1032"]}}'
+curl -s http://localhost:8080/v1/agent/responses -H 'Content-Type: application/json' \
+     -d '{"input":"Which lamp is lighter?","domain":"catalog","store":false,"include":["all"],"max_products":2,"context":{"product_ids":["shop.example:1031","shop.example:1032"]}}'
 ```
 
-Provide a nonblank `question` and an existing `domain` slug. The body limit
-is 1 MiB. Optional `generation` settings follow the same rules as for Ask.
+Provide nonblank `input` of up to 8,000 Unicode code points and an existing
+`domain` slug. The body limit is 1 MiB. Optional `generation` settings follow
+the same rules as for Ask.
 Optional `max_products` accepts an integer from 1 to 10. An invalid value
 returns HTTP 400 with `invalid_request`. The effective product limit is the
 smaller of `max_products` and `GKG_AGENT_ANSWER_MAX_PRODUCTS`
@@ -715,7 +730,7 @@ the agent is prompted to open and cite one fitting example and offer to show
 others. Single-word names, exact codes and references found only in the
 conversation history continue to use normal retrieval.
 
-The response uses contract `gkg-answer/1`. Treat `summary` as unverified
+The response uses contract `gkg-answer/2`. Treat `output_text` as unverified
 model text. `products` contains cards for products the answer cites, including
 matches and products the shopper asked about. Fit is unverified. When the
 question describes a need rather than naming or pointing to a product, the
@@ -724,7 +739,7 @@ limit, requesting at most GKG_AGENT_MAX_CALLS_PER_STEP tool calls per turn and
 continuing on later turns until it has opened them. It is prompted
 to cite each opened product that fits, subject to the shopper's requested
 count. The tool budgets can end retrieval earlier. A reply can include cards
-even when `summary` says nothing meets the request. Read `summary` for the
+even when `output_text` says nothing meets the request. Read `output_text` for the
 verdict. `alternatives` contains cards for products the model marks with
 `[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
 normally empty. Both lists use the same card shape with released feature
@@ -763,9 +778,11 @@ product beyond the 24-entry card limit.
 
 The [OpenAPI specification](docs/openapi.yaml) describes all response fields.
 
-Check `complete` and `warnings` before presenting the answer. A truncated
-reply or a run that could produce no answer can return `200` with
-`complete: false`. A reply with only hydrated alternatives can be complete.
+Check `status` and `warnings` before presenting the answer. A truncated
+reply returns HTTP 200 with `status: "incomplete"` and usable prose.
+A run that produces no answer can return HTTP 200 with `status: "failed"`
+and an empty `output_text`. A reply with only hydrated alternatives can
+have `status: "completed"`.
 `dropped` counts citations absent from the tool results or missing from
 scoped graph reads. Resolved cards and passages omitted by the caps contribute
 to neither count. Unknown citation tokens still count in `dropped.not_returned`.
@@ -810,7 +827,7 @@ The simulated `not_stored` fixture uses this request.
 }
 ```
 
-`input` is a nonblank string of up to 8,000 characters. `domain` is a required
+`input` is a nonblank string of up to 8,000 Unicode code points. `domain` is a required
 existing slug. `context` accepts up to 10 store-prefixed `product_ids` and up
 to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 1,000 characters per turn and 4 KiB total). The context is reference data.
@@ -2133,23 +2150,18 @@ attempts and are skipped on resume. Exit `0` means all selected attempts are
 recorded. Exit `2` means a refusal or a permanent failure. Exit `4` means the
 ledger stopped the run. A stop before the next request leaves that ID pending.
 
-`--route answer` runs each question through the production structured answer
-handler (`POST /v1/agent/answer`) in process. It requires both
+`--route responses` runs the production structured handler
+(`POST /v1/agent/responses`) in process. It requires both
 `GKG_AGENT_ENABLED` and `GKG_AGENT_ANSWER_ENABLED` and a `--snapshot` ID.
-Answer-route rows carry the production request fields, including `domain`,
-`context`, `generation`, and `max_products`. The production handler validates
-those fields. The legacy top-level `reasoning_effort` supplies
-`generation.reasoning_effort` when the row omits `generation`. The handler uses
-the domain and its immediate children by default. Pass `--exact-scope` to
-restrict the answer to the root.
-The default ask route uses exact scope.
-
-`--route responses` runs `POST /v1/agent/responses` in process and has the
-same snapshot, scope and attempt persistence rules. Use `input` for the
-frozen question and put overrides in `generation`. The evaluator removes the
-row `id` and forwards the remaining request fields for handler validation.
+The handler uses the domain and its immediate children by default. Pass
+`--exact-scope` to restrict the response to the root. The default ask route
+uses exact scope. Use `input` for the frozen question and put overrides in
+`generation`. The evaluator removes the row `id` and forwards the remaining
+request fields for handler validation.
 For example, `{"id":"manual-17","input":"Which lamp fits?","domain":"catalog","include":["usage"]}`
-is a Responses eval row.
+is a Responses eval row. The former `--route answer` option was retired on
+2026-12-11. Use a fresh output file and run ID for structured evals from
+before the cutover.
 
 For an answer A/B, use the same provider arm and settings across the two
 retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and
@@ -2164,7 +2176,7 @@ predate frozen question and domain metadata. `--manifest SHA` is the frozen
 evaluation manifest ID used by the provider ledger.
 
 ```sh
-gkg eval-agent --route answer --questions answer-questions.jsonl \
+gkg eval-agent --route responses --questions answer-questions.jsonl \
   --snapshot corpus-2026-12-10 --valid-rows valid-rows.json \
   --arm baseline --provider-arm DS --out answers-baseline.jsonl \
   --manifest "$MANIFEST_SHA" --ledger ledger-DS.jsonl \
@@ -2182,9 +2194,9 @@ body that was received. The provider ledger still accounts for usage.
 Answer resume checks the snapshot, arm, model, route, ledger manifest and
 settings hash. The settings hash covers the selected request bodies, model and
 prompt configuration, scope, valid-row manifest and leg overrides. Existing
-ask runs can continue in their original format without `--snapshot`. Use a
-fresh output file and run ID for answer outputs created before request bodies
-were included in the resume hash.
+ask runs can continue in their original format without `--snapshot`.
+The version 2 settings projection requires fresh output files and run IDs
+for older snapshot-bound runs.
 
 ## Product feature observations
 

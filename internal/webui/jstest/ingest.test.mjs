@@ -44,16 +44,16 @@ test("search, ask, and structured answer show the domain tree and submit plain s
 
   p.replies.set("/v1/search", { hits: [] });
   p.replies.set("/v1/agent/ask", { answer: "Text reply" });
-  p.replies.set("/v1/agent/answer", { summary: "Structured reply" });
+  p.replies.set("/v1/agent/responses", { contract: "gkg-answer/2", status: "completed", output_text: "Structured reply", products: [] });
   p.elements.get("search-input").value = "contract";
   p.elements.get("ask-input").value = "What is a contract?";
 
   for (const [picker, form, path, output, reply] of [
     ["search-domain", "search-form", "/v1/search", "results", "No hits."],
     ["ask-domain", "ask-form", "/v1/agent/ask", "ask-answer", "Text reply"],
-    ["ask-domain", "ask-form", "/v1/agent/answer", "ask-answer", "Structured reply"],
+    ["ask-domain", "ask-form", "/v1/agent/responses", "ask-answer", "Structured reply"],
   ]) {
-    if (path === "/v1/agent/answer") {
+    if (path === "/v1/agent/responses") {
       p.elements.get("ask-mode").value = "structured";
       await p.fire("ask-mode", "change");
       assert.deepEqual(domainOptions(p, picker), expected);

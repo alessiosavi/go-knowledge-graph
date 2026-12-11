@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,6 +25,51 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
+
+func TestWebUIStructuredResponse(t *testing.T) {
+	// Matches the exact POST asserted by the answer settings UI journey.
+	const body = `{"input":"Find lamps","domain":"catalog","store":false,"include":["all"],"instructions":"Use metric units.","instructions_mode":"replace","max_products":2,"max_tool_calls":3}`
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) {
+			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("A lamp."), contentReply("Still a lamp."))
+			s.cfg.Agent.MaxToolCalls = 3
+			var store conversation.ConversationStore = conversation.NewMemory(conversation.MemoryOptions{})
+			if backend == "sqlite" {
+				db, err := conversation.OpenSQLite(t.Context(), conversation.SQLiteOptions{Path: filepath.Join(t.TempDir(), "ui.db")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Close() })
+				store = db
+			}
+			s.SetConversationStore(store)
+			for _, request := range []string{body, strings.Replace(body, "Find lamps", strings.Repeat("💡", 8000), 1)} {
+				out := checkResponse(t, doReq(t, s.ResponsesHandler(), http.MethodPost, responseTestPath, request,
+					map[string]string{"X-Gkg-Caller": "unattested-ui"}))
+				if string(out["stored"]) != "false" || string(out["status"]) != `"completed"` {
+					t.Fatalf("stateless response = %v", out)
+				}
+				if _, err := store.Replay(t.Context(), responseAccess(t.Context(), answerTestDomain), responseID(t, out)); !errors.Is(err, conversation.ErrNotFound) {
+					t.Fatalf("stateless response replay error = %v, want not found", err)
+				}
+			}
+			for _, invalid := range []string{
+				strings.Replace(body, "Find lamps", strings.Repeat("💡", 8001), 1),
+				strings.Replace(body, `"max_products":2`, `"max_products":null`, 1),
+			} {
+				expectAnswerHTTP(t, postResponse(s, invalid), http.StatusBadRequest, "invalid_request", "")
+			}
+			stub.srv.Close()
+			if len(stub.requests) != 2 {
+				t.Fatalf("model calls = %d, want 2", len(stub.requests))
+			}
+			prompt := requestMessages(t, stub.requests[0])[0]["content"].(string)
+			if !strings.Contains(prompt, "Use metric units.") {
+				t.Fatalf("system prompt must include the caller instructions, got %q", prompt)
+			}
+		})
+	}
+}
 
 func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)

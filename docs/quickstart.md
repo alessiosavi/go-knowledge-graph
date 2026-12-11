@@ -427,9 +427,15 @@ can use different providers. `gkg eval-agent --arm GM` still requires
 
 Set `GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default 16,
 valid integers 1–32) to cap calls per tool-requesting model turn. For
-`POST /v1/agent/answer`, `GKG_AGENT_ANSWER_MAX_PRODUCTS`
+`POST /v1/agent/responses`, `GKG_AGENT_ANSWER_MAX_PRODUCTS`
 (`agent.answer_max_products`, default 10, valid integers 1–10) caps product
-cards. The request's optional `max_products` can lower that limit.
+cards. The request's optional `max_products` can lower that limit. The web
+UI's **Answer settings** also accepts a system prompt and a per-request tool
+call limit. See [Ask the graph](../USAGE.md#4-ask-the-graph-in-ui-agent).
+
+`POST /v1/agent/answer` is deprecated since 2026-12-11. Use
+`POST /v1/agent/responses`. E4 will remove `/v1/agent/answer` after seven
+consecutive days without a recorded call on any gkg box.
 
 ### Deferred judging of typed edges
 

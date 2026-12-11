@@ -194,13 +194,16 @@ func TestProbeAnswer(t *testing.T) {
 	const incomplete = `{"contract":"gkg-answer/1","complete":false,"summary":"Offline edge check completed."}`
 	const wrongSummary = `{"contract":"gkg-answer/1","complete":true,"summary":"Other answer.","detail":"Offline edge check completed."}`
 	for _, tc := range []struct {
-		name    string
-		call    int32
-		status  int
-		body    string
-		failure string
+		name       string
+		call       int32
+		status     int
+		body       string
+		failure    string
+		omitHeader string
 	}{
 		{name: "valid"},
+		{name: "auth/no-deprecation", call: 1, omitHeader: "Deprecation", failure: "answer-auth-ok deprecation headers"},
+		{name: "invalid-context/no-successor", call: 6, omitHeader: "Link", failure: "answer-context-product-ids deprecation headers"},
 		{name: "auth/incomplete", call: 1, body: incomplete, failure: "answer-auth-ok"},
 		{name: "auth/wrong-summary", call: 1, body: wrongSummary, failure: "answer-auth-ok"},
 		{name: "sixth-turn/incomplete", call: 5, body: incomplete, failure: "answer-history-sixth-turn"},
@@ -211,12 +214,12 @@ func TestProbeAnswer(t *testing.T) {
 		{name: "product-ids/wrong-status", call: 6, status: http.StatusOK, body: `{"error":"invalid_context"}`, failure: "answer-context-product-ids"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testProbeAnswer(t, tc.call, tc.status, tc.body, tc.failure)
+			testProbeAnswer(t, tc.call, tc.status, tc.body, tc.failure, tc.omitHeader)
 		})
 	}
 }
 
-func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wantFailure string) {
+func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wantFailure, omitHeader string) {
 	t.Helper()
 	const fixture = "<script>sample</script>\n#!/bin/bash"
 	const domain = "d-12345678"
@@ -239,6 +242,14 @@ func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wan
 			fmt.Fprint(w, `{"deleted":1}`)
 		case "POST /v1/agent/answer":
 			call := calls.Add(1)
+			if call != 2 && call != 3 {
+				if call != failCall || omitHeader != "Deprecation" {
+					w.Header().Set("Deprecation", "true")
+				}
+				if call != failCall || omitHeader != "Link" {
+					w.Header().Set("Link", `</v1/agent/responses>; rel="successor-version"`)
+				}
+			}
 			var body struct {
 				Domain   string
 				Question string
@@ -295,7 +306,7 @@ func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wan
 					len(history) != 1 || history[0].Role != "user" || history[0].Text == "" {
 					t.Errorf("product IDs probe must send a question, two store-prefixed IDs and one user turn: %+v", body)
 				}
-				if call == failCall {
+				if call == failCall && omitHeader == "" {
 					if failStatus == http.StatusForbidden {
 						w.Header().Set("Content-Type", "text/html")
 					}
@@ -309,7 +320,7 @@ func testProbeAnswer(t *testing.T, failCall int32, failStatus int, failBody, wan
 			default:
 				t.Errorf("unexpected answer request %d", call)
 			}
-			if call == failCall {
+			if call == failCall && omitHeader == "" {
 				fmt.Fprint(w, failBody)
 				return
 			}

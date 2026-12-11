@@ -126,7 +126,7 @@ async function fetchReply(reply, signal) {
   }
 }
 
-export async function page(key = savedKey, agentStatus = { enabled: true, stream: true }, domainReply, canStream = true) {
+export async function page(key = savedKey, agentStatus = { enabled: true, stream: true }, domainReply, canStream = true, app = script) {
   const elements = new Map();
   const innerHTMLWrites = [];
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
@@ -164,7 +164,7 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
     createElementNS: (_, tag) => document.createElement(tag),
     createTextNode: (text) => Object.assign(new Element("#text"), { textContent: text }),
   };
-  vm.runInNewContext(script, {
+  vm.runInNewContext(app, {
     document,
     localStorage: {
       getItem: (name) => storage.get(name) ?? null,

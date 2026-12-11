@@ -26,9 +26,12 @@ and measuring extraction quality with the built-in eval harness.
   and receive the full evidence in the final payload. This succeeds
   `POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1).
   The legacy route will be removed after seven consecutive days without
-  recorded calls on every gkg box. The web UI also offers domain-scoped structured answers
-  (`POST /v1/agent/answer`) when enabled. Callers can lower the server's
-  product limit with `max_products`. See the [agent limits](USAGE.md#structured-answers).
+  recorded calls on every gkg box. When enabled, the web UI offers domain-scoped
+  structured answers through `POST /v1/agent/responses`, with a caller system
+  prompt and per-request product and tool limits. Its predecessor,
+  `POST /v1/agent/answer`, is deprecated since 2026-12-11. E4 will remove it
+  after seven consecutive days without a recorded call on any gkg box.
+  See the [agent limits](USAGE.md#structured-answers).
 - **Quality**: optional online judge (`off | low-confidence | sample | all`)
   removes refuted facts with a `:RejectedFact` audit; `gkg eval` prints
   lenient F1, judge-scored precision and reference coverage, while the

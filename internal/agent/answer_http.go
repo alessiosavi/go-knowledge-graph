@@ -95,7 +95,11 @@ func (s *Server) AnswerHandler() http.Handler {
 		return writeJSON(w, http.StatusOK, result.answer)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer s.deprecatedRoutes.record(deprecatedAnswerRoute)
+		// net/http completes a non-flushed JSON reply only when the handler
+		// returns, so the usage write must not run on the request goroutine.
+		defer func() { go s.deprecatedRoutes.record(deprecatedAnswerRoute) }()
+		w.Header().Set("Deprecation", "true")
+		w.Header().Add("Link", `</v1/agent/responses>; rel="successor-version"`)
 		answer.ServeHTTP(w, r)
 	})
 }
