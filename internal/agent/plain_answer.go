@@ -18,7 +18,8 @@ func plainAnswerIDs(evidence []EvidenceItem) map[string]bool {
 	ids := make(map[string]bool)
 	for _, item := range evidence {
 		switch item.Tool {
-		case "get_product", "get_chunks", "get_entity", "status":
+		// get_entity takes an entity key as well as an id; its graph id comes from the result.
+		case "get_product", "get_chunks", "status":
 			collectPlainIDs(item.Arguments, ids)
 		}
 		if item.Tool != "list_features" {
