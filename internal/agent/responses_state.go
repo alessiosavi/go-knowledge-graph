@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,9 +20,13 @@ import (
 
 type responseConversation struct {
 	id, user, requestedUser string
+	previousID              string
 	access                  conversation.Access
 	save                    bool
 	parent                  *conversation.Replay
+	paged                   bool
+	nextReplayPage          conversation.ReplayCursor
+	started                 time.Time
 	checkpoint              *conversation.Checkpoint
 	requested               []string
 }
@@ -56,9 +61,10 @@ func rejectUnattestedResponseCaller(w http.ResponseWriter) error {
 	return errAskRejected
 }
 
-func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState) error {
+func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState, started time.Time) error {
 	c := &responseConversation{
-		user: req.userKey, requestedUser: req.userKey, access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false",
+		user: req.userKey, requestedUser: req.userKey, previousID: req.previousID,
+		access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false", started: started,
 	}
 	if req.previousID == "" {
 		c.id = obs.NewConversationID()
@@ -69,6 +75,24 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 		}
 	} else {
 		replay, err := s.conversations.Replay(ctx, c.access, req.previousID)
+		if errors.Is(err, conversation.ErrReplayLimit) {
+			pageCtx, cancel := c.compactionContext(ctx)
+			page, pageErr := s.conversations.ReplayPage(pageCtx, c.access, req.previousID, conversation.ReplayCursor{})
+			deadlineReached := compactionDeadlineReached(ctx, pageCtx)
+			cancel()
+			if deadlineReached {
+				return s.writeAnswerRunError(w, ctx, fmt.Errorf("%w: %w", errCompactionFailed, errCompactionTimeBudget))
+			}
+			if errors.Is(pageErr, conversation.ErrReplayLimit) && page.Head.ConversationID != "" {
+				// Authorize the returned scope before reporting an oversized turn.
+				pageErr = nil
+			}
+			replay, err = page.Replay, pageErr
+			c.paged, c.nextReplayPage = true, page.Next
+		}
+		if errors.Is(err, conversation.ErrReplayLimit) {
+			return s.writeAnswerRunError(w, ctx, errCompactionFailed)
+		}
 		if err != nil {
 			return writeConversationError(w, ctx, err)
 		}

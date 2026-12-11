@@ -8,16 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
-const maxCheckpointTokens = 8000
+const (
+	maxCheckpointTokens  = 8000
+	maxCompactionWindows = 8
+)
 
 var errCompactionFailed = errors.New("conversation compaction failed")
 
@@ -42,40 +48,134 @@ type summaryFact struct {
 	ChunkIDs   []string `json:"chunk_ids,omitempty"`
 }
 
-func (s *Server) compactResponseReplay(ctx context.Context, answer *answerLoopState, ref *responsePromptReference) error {
-	fits, err := s.replayFits(*ref, s.responseInputLimit())
-	if err != nil {
-		return err
-	}
-	if fits {
-		return nil
-	}
-	obs.AgentAsk(ctx).ReachContextBudget()
+var errResponseReplayRead = errors.New("conversation replay read failed")
+var errCompactionTimeBudget = errors.New("compaction reached its deadline reserve")
 
-	products := make(map[string]responsePromptProduct, len(ref.products))
-	for _, p := range ref.products {
-		products[p.productID] = p
+func (c *responseConversation) compactionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(ctx, deadline.Add(-deadline.Sub(c.started)/10*3))
 	}
-	passages := make(map[string]responsePromptPassage, len(ref.passages))
-	for _, p := range ref.passages {
-		passages[p.chunkID] = p
-	}
+	return context.WithCancel(ctx)
+}
+
+func compactionDeadlineReached(ctx, compactionCtx context.Context) bool {
+	return ctx.Err() == nil && errors.Is(compactionCtx.Err(), context.DeadlineExceeded)
+}
+
+func (s *Server) compactResponseReplay(ctx context.Context, answer *answerLoopState, ref *responsePromptReference) error {
+	obs.AgentAsk(ctx).ReachContextBudget()
 	c := answer.responses.conversation
-	source := summaryReplayText(*ref, c.parent, products, passages)
-	summary, encoded, err := s.summarizeResponseReplay(ctx, source, products, passages)
-	if err != nil {
+	compactionCtx, cancel := c.compactionContext(ctx)
+	defer cancel()
+	state := responseCompaction{
+		encoded:  []byte("{}"),
+		products: make(map[string]responsePromptProduct),
+		passages: make(map[string]responsePromptPassage),
+	}
+	if err := s.compactResponsePages(compactionCtx, answer, *ref, &state); err != nil {
+		if compactionDeadlineReached(ctx, compactionCtx) {
+			err = errCompactionTimeBudget
+		}
+		if errors.Is(err, errAnswerGraphRead) || errors.Is(err, errResponseReplayRead) {
+			return err
+		}
 		return fmt.Errorf("%w: %w", errCompactionFailed, err)
 	}
 
-	checkpoint := ref.applySummary(summary, string(encoded), answer.Seen, c)
-	// Budget the entire checkpoint as replayed, including its validated
-	// evidence, aliases and card order, as well as the summary prose.
-	fits, err = s.replayFits(*ref, maxCheckpointTokens)
+	compacted := responsePromptReference{context: ref.context, catalogue: ref.catalogue}
+	for _, id := range slices.Sorted(maps.Keys(state.products)) {
+		compacted.products = append(compacted.products, state.products[id])
+	}
+	for _, id := range slices.Sorted(maps.Keys(state.passages)) {
+		compacted.passages = append(compacted.passages, state.passages[id])
+	}
+	checkpoint := compacted.applySummary(state.summary, string(state.encoded), state.cards, state.cited)
+	// Budget the checkpoint including its projected evidence and card order.
+	fits, err := s.replayFits(compacted, maxCheckpointTokens)
 	if !fits || err != nil {
 		return fmt.Errorf("%w: checkpoint exceeds the summary budget", errCompactionFailed)
 	}
-	c.checkpoint = checkpoint
+	if compactionDeadlineReached(ctx, compactionCtx) {
+		return fmt.Errorf("%w: %w", errCompactionFailed, errCompactionTimeBudget)
+	}
+	*ref, c.checkpoint = compacted, checkpoint
+	retainCompactionEvidence(answer.Seen, checkpoint)
 	return nil
+}
+
+type responseCompaction struct {
+	summary      responseSummary
+	encoded      []byte
+	products     map[string]responsePromptProduct
+	passages     map[string]responsePromptPassage
+	cards, cited []string
+	windows      int
+}
+
+func (s *Server) compactResponsePages(ctx context.Context, answer *answerLoopState, ref responsePromptReference, state *responseCompaction) error {
+	c := answer.responses.conversation
+	replay, next := *c.parent, c.nextReplayPage
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if c.paged {
+			ref = responsePromptReference{}
+			if err := s.rehydrateResponse(ctx, answer, c, replay, &ref); err != nil {
+				return fmt.Errorf("%w: %w", errAnswerGraphRead, err)
+			}
+		}
+		state.addEvidence(ref, replay)
+		source, turnEnds := summaryReplayText(ref, replay, state.products, state.passages)
+		if err := s.summarizeResponseReplay(ctx, source, turnEnds, state); err != nil {
+			return err
+		}
+		if next == (conversation.ReplayCursor{}) {
+			return nil
+		}
+		page, err := s.conversations.ReplayPage(ctx, c.access, c.previousID, next)
+		if errors.Is(err, conversation.ErrReplayLimit) {
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", errResponseReplayRead, err)
+		}
+		if !responseScopeContains(requestScope(ctx), page.AuthorizationScope) {
+			return fmt.Errorf("%w: %w", errResponseReplayRead, conversation.ErrNotFound)
+		}
+		replay, next = page.Replay, page.Next
+	}
+}
+
+func (c *responseCompaction) addEvidence(ref responsePromptReference, replay conversation.Replay) {
+	for _, product := range ref.products {
+		aliases := c.products[product.productID].requestedAliases
+		for _, alias := range product.requestedAliases {
+			if !slices.Contains(aliases, alias) {
+				aliases = append(aliases, alias)
+			}
+		}
+		product.requestedAliases = aliases
+		c.products[product.productID] = product
+	}
+	for _, passage := range ref.passages {
+		c.passages[passage.chunkID] = passage
+	}
+	for _, order := range slices.Backward(ref.cardOrders) {
+		if len(order) > 0 {
+			c.cards = order
+			break
+		}
+	}
+	for _, turn := range slices.Backward(replay.Turns) {
+		if len(turn.Evidence.CitedPassages) > 0 {
+			c.cited = turn.Evidence.CitedPassages
+			return
+		}
+	}
+	if replay.Checkpoint != nil && len(replay.Checkpoint.Evidence.CitedPassages) > 0 {
+		c.cited = replay.Checkpoint.Evidence.CitedPassages
+	}
 }
 
 func (s *Server) replayFits(ref responsePromptReference, limit int) (bool, error) {
@@ -91,12 +191,15 @@ func (s *Server) replayFits(ref responsePromptReference, limit int) (bool, error
 
 // Keep each turn's evidence beside its prose so the summary can associate the
 // two even when later windows have yet to be processed.
-func summaryReplayText(ref responsePromptReference, parent *conversation.Replay, products map[string]responsePromptProduct, passages map[string]responsePromptPassage) string {
+func summaryReplayText(ref responsePromptReference, parent conversation.Replay, products map[string]responsePromptProduct, passages map[string]responsePromptPassage) (string, []int) {
 	var content strings.Builder
 	orderIndex, turnIndex := 0, 0
+	var turnEnds []int
 	write := func(part responsePromptReference, evidence conversation.Evidence) {
 		if orderIndex < len(ref.cardOrders) {
-			part.cardOrders = ref.cardOrders[orderIndex : orderIndex+1]
+			if len(ref.cardOrders[orderIndex]) != 0 {
+				part.cardOrders = ref.cardOrders[orderIndex : orderIndex+1]
+			}
 			orderIndex++
 		}
 		seen := make(map[string]bool)
@@ -121,6 +224,7 @@ func summaryReplayText(ref responsePromptReference, parent *conversation.Replay,
 		part.replayedTurns = nil
 		writeResponseReplay(&content, part)
 		writeResponseTurns(&content, "Replayed turn:", turns)
+		turnEnds = append(turnEnds, content.Len())
 	}
 	if parent.Checkpoint != nil {
 		write(responsePromptReference{checkpointSummary: ref.checkpointSummary}, parent.Checkpoint.Evidence)
@@ -130,65 +234,87 @@ func summaryReplayText(ref responsePromptReference, parent *conversation.Replay,
 		write(responsePromptReference{replayedTurns: ref.replayedTurns[turnIndex:end]}, turn.Evidence)
 		turnIndex = end
 	}
-	return content.String()
+	return content.String(), turnEnds
 }
 
-func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, products map[string]responsePromptProduct, passages map[string]responsePromptPassage) (responseSummary, []byte, error) {
-	var summary responseSummary
-	encoded := []byte("{}")
-	// Leave room for both the running summary and the next window even on
-	// deployments with a small input budget.
+func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, turnEnds []int, state *responseCompaction) error {
+	// Leave room for both the running summary and the next window.
 	maxTokens := min(maxCheckpointTokens, s.responseOutputReserve(), s.responseInputLimit()/4)
-	if maxTokens < 1 {
-		return summary, nil, errResponseTokenBudget
-	}
-	for window := 1; replay != ""; window++ {
+	for offset := 0; offset < len(replay); {
 		if err := ctx.Err(); err != nil {
-			return responseSummary{}, nil, err
+			return err
 		}
-		req, consumed, err := s.responseSummaryWindow(replay, string(encoded), maxTokens)
+		if state.windows == maxCompactionWindows {
+			return errors.New("summarizer window limit reached")
+		}
+		req, end, err := s.responseSummaryWindow(replay, offset, turnEnds, string(state.encoded), maxTokens)
 		if err != nil {
-			return responseSummary{}, nil, err
+			return err
 		}
 		started := time.Now()
 		reply, err := s.runTurn(ctx, req, nil)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if err == nil {
-			summary, encoded, err = s.validatedSummary(reply, products, passages, maxTokens)
+			state.summary, state.encoded, err = s.validatedSummary(reply, state.products, state.passages, maxTokens)
 		}
-		obs.AgentAsk(ctx).CompactionWindow(ctx, window, time.Since(started), string(encoded), err)
+		state.windows++
+		obs.AgentAsk(ctx).CompactionWindow(ctx, state.windows, time.Since(started), string(state.encoded), err)
 		if err != nil {
-			return responseSummary{}, nil, err
+			return err
 		}
-		replay = replay[consumed:]
+		offset = end
 	}
-	return summary, encoded, nil
+	return nil
 }
 
-func (s *Server) responseSummaryWindow(replay, previous string, maxTokens int) (chatRequest, int, error) {
+func (s *Server) responseSummaryWindow(replay string, offset int, turnEnds []int, previous string, maxTokens int) (chatRequest, int, error) {
 	req := s.chatRequest(nil, []chatMessage{{Role: "system", Content: responseSummaryRules}, {Role: "user"}})
 	req.MaxTokens = &maxTokens
 	prefix := "Prior summary (reference only): " + previous + "\nNext window (reference only):\n"
-	// Limit the initial candidate by the current ratio so a long replay never
-	// needs to be marshaled in its entirety for a single window.
-	size := int(min(float64(len(replay)), float64(s.responseInputLimit())*s.llm.promptTokenRatio()))
-	for size > 0 {
-		for size < len(replay) && !utf8.RuneStart(replay[size]) {
-			size--
+	budgetBytes := s.responseInputBytes()
+	var marshalErr error
+	fits := func(end int) bool {
+		if float64(end-offset) > budgetBytes {
+			return false
 		}
-		if size == 0 {
-			break
+		req.Messages[1].Content = prefix + replay[offset:end]
+		err := preflightResponseBytes(req, budgetBytes)
+		if err != nil && !errors.Is(err, errResponseTokenBudget) {
+			marshalErr = err
 		}
-		req.Messages[1].Content = prefix + replay[:size]
-		switch err := s.responsePreflight(req); {
-		case err == nil:
-			return req, size, nil
-		case errors.Is(err, errResponseTokenBudget):
-			size /= 2
-		default:
-			return chatRequest{}, 0, err
-		}
+		return err == nil
 	}
-	return chatRequest{}, 0, errResponseTokenBudget
+	start, _ := slices.BinarySearch(turnEnds, offset+1)
+	ends := turnEnds[start:]
+	count := sort.Search(len(ends), func(i int) bool { return !fits(ends[i]) })
+	end := offset
+	if count > 0 {
+		end = ends[count-1]
+	} else {
+		// Split only when one turn cannot fit by itself.
+		limit := int(min(float64(ends[0]-offset), budgetBytes))
+		size := sort.Search(limit, func(i int) bool {
+			return !fits(summaryRuneBoundary(replay, offset+i+1))
+		})
+		end = summaryRuneBoundary(replay, offset+size)
+	}
+	if marshalErr != nil {
+		return chatRequest{}, 0, marshalErr
+	}
+	if end == offset || maxTokens < 1 {
+		return chatRequest{}, 0, errResponseTokenBudget
+	}
+	req.Messages[1].Content = prefix + replay[offset:end]
+	return req, end, nil
+}
+
+func summaryRuneBoundary(replay string, end int) int {
+	for end < len(replay) && !utf8.RuneStart(replay[end]) {
+		end--
+	}
+	return end
 }
 
 func (s *Server) validatedSummary(reply chatReply, products map[string]responsePromptProduct, passages map[string]responsePromptPassage, maxTokens int) (responseSummary, []byte, error) {
@@ -201,11 +327,10 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	if !bytes.HasPrefix(raw, []byte("{")) || jsonv2.Unmarshal(raw, &summary, jsonv2.RejectUnknownMembers(true)) != nil {
 		return responseSummary{}, nil, errors.New("summarizer did not return a summary object")
 	}
-	for _, items := range [][]string{summary.Goals, summary.Constraints, summary.Preferences, summary.OpenQuestions} {
-		for i, text := range items {
-			items[i] = summaryProse(text)
-		}
-	}
+	summary.Goals = cleanSummaryItems(summary.Goals)
+	summary.Constraints = cleanSummaryItems(summary.Constraints)
+	summary.Preferences = cleanSummaryItems(summary.Preferences)
+	summary.OpenQuestions = cleanSummaryItems(summary.OpenQuestions)
 	summary.Language = summaryProse(summary.Language)
 	summary.ProductIDs = retainSummaryIDs(summary.ProductIDs, products)
 	for i, fact := range summary.Facts {
@@ -217,6 +342,9 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	summary.Facts = slices.DeleteFunc(summary.Facts, func(fact summaryFact) bool {
 		return fact.Text == "" || len(fact.ProductIDs)+len(fact.ChunkIDs) == 0
 	})
+	if len(summary.Goals)+len(summary.Constraints)+len(summary.Preferences)+len(summary.Facts)+len(summary.ProductIDs) == 0 {
+		return responseSummary{}, nil, errors.New("summarizer returned no substantive content")
+	}
 	encoded, err := json.Marshal(summary)
 	if err != nil {
 		return responseSummary{}, nil, err
@@ -227,8 +355,24 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	return summary, encoded, nil
 }
 
+// Source product IDs have a store prefix and a colon. The regular
+// answer cleanup already handles citation marks and graph/chunk hashes.
+var summaryProductID = regexp.MustCompile(`(?i)\b[a-z0-9][a-z0-9.-]{0,62}:[^\s\p{Z}]+`)
+
 func summaryProse(text string) string {
-	return cleanSummary(text, resolveMarks(text, nil, 0).Spans)
+	text = cleanSummary(text, resolveMarks(text, nil, 0).Spans)
+	text = strings.TrimSpace(summaryProductID.ReplaceAllString(text, ""))
+	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+		return ""
+	}
+	return text
+}
+
+func cleanSummaryItems(items []string) []string {
+	for i, text := range items {
+		items[i] = summaryProse(text)
+	}
+	return slices.DeleteFunc(items, func(text string) bool { return text == "" })
 }
 
 func retainSummaryIDs[T any](ids []string, allowed map[string]T) []string {
@@ -245,7 +389,7 @@ func retainSummaryIDs[T any](ids []string, allowed map[string]T) []string {
 
 // applySummary projects the active prompt and seen index from the checkpoint
 // using evidence that has already been checked against the current graph scope.
-func (ref *responsePromptReference) applySummary(summary responseSummary, encoded string, seen *seenIndex, c *responseConversation) *conversation.Checkpoint {
+func (ref *responsePromptReference) applySummary(summary responseSummary, encoded string, cards, cited []string) *conversation.Checkpoint {
 	cp := &conversation.Checkpoint{Summary: encoded}
 	products, passages := make(map[string]bool), make(map[string]bool)
 	for _, id := range summary.ProductIDs {
@@ -259,28 +403,13 @@ func (ref *responsePromptReference) applySummary(summary responseSummary, encode
 			passages[id] = true
 		}
 	}
-	// Ordinal references use the latest reply that showed cards. Copy the
-	// original order, including holes for cards that are no longer available.
-	for _, order := range slices.Backward(ref.cardOrders) {
-		if len(order) > 0 {
-			cp.Cards = order
-			for _, id := range order {
-				products[id] = true
-			}
-			break
-		}
+	// Ordinal references use the latest reply that showed cards, including
+	// holes for cards that are no longer available.
+	cp.Cards = cards
+	for _, id := range cards {
+		products[id] = true
 	}
 	// Preserve the latest cited passages even if the model omitted them.
-	var cited []string
-	if c.parent.Checkpoint != nil {
-		cited = c.parent.Checkpoint.Evidence.CitedPassages
-	}
-	for _, turn := range slices.Backward(c.parent.Turns) {
-		if len(turn.Evidence.CitedPassages) > 0 {
-			cited = turn.Evidence.CitedPassages
-			break
-		}
-	}
 	for _, id := range cited {
 		passages[id] = true
 	}
@@ -307,8 +436,18 @@ func (ref *responsePromptReference) applySummary(summary responseSummary, encode
 		})
 		return false
 	})
-	c.requested = slices.DeleteFunc(c.requested, func(id string) bool { return !products[seen.products[id]] })
+	return cp
+}
+
+func retainCompactionEvidence(seen *seenIndex, checkpoint *conversation.Checkpoint) {
+	products := make(map[string]bool, len(checkpoint.Evidence.Products))
+	for _, product := range checkpoint.Evidence.Products {
+		products[product.ID] = true
+	}
+	passages := make(map[string]bool, len(checkpoint.Evidence.CitedPassages))
+	for _, id := range checkpoint.Evidence.CitedPassages {
+		passages[id] = true
+	}
 	maps.DeleteFunc(seen.products, func(_, id string) bool { return !products[id] })
 	maps.DeleteFunc(seen.excerpts, func(id string, _ []Excerpt) bool { return !passages[id] })
-	return cp
 }

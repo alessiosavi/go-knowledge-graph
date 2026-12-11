@@ -12,8 +12,35 @@ import (
 )
 
 type toolTranscript struct {
-	evidence []EvidenceItem
-	bytes    int
+	evidence    []EvidenceItem
+	bytes       int
+	roundStarts []int
+}
+
+func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply chatReply, transcript *toolTranscript, emit func(streamEvent) error, responses bool) error {
+	assistant := chatMessage{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls, ExtraContent: reply.ExtraContent}
+	if responses || req.keepToolReasoning() {
+		assistant.ReasoningContent = reply.ReasoningContent
+	}
+	if responses {
+		if err := s.preflightResponseToolRound(*req, assistant); err != nil {
+			if errors.Is(err, errResponseTokenBudget) {
+				obs.AgentAsk(ctx).NextStep(s.maxSteps)
+				obs.AgentAsk(ctx).ReachContextBudget()
+			}
+			return err
+		}
+		transcript.roundStarts = append(transcript.roundStarts, len(req.Messages))
+	}
+	req.Messages = append(req.Messages, assistant)
+	results, err := s.runToolBatch(ctx, reply.ToolCalls, transcript, emit)
+	if err != nil {
+		return err
+	}
+	for i, result := range results {
+		req.Messages = append(req.Messages, chatMessage{Role: "tool", ToolCallID: reply.ToolCalls[i].ID, Content: result})
+	}
+	return nil
 }
 
 type toolOutcome struct {

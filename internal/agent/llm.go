@@ -253,10 +253,13 @@ type client struct {
 	attemptGate  func() error // eval only
 
 	// mu guards stream negotiation and the token estimate for this client's model.
-	mu                   sync.Mutex
-	streamUnsupported    bool
-	contentOnlyStreaming bool
-	bytesPerPromptToken  float64
+	mu                     sync.Mutex
+	streamUnsupported      bool
+	contentOnlyStreaming   bool
+	bytesPerPromptToken    float64
+	promptTokenSamples     [promptTokenSampleCount]float64
+	nextPromptTokenSample  int
+	promptTokenSamplesUsed int
 }
 
 // memoStreamUnsupported records that the provider rejected (or closed) a
@@ -407,6 +410,7 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	if err != nil {
 		return chatReply{}, err
 	}
+	recordResponseProviderCall(ctx)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -523,6 +527,7 @@ func (c *client) doStream(ctx context.Context, body []byte, keepReasoning bool, 
 	if err != nil {
 		return chatReply{}, err
 	}
+	recordResponseProviderCall(ctx)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {

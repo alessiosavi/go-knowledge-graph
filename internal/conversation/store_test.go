@@ -111,6 +111,8 @@ func TestConversationStoreContract(t *testing.T) {
 				check(err, ErrNotFound)
 				_, err = store.Replay(ctx, other, "root")
 				check(err, ErrNotFound)
+				_, err = store.ReplayPage(ctx, other, "root", ReplayCursor{})
+				check(err, ErrNotFound)
 				check(store.Delete(ctx, other, "root"), ErrNotFound)
 			}
 			branch := func(id string) ResponseRecord {
@@ -143,6 +145,11 @@ func TestConversationStoreContract(t *testing.T) {
 			check(err, nil)
 			if r.Checkpoint == nil || r.Checkpoint.Summary != "summary" {
 				t.Fatalf("checkpoint = %+v", r.Checkpoint)
+			}
+			page, err := store.ReplayPage(ctx, access, "left", ReplayCursor{})
+			check(err, nil)
+			if page.Next != (ReplayCursor{}) || !reflect.DeepEqual(page.Replay, r) {
+				t.Fatalf("single replay page = %+v, want %+v", page, r)
 			}
 			r.Checkpoint.Summary = "changed"
 			r, err = store.Replay(ctx, access, "left")

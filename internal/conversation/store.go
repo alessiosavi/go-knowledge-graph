@@ -12,6 +12,7 @@ var (
 	ErrConversationDeleted = errors.New("conversation deleted")
 	ErrCapacity            = errors.New("conversation storage capacity reached")
 	ErrConflict            = errors.New("conversation write conflicts with existing state")
+	ErrReplayLimit         = errors.New("conversation replay exceeds the read budget")
 )
 
 // Principal distinguishes callers even when their names are identical.
@@ -106,6 +107,17 @@ type Replay struct {
 	Turns              []Turn
 }
 
+// ReplayCursor resumes a bounded ancestry read for the same response. Its
+// zero value starts at the oldest visible entry or marks the end.
+type ReplayCursor struct {
+	before, oldest int
+}
+
+type ReplayPage struct {
+	Replay
+	Next ReplayCursor
+}
+
 // ConversationStore commits records and deletion fences atomically. Implementations
 // own their copies of records and replay data. They enforce idle expiry on every
 // access, including Head. A successful continuation or Touch renews the lease.
@@ -119,6 +131,10 @@ type ConversationStore interface {
 	Head(context.Context, Access, string) (Head, error)
 	Get(context.Context, Access, string) (ResponseRecord, error)
 	Replay(context.Context, Access, string) (Replay, error)
+	// ReplayPage reads the oldest remaining visible turns and includes the
+	// scope of the whole lineage, including checkpoint-hidden records.
+	// ErrReplayLimit can carry scope when the next turn alone exceeds the cap.
+	ReplayPage(context.Context, Access, string, ReplayCursor) (ReplayPage, error)
 	Touch(context.Context, Access, string) error
 	// SaveCheckpoint attaches a summary of the ancestors to the indicated
 	// response. The rendered response is immutable.

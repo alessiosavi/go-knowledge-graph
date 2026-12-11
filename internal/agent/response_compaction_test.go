@@ -39,7 +39,7 @@ func seedCompactionReplay(t *testing.T, store conversation.ConversationStore, tu
 	parent := ""
 	for i, turn := range turns {
 		rec := conversation.ResponseRecord{
-			ID: "fixture-" + string(rune('a'+i)), ConversationID: conv.ID, PreviousID: parent,
+			ID: fmt.Sprintf("fixture-%d", i), ConversationID: conv.ID, PreviousID: parent,
 			Access: access, CreatedAt: now, AuthorizationScope: []string{answerTestDomain},
 			Turn: turn, Rendered: json.RawMessage("{}"),
 		}
@@ -283,11 +283,23 @@ func TestResponsesCompactionForksAndRepeat(t *testing.T) {
 
 func TestResponsesCompactionRechecksFullRequest(t *testing.T) {
 	s, captured := compactionProvider(t, "Should not answer.")
+	for range 2 {
+		s.llm.observePromptTokens(measuredPromptSample(t, 12000, 3000))
+	}
 	store := conversation.NewMemory(conversation.MemoryOptions{})
 	s.SetConversationStore(store)
 	root := seedCompactionReplay(t, store, conversation.Turn{Input: "Question", Output: strings.Repeat("Long history. ", 2100)})
-	out := postResponse(s, responseBody(`,"previous_response_id":"`+root+`","instructions":"`+
-		strings.Repeat("words ", 3100)+`"`))
+	in := responsePromptInput{input: "Find lamps", maxProducts: s.cfg.Agent.AnswerProductLimit(), callLimit: s.cfg.Agent.ToolCallLimit()}
+	prompt := buildResponsePrompts(ensureAnswerScope(t.Context(), answerTestDomain), s.cfg, in, strings.Repeat("0", 16))
+	prompt.messages[0].Content = prompt.finalSystem
+	wire, err := marshalChatRequest(s.chatRequest(nil, prompt.messages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tools-less base fits, but the checkpoint adds enough wire bytes
+	// to put the compacted request over the limit.
+	instructions := strings.Repeat(" ", int(s.responseInputBytes())-len(wire)-20)
+	out := postResponse(s, responseBody(`,"previous_response_id":"`+root+`","instructions":"`+instructions+`"`))
 	expectAnswerHTTP(t, out, http.StatusBadGateway, "compaction_failed", "")
 	requests := captured()
 	if len(requests) < 2 || len(requests[len(requests)-1].Tools) != 0 {
@@ -312,7 +324,7 @@ func TestResponsesPreflightStopsRequestedTools(t *testing.T) {
 	toolReply.body = string(body)
 	graph := answerJourneyStore()
 	s, stub := newAnswerHTTPServer(t, graph, 3, toolReply, contentReply("Finished without more tools."))
-	s.cfg.Agent.CompactTokens = 5000
+	s.cfg.Agent.CompactTokens = 6500
 	out := checkResponse(t, postResponse(s, responseBody(`,"include":["tool_calls"]`)))
 	stub.srv.Close()
 	if len(stub.requests) != 2 || stub.requests[0]["tools"] == nil || stub.requests[1]["tools"] != nil ||
@@ -335,18 +347,43 @@ func TestResponsesPreflightRejectsOversizedFinal(t *testing.T) {
 func TestResponsesPreflightCalibratesMeasuredUsage(t *testing.T) {
 	first := &client{model: "one"}
 	second := &client{model: "two"}
-	reply := chatReply{requestBytes: 2000}
-	if err := json.Unmarshal([]byte(`{"prompt_tokens":1000,"completion_tokens":120}`), &reply.usage); err != nil {
+	high := measuredPromptSample(t, 9000, 1)
+	low := measuredPromptSample(t, 9000, 9000)
+	first.observePromptTokens(high)
+	if got := first.promptTokenRatio(); got != 3 {
+		t.Fatalf("one sample moved the ratio to %g, want 3", got)
+	}
+	first.observePromptTokens(low)
+	if got := first.promptTokenRatio(); got != 3.75 {
+		t.Fatalf("median of clamped samples = %g, want 3.75", got)
+	}
+	four := measuredPromptSample(t, 12000, 3000)
+	for range 16 {
+		first.observePromptTokens(four)
+	}
+	first.observePromptTokens(measuredPromptSample(t, (8<<10)-1, 1))
+	first.observePromptTokens(chatReply{requestBytes: 12000}) // Missing usage.
+	if got := first.promptTokenRatio(); got != 4 {
+		t.Errorf("calibrated ratio = %g, want 4", got)
+	}
+	for range 8 {
+		first.observePromptTokens(low)
+	}
+	if got := first.promptTokenRatio(); got != 3.5 {
+		t.Errorf("rolling median = %g, want 3.5", got)
+	}
+	if got := second.promptTokenRatio(); got != 3 {
+		t.Errorf("other model's ratio = %g, want 3", got)
+	}
+}
+
+func measuredPromptSample(t *testing.T, requestBytes, input int) chatReply {
+	t.Helper()
+	reply := chatReply{requestBytes: requestBytes}
+	if err := json.Unmarshal(fmt.Appendf(nil, `{"prompt_tokens":%d,"completion_tokens":120}`, input), &reply.usage); err != nil {
 		t.Fatal(err)
 	}
-	first.observePromptTokens(reply)
-	first.observePromptTokens(chatReply{requestBytes: 2000}) // Missing usage.
-	if got := first.promptTokenRatio(); got != 3.5 {
-		t.Errorf("calibrated ratio = %g, want 3.5", got)
-	}
-	if got := second.promptTokenRatio(); got != 4 {
-		t.Errorf("other model's ratio = %g, want 4", got)
-	}
+	return reply
 }
 
 func TestResponsesPreflightReservesOutputAndHeadroom(t *testing.T) {
@@ -357,7 +394,7 @@ func TestResponsesPreflightReservesOutputAndHeadroom(t *testing.T) {
 	s.cfg.Agent.MaxTokens = &outputLimit
 	out := checkResponse(t, postResponse(s, responseBody("")))
 	stub.srv.Close()
-	if len(stub.requests) != 1 || stub.requests[0]["tools"] != nil || len(stub.requestBodies[0]) > inputLimit*4 ||
+	if len(stub.requests) != 1 || stub.requests[0]["tools"] != nil || float64(len(stub.requestBodies[0])) > inputLimit*minBytesPerPromptToken ||
 		string(out["output_text"]) != `"Finished within the budget."` {
 		t.Fatalf("expected a tools-less final turn within the configured budget: %v", out)
 	}

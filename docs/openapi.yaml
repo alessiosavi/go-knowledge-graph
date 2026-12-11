@@ -1411,7 +1411,7 @@ paths:
           description: |
             Provider, agent, credential, graph hydration or conversation storage failure.
             compaction_failed means the replay could not be summarized within budget
-            or the full request was still too large after compaction.
+            or the tools-less final request was still too large after compaction.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"

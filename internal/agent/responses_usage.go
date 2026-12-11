@@ -1,15 +1,25 @@
 package agent
 
-import "math"
+import (
+	"context"
+	"math"
+)
 
 type responseRunState struct {
 	instructions     string
 	instructionsMode instructionsMode
 	maxToolCalls     int
 	executed         int
+	providerCalls    int
 	calls            []EvidenceItem
 	usage            *responseUsage
 	conversation     *responseConversation
+}
+
+func recordResponseProviderCall(ctx context.Context) {
+	if answer := answerMode(ctx); answer != nil && answer.responses != nil {
+		answer.responses.providerCalls++
+	}
 }
 
 type responseUsage struct {

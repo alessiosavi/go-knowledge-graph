@@ -328,39 +328,32 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
-	callLimit := s.cfg.Agent.ToolCallLimit()
-	defs := toolDefs()
-	var msgs []chatMessage
+	turn := s.chatRequest(ask.Generation, nil)
+	turn.Tools, turn.ToolChoice = toolDefs(), "auto"
 	var transcript toolTranscript
-	var response *responseRunState
-	var roundStarts []int
 	finalPrompt := planFinalPrompt
+	var response *responseRunState
 	if answer == nil {
-		msgs = []chatMessage{
+		turn.Messages = []chatMessage{
 			{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))},
 			{Role: "user", Content: ask.Question},
 		}
 		transcript.evidence = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
+		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
 		response = answer.responses
-		msgs, finalPrompt, err = s.structuredAnswerPrompts(ctx, ask.Question, answer, callLimit)
-		if err != nil {
+		if response == nil {
+			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
+		} else if turn, finalPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
 			return AskResponse{}, err
 		}
-		defs = slices.DeleteFunc(defs, func(def toolDef) bool {
-			return !answerToolAllowed(def.Function.Name)
-		})
 	}
+
 	steps := 0
-	for steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
-		req := s.chatRequest(ask.Generation, msgs)
-		req.Tools, req.ToolChoice = defs, "auto"
-		reply, err := s.runTurn(ctx, req, events.delta)
+	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
+		reply, err := s.runTurn(ctx, turn, events.delta)
 		if response != nil && errors.Is(err, errResponseTokenBudget) {
 			obs.AgentAsk(ctx).ReachContextBudget()
-			if steps == 0 && response.conversation != nil && response.conversation.checkpoint != nil {
-				return AskResponse{}, errCompactionFailed
-			}
 			break
 		}
 		if err != nil {
@@ -372,51 +365,32 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if len(reply.ToolCalls) == 0 {
 			return loopResponse(ctx, answer, reply, transcript.evidence, steps), nil
 		}
-		assistant := chatMessage{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls, ExtraContent: reply.ExtraContent}
-		if response != nil || req.keepToolReasoning() {
-			assistant.ReasoningContent = reply.ReasoningContent
-		}
 		steps++
-		if response != nil {
-			err := s.preflightResponseToolRound(req, assistant)
-			if errors.Is(err, errResponseTokenBudget) {
-				obs.AgentAsk(ctx).NextStep(s.maxSteps)
-				obs.AgentAsk(ctx).ReachContextBudget()
+		if err := s.appendToolRound(ctx, &turn, reply, &transcript, events.tool, response != nil); err != nil {
+			if response != nil && errors.Is(err, errResponseTokenBudget) {
 				break
 			}
-			if err != nil {
-				return AskResponse{}, err
-			}
-			roundStarts = append(roundStarts, len(msgs))
-		}
-		msgs = append(msgs, assistant)
-		results, err := s.runToolBatch(ctx, reply.ToolCalls, &transcript, events.tool)
-		if err != nil {
 			return AskResponse{}, err
-		}
-		for i, result := range results {
-			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: reply.ToolCalls[i].ID, Content: result})
 		}
 		if response != nil && response.executed >= response.maxToolCalls {
 			break
 		}
 	}
-	// Complete the transcript before the final turn: every requested tool
-	// call has a result, including calls skipped after a budget was reached.
-	if response == nil {
-		for i := range msgs {
-			msgs[i].ReasoningContent = ""
-		}
-		msgs = append(msgs, chatMessage{Role: "user", Content: finalPrompt})
-	} else {
-		// The final request continues the tool turn under the same user message.
-		msgs[0].Content = finalPrompt
-	}
-	final := s.chatRequest(ask.Generation, msgs)
-	if response != nil {
-		final = s.trimResponseFinal(ctx, final, roundStarts)
-	}
+	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
 	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.delta)
+}
+
+func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt string, roundStarts []int, responses bool) chatRequest {
+	req.Tools, req.ToolChoice = nil, ""
+	if responses {
+		req.Messages[0].Content = prompt
+		return s.trimResponseFinal(ctx, req, roundStarts)
+	}
+	for i := range req.Messages {
+		req.Messages[i].ReasoningContent = ""
+	}
+	req.Messages = append(req.Messages, chatMessage{Role: "user", Content: prompt})
+	return req
 }
 
 // runTurn performs one model turn. When emit is non-nil and the turn may
@@ -645,6 +619,15 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 	if answer != nil {
 		if staticAuthFailure(err) {
 			return AskResponse{}, err
+		}
+		if response := answer.responses; err != nil && response != nil &&
+			response.conversation != nil && response.conversation.parent != nil {
+			if errors.Is(err, errResponseTokenBudget) && response.conversation.checkpoint != nil {
+				return AskResponse{}, errCompactionFailed
+			}
+			if response.providerCalls == 0 {
+				return AskResponse{}, err
+			}
 		}
 		answer.BudgetFinal = true
 	}
