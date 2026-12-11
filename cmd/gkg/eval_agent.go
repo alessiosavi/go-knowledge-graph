@@ -103,6 +103,7 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|answer|responses] [--snapshot ID] [--provider-arm DS|GM]")
 		fmt.Fprintln(stderr, "The default route is ask. The answer and responses routes require --snapshot.")
 		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask, the successor to /v1/agent/ask/stream.")
+		fmt.Fprintln(stderr, "/v1/agent/ask/stream has been deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive days without recorded calls on every gkg box.")
 		fs.PrintDefaults()
 	}
 	var opt evalAgentOptions

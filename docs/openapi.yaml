@@ -1685,7 +1685,10 @@ paths:
         when the agent is enabled, provider streaming is configured, and the
         process has not memoized provider streaming as unsupported.
         deprecated_routes reports persisted counts and last call times for
-        legacy routes that have received traffic.
+        legacy routes that have received traffic. An empty object means there
+        are no recorded calls. If the read fails, the response still returns
+        200 with deprecated_routes set to null and deprecated_routes_error
+        set to unavailable.
       responses:
         "200":
           description: Agent, streaming and generation capabilities for the configured model
@@ -3433,13 +3436,18 @@ components:
         stream: { type: boolean }
         deprecated_routes:
           type: object
-          description: Best-effort persisted route usage, batched at most once per minute per route.
+          nullable: true
+          description: Persisted usage, normally written at most once per minute per route and flushed during graceful shutdown. Null if the read failed.
           additionalProperties:
             type: object
             required: [last_call_at, count]
             properties:
               last_call_at: { type: string, format: date-time }
               count: { type: integer, format: int64, minimum: 1 }
+        deprecated_routes_error:
+          type: string
+          enum: [unavailable]
+          description: Present only when the persisted usage could not be read.
         generation:
           type: object
           required: [top_k, reasoning_efforts]

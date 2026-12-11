@@ -702,7 +702,9 @@ their own licenses — see the table in the [README](../README.md#license).
 Use the search/ask domain pickers in `/ui/` (default: all), or pass a `domain`
 slug in the JSON body of `/v1/search` or `/v1/agent/ask`. Ask returns JSON
 by default. Use `POST /v1/agent/ask` with `Accept: text/event-stream` for live
-progress in place of the deprecated `POST /v1/agent/ask/stream`.
+progress. The legacy `POST /v1/agent/ask/stream` route has been deprecated since
+2026-12-11 (gkg E1) and will be removed after seven consecutive days without
+recorded calls on every gkg box.
 `GET /v1/domains` lists `{id, name, documents, products, products_bound}` with done-document and product counts.
 `GET /v1/documents?domain=zorbo` filters documents before the page limit.
 Search hits, document list/detail responses, entity views, related entity

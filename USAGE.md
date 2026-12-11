@@ -606,8 +606,10 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 **Streaming** extends the same answer with live progress. Send
 `Accept: text/event-stream` to `POST /v1/agent/ask`. JSON is the default
 and wins equal Accept weights. If neither format is acceptable, the server
-returns HTTP 406. The negotiated route succeeds the deprecated
-`POST /v1/agent/ask/stream`, which still serves SSE and links to its successor.
+returns HTTP 406. The negotiated route succeeds `POST /v1/agent/ask/stream`,
+which still serves SSE and links to its successor. The legacy route has been
+deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive
+days without recorded calls on every gkg box.
 After preflight, the server flushes an opening SSE comment and then a
 `status` event with `{"label":"Working"}`. It sends `tool` events
 when a read-only call is about to run. On success a single `delta`
@@ -2116,8 +2118,10 @@ for smoke, probe or warm-up runs.
 
 Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`, the successor to
-`POST /v1/agent/ask/stream`. The question can also set a `domain` and override `reasoning_effort` with a value the
-configured agent supports. Use
+`POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1) and due for
+removal after seven consecutive days without recorded calls on every gkg box.
+The question can also set a `domain` and override `reasoning_effort` with a value
+the configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.
 The command checks JSON, unique nonempty IDs and boolean `sse` fields for every
 row and validates only the selected asks against the configured agent.

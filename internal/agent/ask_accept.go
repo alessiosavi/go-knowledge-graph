@@ -1,9 +1,13 @@
 package agent
 
 import (
-	"mime"
+	"regexp"
 	"strconv"
+	"strings"
 )
+
+// RFC 9110 permits up to three fractional digits and only zeros after 1.
+var askQValue = regexp.MustCompile(`^(0(\.[0-9]{0,3})?|1(\.0{0,3})?)$`)
 
 const (
 	askJSON = "application/json"
@@ -28,22 +32,19 @@ func askRepresentation(accept []string) string {
 	}
 	for _, line := range accept {
 		for part := range acceptRanges(line) {
-			media, params, err := mime.ParseMediaType(part)
-			if err != nil {
-				continue
-			}
+			media, params, _ := strings.Cut(part, ";")
 			weight := 1.0
-			if q, ok := params["q"]; ok {
-				weight, err = strconv.ParseFloat(q, 64)
-				if err != nil || !(0 <= weight && weight <= 1) {
+			if params = strings.Trim(params, " \t"); params != "" {
+				// Neither representation has media parameters. Check the raw
+				// weight so MIME quoting or extended syntax cannot change it.
+				params = strings.TrimRight(strings.TrimSuffix(params, ";"), " \t")
+				param, q, ok := strings.Cut(params, "=")
+				if !ok || !strings.EqualFold(param, "q") || !askQValue.MatchString(q) {
 					continue
 				}
-				delete(params, "q")
+				weight, _ = strconv.ParseFloat(q, 64)
 			}
-			if len(params) != 0 {
-				continue // The offered representations have no media parameters.
-			}
-			switch media {
+			switch strings.ToLower(strings.Trim(media, " \t")) {
 			case "*/*":
 				match(&jsonPref, 1, weight)
 				match(&ssePref, 1, weight)

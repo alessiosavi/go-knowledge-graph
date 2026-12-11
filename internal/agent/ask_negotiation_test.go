@@ -30,6 +30,18 @@ func TestAskNegotiatedRepresentations(t *testing.T) {
 		{"both excluded", []string{"text/event-stream;q=0, application/json;q=0, */*"}, ""},
 		{"unsupported", []string{"image/png"}, ""},
 		{"invalid weight", []string{"text/event-stream;q=NaN"}, ""},
+		{"exponent weight", []string{"text/event-stream;q=1e0", "application/json;q=0.5"}, jsonType},
+		{"signed weight", []string{"text/event-stream;q=+1", "application/json;q=0.5"}, jsonType},
+		{"quoted weight", []string{`text/event-stream;q="1"`, "application/json;q=0.5"}, jsonType},
+		{"four fractional digits", []string{"text/event-stream;q=0.9999", "application/json;q=0.5"}, jsonType},
+		{"extended weight parameter", []string{"text/event-stream;q*=UTF-8''1", "application/json;q=0.5"}, jsonType},
+		{"positive fraction above one", []string{"text/event-stream;q=1.001", "application/json;q=0.5"}, jsonType},
+		{"leading zero", []string{"text/event-stream;q=01", "application/json;q=0.5"}, jsonType},
+		{"empty fraction", []string{"text/event-stream;q=1., application/json;q=0."}, streamType},
+		{"three fractional digits", []string{"text/event-stream; Q=0.501, application/json;q=0.500"}, streamType},
+		{"one with three zeroes", []string{"text/event-stream;q=1.000, application/json;q=0.999"}, streamType},
+		{"empty media parameter", []string{"text/event-stream; , application/json;q=0.5"}, streamType},
+		{"trailing empty media parameter", []string{"text/event-stream;q=0.6;, application/json;q=0.5"}, streamType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newLLMStub(t, contentReply("plain answer"))
