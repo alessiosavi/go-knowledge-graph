@@ -10,10 +10,29 @@ import (
 	"path/filepath"
 )
 
-// Backup publishes a complete VACUUM INTO export with mode 0600. A hard
+// BackupSQLite publishes a complete VACUUM INTO export with mode 0600. A hard
 // link in the destination directory makes publication atomic without
 // replacing an existing path, including an empty file.
-func (s *SQLite) Backup(ctx context.Context, out string) error {
+func BackupSQLite(ctx context.Context, source, out string) error {
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
+	if _, err := prepareSQLiteFile(source, true); err != nil {
+		return fmt.Errorf("open conversation database for backup: %w", err)
+	}
+	files, err := sqliteMigrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	db, version, err := openSQLiteSource(ctx, source, len(files), false)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if version == 0 {
+		return errors.New("conversation database schema is not initialized")
+	}
 	path, err := filepath.Abs(out)
 	if err != nil {
 		return err
@@ -29,7 +48,7 @@ func (s *SQLite) Backup(ctx context.Context, out string) error {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
-	if _, err := s.writer.ExecContext(ctx, "VACUUM INTO ?", temp.Name()); err != nil {
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", temp.Name()); err != nil {
 		return err
 	}
 	if err := temp.Sync(); err != nil {

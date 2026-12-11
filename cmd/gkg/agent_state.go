@@ -25,12 +25,14 @@ func sqliteAgentStateOptions(cfg config.AgentConfig) conversation.SQLiteOptions 
 	return conversation.SQLiteOptions{
 		Path: cfg.StatePath, Retention: cfg.StateRetention, CreateWindow: agent.ResponseCreateWindow(cfg),
 		MaxBytes: int64(cfg.StateMaxMB) << 20, MinFreeBytes: int64(cfg.StateMinFreeMB) << 20,
+		ReplayMaxBytes: int64(cfg.StateHotMB) << 20,
 	}
 }
 
 func startAgentState(ctx context.Context, cfg config.AgentConfig, metrics *obs.Metrics) (conversation.ConversationStore, func(), error) {
 	var store conversation.ConversationStore
 	var durable *conversation.SQLite
+	var lock *os.File
 	switch cfg.State {
 	case config.AgentStateMemory:
 		store = conversation.NewMemory(conversation.MemoryOptions{
@@ -38,8 +40,13 @@ func startAgentState(ctx context.Context, cfg config.AgentConfig, metrics *obs.M
 		})
 	case config.AgentStateSQLite:
 		var err error
+		lock, err = lockAgentState(cfg.StatePath, true)
+		if err != nil {
+			return nil, nil, err
+		}
 		durable, err = conversation.OpenSQLite(ctx, sqliteAgentStateOptions(cfg))
 		if err != nil {
+			_ = lock.Close()
 			return nil, nil, err
 		}
 		store = durable
@@ -71,6 +78,7 @@ func startAgentState(ctx context.Context, cfg config.AgentConfig, metrics *obs.M
 			if err := durable.Close(); err != nil {
 				slog.WarnContext(ctx, "agent: close SQLite conversation store", "err", err)
 			}
+			_ = lock.Close()
 		}
 	}, nil
 }
@@ -136,6 +144,18 @@ func operateAgentState(ctx context.Context, stdout io.Writer, user, id, out stri
 	if err != nil {
 		return err
 	}
+	if out != "" {
+		if err := conversation.BackupSQLite(ctx, cfg.Agent.StatePath, out); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Agent state backup created.")
+		return nil
+	}
+	lock, err := lockAgentState(cfg.Agent.StatePath, false)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	opts := sqliteAgentStateOptions(cfg.Agent)
 	opts.ExistingOnly = true
 	store, err := conversation.OpenSQLite(ctx, opts)
@@ -144,13 +164,6 @@ func operateAgentState(ctx context.Context, stdout io.Writer, user, id, out stri
 	}
 	defer store.Close()
 
-	if out != "" {
-		if err := store.Backup(ctx, out); err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, "Agent state backup created.")
-		return nil
-	}
 	var count int64
 	if user != "" {
 		count, err = store.PurgeUser(ctx, user)

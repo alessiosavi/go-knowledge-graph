@@ -42,21 +42,11 @@ func stateFileSize(path string) (int64, error) {
 	return info.Size(), nil
 }
 
-func (s *SQLite) writePayload(ctx context.Context, protect string, size int64, run func(*sql.Tx, error) error) error {
-	conn, err := s.writer.Conn(ctx)
-	if err != nil {
-		return sqliteCapacity(err)
-	}
-	defer conn.Close()
-	admission := s.admit(ctx, conn, protect, size)
-	// Give fences and liveness priority over resource failures. These
-	// checks share the insertion transaction even after a reclaim pass.
-	return sqliteCapacity(sqliteTransaction(ctx, conn, func(tx *sql.Tx) error {
-		return run(tx, admission)
-	}))
+func (s *SQLite) writePayload(ctx context.Context, run func(*sql.Tx) error) error {
+	return sqliteCapacity(sqliteTransaction(ctx, s.writer, run))
 }
 
-func (s *SQLite) admit(ctx context.Context, conn *sql.Conn, protect string, size int64) error {
+func (s *SQLite) admit(size int64) error {
 	if size >= s.opts.MaxBytes {
 		return ErrCapacity
 	}
@@ -73,11 +63,7 @@ func (s *SQLite) admit(ctx context.Context, conn *sql.Conn, protect string, size
 	if err != nil || physical < s.opts.MaxBytes {
 		return err
 	}
-	ok, err := s.reclaim(ctx, conn, protect)
-	if errors.Is(err, errCheckpointBusy) || (err == nil && !ok) {
-		return ErrCapacity
-	}
-	return err
+	return ErrCapacity
 }
 
 func sqliteCheckpoint(ctx context.Context, conn *sql.Conn) error {
@@ -87,19 +73,6 @@ func sqliteCheckpoint(ctx context.Context, conn *sql.Conn) error {
 		return errCheckpointBusy
 	}
 	return err
-}
-
-// sqliteVacuum returns after one bounded pass. Reclaim or a later scheduled
-// pass can continue if more free pages remain.
-func sqliteVacuum(ctx context.Context, conn *sql.Conn) error {
-	if err := sqliteCheckpoint(ctx, conn); err != nil {
-		return err
-	}
-	var freePages int
-	if err := conn.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freePages); err != nil || freePages == 0 {
-		return err
-	}
-	return vacuumSQLitePages(ctx, conn)
 }
 
 func vacuumSQLitePages(ctx context.Context, conn *sql.Conn) error {
@@ -119,7 +92,7 @@ func vacuumSQLitePages(ctx context.Context, conn *sql.Conn) error {
 	return sqliteCheckpoint(ctx, conn)
 }
 
-func (s *SQLite) reclaim(ctx context.Context, conn *sql.Conn, protect string) (bool, error) {
+func (s *SQLite) reclaim(ctx context.Context, conn *sql.Conn) (bool, error) {
 	// If another connection pins the WAL, deleting additional records
 	// would grow the WAL without relieving physical pressure.
 	if err := sqliteCheckpoint(ctx, conn); err != nil {
@@ -145,16 +118,19 @@ func (s *SQLite) reclaim(ctx context.Context, conn *sql.Conn, protect string) (b
 		case physical < s.opts.MaxBytes:
 			return true, nil
 		default:
-			result, err := conn.ExecContext(ctx, `DELETE FROM conversations WHERE id = (
-				SELECT id FROM conversations WHERE id <> ? ORDER BY last_used_at, id LIMIT 1
-			)`, protect)
+			var evicted string
+			err := sqliteTransaction(ctx, conn, func(tx *sql.Tx) error {
+				return tx.QueryRowContext(ctx, `DELETE FROM conversations WHERE id = (
+					SELECT id FROM conversations ORDER BY last_used_at, id LIMIT 1
+				) RETURNING id`).Scan(&evicted)
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
 			if err != nil {
 				return false, err
 			}
-			count, err := result.RowsAffected()
-			if err != nil || count == 0 {
-				return false, err
-			}
+			s.notifyMaintenanceDelete(evicted)
 			if err := sqliteCheckpoint(ctx, conn); err != nil {
 				return false, err
 			}
@@ -199,5 +175,19 @@ func (s *SQLite) maintain(ctx context.Context) (bool, error) {
 	if err := s.expireMarkers(ctx, conn); err != nil {
 		return false, err
 	}
-	return s.reclaim(ctx, conn, "")
+	return s.reclaim(ctx, conn)
+}
+
+func (s *SQLite) onMaintenanceDelete(invalidate func(string)) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.cacheInvalidators = append(s.cacheInvalidators, invalidate)
+}
+
+func (s *SQLite) notifyMaintenanceDelete(conversationID string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	for _, invalidate := range s.cacheInvalidators {
+		invalidate(conversationID)
+	}
 }

@@ -21,7 +21,7 @@ func (s *SQLite) Create(ctx context.Context, conv Conversation, first ResponseRe
 	if err != nil {
 		return err
 	}
-	return s.writePayload(ctx, "", payload.bytes(), func(tx *sql.Tx, admission error) error {
+	return s.writePayload(ctx, func(tx *sql.Tx) error {
 		now := s.opts.Now()
 		if err := s.checkFence(ctx, tx, first, now); err != nil {
 			return err
@@ -34,8 +34,8 @@ func (s *SQLite) Create(ctx context.Context, conv Conversation, first ResponseRe
 		if deleted {
 			return ErrConversationDeleted
 		}
-		if admission != nil {
-			return admission
+		if err := s.admit(payload.bytes()); err != nil {
+			return err
 		}
 		revision, err := sqliteRevision(ctx, tx)
 		if err != nil {
@@ -51,7 +51,7 @@ func (s *SQLite) Create(ctx context.Context, conv Conversation, first ResponseRe
 		if err := insertSQLiteResponse(ctx, tx, first, payload, now); err != nil {
 			return err
 		}
-		return s.checkCreateAge(first, s.opts.Now())
+		return checkCreateAge(first, s.opts.Now(), s.opts.CreateWindow)
 	})
 }
 
@@ -63,7 +63,7 @@ func (s *SQLite) Append(ctx context.Context, rec ResponseRecord) error {
 	if err != nil {
 		return err
 	}
-	return s.writePayload(ctx, rec.ConversationID, payload.bytes(), func(tx *sql.Tx, admission error) error {
+	return s.writePayload(ctx, func(tx *sql.Tx) error {
 		now := s.opts.Now()
 		c, err := s.appendTarget(ctx, tx, rec, now)
 		if err != nil {
@@ -72,8 +72,8 @@ func (s *SQLite) Append(ctx context.Context, rec ResponseRecord) error {
 		if err := s.checkFence(ctx, tx, rec, now); err != nil {
 			return err
 		}
-		if admission != nil {
-			return admission
+		if err := s.admit(payload.bytes()); err != nil {
+			return err
 		}
 		if err := insertSQLiteResponse(ctx, tx, rec, payload, now); err != nil {
 			return err
@@ -129,14 +129,7 @@ func (s *SQLite) checkFence(ctx context.Context, tx *sql.Tx, rec ResponseRecord,
 			return ErrConversationDeleted
 		}
 	}
-	return s.checkCreateAge(rec, now)
-}
-
-func (s *SQLite) checkCreateAge(rec ResponseRecord, now time.Time) error {
-	if rec.PreviousID == "" && !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= s.opts.CreateWindow {
-		return context.DeadlineExceeded
-	}
-	return nil
+	return checkCreateAge(rec, now, s.opts.CreateWindow)
 }
 
 func insertSQLiteResponse(ctx context.Context, tx *sql.Tx, rec ResponseRecord, payload sqlitePayload, now time.Time) error {
@@ -211,7 +204,7 @@ func (s *SQLite) SaveCheckpoint(ctx context.Context, conversationID, id string, 
 	if err != nil {
 		return err
 	}
-	return s.writePayload(ctx, conversationID, int64(len(data)), func(tx *sql.Tx, admission error) error {
+	return s.writePayload(ctx, func(tx *sql.Tx) error {
 		var exists bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM responses r
 			JOIN conversations c ON c.id = r.conversation_id WHERE r.id = ? AND c.id = ? AND c.last_used_at > ?)`,
@@ -222,8 +215,8 @@ func (s *SQLite) SaveCheckpoint(ctx context.Context, conversationID, id string, 
 		if !exists {
 			return ErrNotFound
 		}
-		if admission != nil {
-			return admission
+		if err := s.admit(int64(len(data))); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE responses SET checkpoint = ? WHERE id = ?", data, id); err != nil {
 			return err
@@ -318,20 +311,15 @@ func (s *SQLite) Expire(ctx context.Context, idleBefore time.Time) (int, error) 
 			return count, err
 		}
 		count += int(n)
+		if n > 0 {
+			s.notifyMaintenanceDelete("")
+		}
 		if n < batch {
 			break
 		}
 	}
-	conn, err := s.writer.Conn(ctx)
-	if err != nil {
-		return count, err
-	}
-	defer conn.Close()
-	if err := s.expireMarkers(ctx, conn); err != nil {
-		return count, err
-	}
 	// A pinned WAL is reclaimed by the periodic maintenance loop.
-	err = sqliteVacuum(ctx, conn)
+	_, err := s.maintain(ctx)
 	if errors.Is(err, errCheckpointBusy) {
 		err = nil
 	}

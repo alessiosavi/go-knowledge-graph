@@ -50,15 +50,16 @@ func TestConversationStoreContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
+			const createWindow = time.Minute
 			now := time.Now()
 			clock := func() time.Time { return now }
 			var fail atomic.Pointer[error]
 			var deleteBeforeAppend func()
 			var adapter ConversationStore
 			if tc.sqlite {
-				adapter = openTestSQLite(t, filepath.Join(t.TempDir(), "state.db"), SQLiteOptions{Now: clock, Retention: time.Hour})
+				adapter = openTestSQLite(t, filepath.Join(t.TempDir(), "state.db"), SQLiteOptions{Now: clock, Retention: time.Hour, CreateWindow: createWindow})
 			} else {
-				adapter = NewMemory(MemoryOptions{Now: clock, Retention: time.Hour})
+				adapter = NewMemory(MemoryOptions{Now: clock, Retention: time.Hour, CreateWindow: createWindow})
 			}
 			var store ConversationStore = contractStore{
 				ConversationStore: adapter, failure: &fail,
@@ -170,6 +171,19 @@ func TestConversationStoreContract(t *testing.T) {
 			newRoot.StartedAt = now
 			check(store.Create(ctx, newConv, newRoot), nil)
 			assertReplay("new", "first")
+			unkeyed, first := sqliteFixture("unkeyed")
+			unkeyed.Access, first.Access = access, access
+			unkeyed.User, first.User = "", ""
+			first.StartedAt = now.Add(-createWindow)
+			check(store.CheckWrite(ctx, first), context.DeadlineExceeded)
+			check(store.Create(ctx, unkeyed, first), context.DeadlineExceeded)
+			_, err = store.Get(ctx, first.Access, first.ID)
+			check(err, ErrNotFound)
+			first.StartedAt = first.StartedAt.Add(time.Nanosecond)
+			check(store.CheckWrite(ctx, first), nil)
+			check(store.Create(ctx, unkeyed, first), nil)
+			check(store.Delete(ctx, first.Access, first.ID), nil)
+
 			now = now.Add(30 * time.Minute)
 			check(store.Touch(ctx, access, "new"), nil)
 			now = now.Add(45 * time.Minute)

@@ -118,6 +118,9 @@ func TestSQLitePinnedReaderAndLRUEviction(t *testing.T) {
 	if err := store.Create(ctx, newConv, next); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("admission with pinned WAL = %v, want capacity", err)
 	}
+	if ok, err := store.maintain(ctx); !errors.Is(err, errCheckpointBusy) || ok {
+		t.Fatalf("maintenance with pinned WAL = %v, %v", ok, err)
+	}
 	for _, existing := range []ResponseRecord{recent, cold} {
 		if _, err := store.Get(ctx, existing.Access, existing.ID); err != nil {
 			t.Fatalf("pinned checkpoint evicted %s: %v", existing.ID, err)
@@ -125,6 +128,9 @@ func TestSQLitePinnedReaderAndLRUEviction(t *testing.T) {
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
+	}
+	if ok, err := store.maintain(ctx); err != nil || !ok {
+		t.Fatalf("maintenance after reader release: reclaimed=%v, err=%v", ok, err)
 	}
 	if err := store.Create(ctx, newConv, next); err != nil {
 		t.Fatal(err)

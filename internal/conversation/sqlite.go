@@ -7,21 +7,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-const sqliteReaders = 4
+const (
+	sqliteReaders       = 4
+	sqliteApplicationID = 0x474b4701 // GKG followed by the application format byte.
+)
 
 var (
 	//go:embed migrations/*.sql
@@ -36,8 +39,11 @@ type SQLiteOptions struct {
 	ExistingOnly            bool
 	Retention, CreateWindow time.Duration
 	MaxBytes, MinFreeBytes  int64
-	Now                     func() time.Time
-	FreeBytes               func(path string) (int64, error)
+	// ReplayMaxBytes limits encoded replay payloads and row overhead.
+	// It defaults to 64 MiB.
+	ReplayMaxBytes int64
+	Now            func() time.Time
+	FreeBytes      func(path string) (int64, error)
 }
 
 // SQLite stores conversation state in one WAL database. The writer pool has
@@ -45,6 +51,9 @@ type SQLiteOptions struct {
 type SQLite struct {
 	writer, readers *sql.DB
 	opts            SQLiteOptions
+
+	cacheMu           sync.Mutex
+	cacheInvalidators []func(string)
 }
 
 func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
@@ -68,18 +77,35 @@ func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
 	if opts.CreateWindow <= 0 {
 		opts.CreateWindow = 65 * time.Second
 	}
+	if opts.ReplayMaxBytes <= 0 {
+		opts.ReplayMaxBytes = 64 << 20
+	}
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = math.MaxInt64
 	}
-	if err := prepareSQLiteFile(path, opts.ExistingOnly); err != nil {
+	empty, err := prepareSQLiteFile(path, opts.ExistingOnly)
+	if err != nil {
 		return nil, fmt.Errorf("prepare conversation database: %w", err)
+	}
+	files, err := sqliteMigrations.ReadDir("migrations")
+	if err != nil {
+		return nil, err
+	}
+	// Even closing a read/write connection can checkpoint a WAL. Refuse
+	// unrecognized databases before opening any read/write connection.
+	source, _, err := openSQLiteSource(ctx, path, len(files), empty)
+	if err != nil {
+		return nil, fmt.Errorf("validate conversation database: %w", err)
+	}
+	if err := source.Close(); err != nil {
+		return nil, err
 	}
 
 	writer, err := openSQLitePool(path, "rw", 1, "foreign_keys(1)", "secure_delete(1)", "wal_autocheckpoint(1000)", "synchronous(FULL)")
 	if err != nil {
 		return nil, err
 	}
-	if err := migrateSQLite(ctx, writer); err != nil {
+	if err := migrateSQLite(ctx, writer, files, empty); err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("initialize conversation database: %w", err)
 	}
@@ -91,28 +117,28 @@ func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
 	return &SQLite{writer: writer, readers: readers, opts: opts}, nil
 }
 
-func prepareSQLiteFile(path string, existingOnly bool) error {
+func prepareSQLiteFile(path string, existingOnly bool) (bool, error) {
 	file, err := os.Lstat(path)
 	if err == nil {
 		if !file.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", path)
+			return false, fmt.Errorf("%s is not a regular file", path)
 		}
-		return nil
+		return !existingOnly && file.Size() == 0, nil
 	}
 	if existingOnly || !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+		return false, err
 	}
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if errors.Is(err, os.ErrExist) {
 		return prepareSQLiteFile(path, true)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return out.Close()
+	return true, out.Close()
 }
 
 func openSQLitePool(path, mode string, connections int, pragmas ...string) (*sql.DB, error) {
@@ -134,30 +160,59 @@ func openSQLitePool(path, mode string, connections int, pragmas ...string) (*sql
 	return db, nil
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB) error {
-	files, err := sqliteMigrations.ReadDir("migrations")
+func openSQLiteSource(ctx context.Context, path string, supported int, empty bool) (*sql.DB, int, error) {
+	db, err := openSQLitePool(path, "ro", 1)
+	if err != nil {
+		return nil, 0, err
+	}
+	version, err := sqliteSchemaVersion(ctx, db, supported, empty)
+	if err != nil {
+		_ = db.Close()
+		return nil, 0, err
+	}
+	return db, version, nil
+}
+
+func sqliteSchemaVersion(ctx context.Context, db sqliteQueryer, supported int, allowEmpty bool) (int, error) {
+	var application, version int
+	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
+		return 0, err
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if application != sqliteApplicationID && !(allowEmpty && application == 0 && version == 0) {
+		return 0, fmt.Errorf("unexpected SQLite application ID %#x (expected gkg %#x)", application, sqliteApplicationID)
+	}
+	if version > supported {
+		return 0, fmt.Errorf("schema version %d exceeds supported version %d", version, supported)
+	}
+	if version < 0 {
+		return 0, fmt.Errorf("invalid schema version %d", version)
+	}
+	return version, nil
+}
+
+func migrateSQLite(ctx context.Context, db *sql.DB, files []fs.DirEntry, empty bool) error {
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	// SQLite can set auto_vacuum on a new database before creating tables.
-	if _, err := db.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+	defer conn.Close()
+	version, err := sqliteSchemaVersion(ctx, conn, len(files), empty)
+	if err != nil {
 		return err
 	}
-	var journal string
-	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil {
-		return err
-	}
-	if journal != "wal" {
-		return fmt.Errorf("could not enable WAL, journal mode is %q", journal)
-	}
-
-	return sqliteTransaction(ctx, db, func(tx *sql.Tx) error {
-		var version int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	if version == 0 {
+		if err := initializeSQLiteHeader(ctx, conn, empty); err != nil {
 			return err
 		}
-		if version > len(files) {
-			return fmt.Errorf("schema version %d exceeds supported version %d", version, len(files))
+	}
+
+	err = sqliteTransaction(ctx, conn, func(tx *sql.Tx) error {
+		version, err := sqliteSchemaVersion(ctx, tx, len(files), false)
+		if err != nil {
+			return err
 		}
 		for i, file := range files {
 			next := i + 1
@@ -180,6 +235,52 @@ func migrateSQLite(ctx context.Context, db *sql.DB) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	var journal string
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil {
+		return err
+	}
+	if journal != "wal" {
+		return fmt.Errorf("could not enable WAL, journal mode is %q", journal)
+	}
+	return nil
+}
+
+func initializeSQLiteHeader(ctx context.Context, conn *sql.Conn, empty bool) error {
+	var hasSchema bool
+	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&hasSchema); err != nil {
+		return err
+	}
+	if hasSchema {
+		// An existing, identified v0 store can still run the numbered migrations.
+		if empty {
+			return errors.New("uninitialized SQLite database already has a schema")
+		}
+		return nil
+	}
+	if empty {
+		// Stamp first, so an interruption leaves an identified database that
+		// can finish initialization on retry.
+		if _, err := conn.ExecContext(ctx, "PRAGMA application_id = "+strconv.Itoa(sqliteApplicationID)); err != nil {
+			return err
+		}
+	}
+	var autoVacuum int
+	if err := conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&autoVacuum); err != nil {
+		return err
+	}
+	if autoVacuum == 2 {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+		return err
+	}
+	// SQLite has a header page after stamping, so apply the setting to
+	// the otherwise empty database before the first migration.
+	_, err := conn.ExecContext(ctx, "VACUUM")
+	return err
 }
 
 type sqliteBeginner interface {
@@ -302,64 +403,6 @@ func (s *SQLite) Get(ctx context.Context, access Access, id string) (ResponseRec
 	rec.InstructionsSHA256, rec.Instructions = metadata.InstructionsSHA256, metadata.Instructions
 	rec.Bytes = recordBytes(rec)
 	return rec, nil
-}
-
-func (s *SQLite) Replay(ctx context.Context, access Access, id string) (Replay, error) {
-	// Resolve the head and walk just its branch in the same read snapshot.
-	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Replay{}, err
-	}
-	defer tx.Rollback()
-	c, err := s.lookup(ctx, tx, access, id, s.opts.Now())
-	if err != nil {
-		return Replay{}, err
-	}
-	const query = `WITH RECURSIVE path(id, previous_id, depth) AS (
-		SELECT id, previous_id, 0 FROM responses WHERE id = ?
-		UNION ALL
-		SELECT r.id, r.previous_id, p.depth + 1 FROM responses r
-		JOIN path p ON r.id = p.previous_id WHERE r.conversation_id = ?
-	)
-	SELECT r.authorization_scope, r.turn, r.checkpoint FROM path p JOIN responses r ON r.id = p.id ORDER BY p.depth`
-	rows, err := tx.QueryContext(ctx, query, id, c.ConversationID)
-	if err != nil {
-		return Replay{}, err
-	}
-	defer rows.Close()
-	replay := Replay{Head: c.Head}
-	scope := make(map[string]struct{})
-	for rows.Next() {
-		var encodedScope, turn, checkpoint []byte
-		if err := rows.Scan(&encodedScope, &turn, &checkpoint); err != nil {
-			return Replay{}, err
-		}
-		var domains []string
-		if err := json.Unmarshal(encodedScope, &domains); err != nil {
-			return Replay{}, err
-		}
-		for _, domain := range domains {
-			scope[domain] = struct{}{}
-		}
-		if replay.Checkpoint == nil {
-			var value Turn
-			if err := json.Unmarshal(turn, &value); err != nil {
-				return Replay{}, err
-			}
-			replay.Turns = append(replay.Turns, value)
-			if checkpoint != nil {
-				if err := json.Unmarshal(checkpoint, &replay.Checkpoint); err != nil {
-					return Replay{}, err
-				}
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return Replay{}, err
-	}
-	slices.Reverse(replay.Turns)
-	replay.AuthorizationScope = slices.Sorted(maps.Keys(scope))
-	return replay, tx.Commit()
 }
 
 func sqliteErrorCode(err error) int {

@@ -542,6 +542,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
+	metrics := obs.NewWithJudgeFailureClasses(cfg.Judge.Auth == config.AuthGCP)
+	state, stopState, err := startAgentState(ctx, cfg.Agent, metrics)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
+	defer stopState()
+
 	profiler, profilerListener, err := listenPprof(cfg.Server.PprofAddr)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
@@ -569,13 +577,6 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
-	metrics := obs.NewWithJudgeFailureClasses(cfg.Judge.Auth == config.AuthGCP)
-	state, stopState, err := startAgentState(ctx, cfg.Agent, metrics)
-	if err != nil {
-		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
-		return 1
-	}
-	defer stopState()
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}

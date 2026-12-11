@@ -84,6 +84,15 @@ type ResponseRecord struct {
 	Bytes      int
 }
 
+// A delayed timer must not allow a first turn to commit after its create
+// window. A missing request timestamp has no age to check.
+func checkCreateAge(rec ResponseRecord, now time.Time, window time.Duration) error {
+	if rec.PreviousID == "" && !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= window {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 type Head struct {
 	ConversationID string
 	Domain, User   string

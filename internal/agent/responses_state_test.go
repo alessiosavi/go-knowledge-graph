@@ -356,6 +356,29 @@ func TestResponsesStateForgetDeadlineIncludesBodyRead(t *testing.T) {
 	}
 }
 
+func TestResponsesStateUnkeyedCreateDeadlineIncludesBodyRead(t *testing.T) {
+	store := answerJourneyStore()
+	store.domains = func(context.Context, string) (bool, []string, error) {
+		return false, nil, nil
+	}
+	s, _ := newAnswerHTTPServer(t, store, 2)
+	s.timeout = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
+			CreateWindow: responseCreateWindow(s.timeout),
+		}))
+		r := httptest.NewRequest(http.MethodPost, responseTestPath, &responseBodyBeforeRead{
+			Reader: strings.NewReader(responseBody("")),
+			beforeRead: func() {
+				time.Sleep(responseCreateWindow(s.timeout) + time.Second)
+			},
+		})
+		w := httptest.NewRecorder()
+		responseStateHTTP(s).ServeHTTP(w, r)
+		expectAnswerHTTP(t, w, 504, "agent_timeout", "")
+	})
+}
+
 func TestResponsesStateJourneyJ7b(t *testing.T) {
 	now := time.Now()
 	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("Expired."))

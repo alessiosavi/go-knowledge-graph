@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
@@ -125,4 +127,78 @@ func TestStartAgentStatePublishesSQLitePhysicalBytes(t *testing.T) {
 		}
 	}
 	t.Fatal("SQLite physical-size metric missing")
+}
+
+func TestAgentStatePurgeRefusesServingDatabase(t *testing.T) {
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agent.State = config.AgentStateSQLite
+	cfg.Agent.StatePath = filepath.Join(t.TempDir(), "agent.db")
+	t.Setenv("GKG_AGENT_STATE_PATH", cfg.Agent.StatePath)
+	state, stop, err := startAgentState(t.Context(), cfg.Agent, obs.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	defer func() {
+		if !stopped {
+			stop()
+		}
+	}()
+	access := conversation.Access{Principal: conversation.Principal{Name: "existing-caller"}, Domain: "shop"}
+	conv := conversation.Conversation{ID: "existing", Access: access, User: "visitor"}
+	first := conversation.ResponseRecord{ID: "first", ConversationID: conv.ID, Access: access, User: conv.User}
+	if err := state.Create(t.Context(), conv, first); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"agent-state", "purge", "--user", conv.User}
+	var out, stderr bytes.Buffer
+	if _, stopSecond, err := startAgentState(t.Context(), cfg.Agent, obs.New()); !errors.Is(err, errAgentStateLocked) {
+		if stopSecond != nil {
+			stopSecond()
+		}
+		t.Fatalf("second server startup = %v, want lock contention", err)
+	}
+	if code := run(args, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "stop gkg serve") {
+		t.Fatalf("live purge = %d, stdout=%q, stderr=%q", code, &out, &stderr)
+	}
+	if _, err := state.Get(t.Context(), access, first.ID); err != nil {
+		t.Fatalf("rejected purge removed existing rows: %v", err)
+	}
+	if code := run([]string{"agent-state", "backup", "--out", filepath.Join(t.TempDir(), "backup.db")}, &out, &stderr); code != 0 {
+		t.Fatalf("live backup = %d, stderr=%q", code, &stderr)
+	}
+	stop()
+	stopped = true
+	if code := run(args, &out, &stderr); code != 0 || !strings.Contains(out.String(), "Purged 1 conversations.") {
+		t.Fatalf("offline purge = %d, stdout=%q, stderr=%q", code, &out, &stderr)
+	}
+}
+
+func TestAgentStateRejectsForeignBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "foreign.db")
+	t.Setenv("GKG_AGENT_STATE_PATH", path)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE other_app (data TEXT); PRAGMA user_version=1"); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	dest := filepath.Join(dir, "backup.db")
+	if code := run([]string{"agent-state", "backup", "--out", dest}, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "application ID") {
+		t.Errorf("foreign backup = %d, stdout=%q, stderr=%q", code, &out, &stderr)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("foreign backup published a file: %v", err)
+	}
+	var mode string
+	if err := db.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
+		t.Fatalf("foreign source journal mode = %q, err=%v", mode, err)
+	}
 }

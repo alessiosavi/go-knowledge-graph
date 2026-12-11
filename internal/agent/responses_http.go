@@ -117,9 +117,8 @@ func (s *Server) ResponsesHandler() http.Handler {
 			}
 			var cancel context.CancelFunc
 			deadline := time.Now().Add(s.timeout)
-			if !unattested && req.previousID == "" && req.userKey != "" {
-				// Include body decoding in the lifetime of a first turn
-				// that a user forget can fence.
+			if !unattested && req.previousID == "" && (req.userKey != "" || string(req.Store) != "false") {
+				// Include body decoding in a stored or forgettable first turn.
 				if limit := started.Add(responseCreateWindow(s.timeout)); limit.Before(deadline) {
 					deadline = limit
 				}
