@@ -42,6 +42,10 @@ func TestAskNegotiatedRepresentations(t *testing.T) {
 		{"one with three zeroes", []string{"text/event-stream;q=1.000, application/json;q=0.999"}, streamType},
 		{"empty media parameter", []string{"text/event-stream; , application/json;q=0.5"}, streamType},
 		{"trailing empty media parameter", []string{"text/event-stream;q=0.6;, application/json;q=0.5"}, streamType},
+		{"empty parameters preserve SSE exclusion", []string{"text/event-stream; ; q=0, text/*;q=1, application/json;q=0.5"}, jsonType},
+		{"empty parameters with whitespace and mixed case", []string{"TEXT/EVENT-STREAM \t;\t; Q=0.8; \t; , Application/JSON;q=0.5"}, streamType},
+		{"duplicate weight", []string{"text/event-stream;q=0.8;;Q=0.7, application/json;q=0.5"}, jsonType},
+		{"unsupported media parameter", []string{`text/event-stream;q=0.8;;profile="a,b", application/json;q=0.5`}, jsonType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newLLMStub(t, contentReply("plain answer"))

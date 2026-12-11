@@ -678,9 +678,11 @@ func (p *probe) streamDuring(reload func()) {
 				result.deltas++
 			case "done":
 				var done struct {
-					Answer *string `json:"answer"`
+					Answer   *string           `json:"answer"`
+					Evidence []json.RawMessage `json:"evidence"`
+					Steps    *float64          `json:"steps"`
 				}
-				if json.Unmarshal([]byte(data), &done) != nil || done.Answer == nil {
+				if json.Unmarshal([]byte(data), &done) != nil || done.Answer == nil || done.Evidence == nil || done.Steps == nil {
 					result.err = fmt.Errorf("invalid ask stream done payload")
 					return
 				}

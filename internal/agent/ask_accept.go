@@ -31,17 +31,23 @@ func askRepresentation(accept []string) string {
 		}
 	}
 	for _, line := range accept {
+	ranges:
 		for part := range acceptRanges(line) {
 			media, params, _ := strings.Cut(part, ";")
 			weight := 1.0
-			if params = strings.Trim(params, " \t"); params != "" {
-				// Neither representation has media parameters. Check the raw
-				// weight so MIME quoting or extended syntax cannot change it.
-				params = strings.TrimRight(strings.TrimSuffix(params, ";"), " \t")
-				param, q, ok := strings.Cut(params, "=")
-				if !ok || !strings.EqualFold(param, "q") || !askQValue.MatchString(q) {
+			seenWeight := false
+			for param := range strings.SplitSeq(params, ";") {
+				param = strings.Trim(param, " \t")
+				if param == "" {
 					continue
 				}
+				// Neither representation has media parameters. Only a
+				// single raw qvalue can affect the range's weight.
+				name, q, ok := strings.Cut(param, "=")
+				if seenWeight || !ok || !strings.EqualFold(name, "q") || !askQValue.MatchString(q) {
+					continue ranges
+				}
+				seenWeight = true
 				weight, _ = strconv.ParseFloat(q, 64)
 			}
 			switch strings.ToLower(strings.Trim(media, " \t")) {

@@ -658,19 +658,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		defer func() { <-done }()
 	}
 	_ = srv.Shutdown(shutdownCtx)
-	rest.agent.FlushDeprecatedRoutes()
 	return exitCode
-}
-
-type apiServer struct {
-	*api.Server
-	agent *agent.Server
 }
 
 // newAPIServer is the HTTP wiring used by serve and the OpenAPI drift guard.
 // Keeping every extra mount here lets the guard inspect the real route table
 // without opening Memgraph or starting the ingestion workers.
-func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) apiServer {
+func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
 	rest := api.NewServer(cfg, st, pipe)
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
@@ -692,7 +686,7 @@ func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *g
 	rest.Mount("DELETE "+api.ResponsesPath, agentSrv.DeleteResponseHandler())
 	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
 	rest.Mount("GET /v1/agent/status", agentSrv.StatusHandler())
-	return apiServer{Server: rest, agent: agentSrv}
+	return rest
 }
 
 type mcpAsker struct{ server *agent.Server }

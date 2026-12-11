@@ -25,7 +25,7 @@ const streamEventsBuf = 64
 func (s *Server) StreamHandler() http.Handler {
 	stream := s.streamHandler(obs.AgentRouteAskStream, false)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.deprecatedRoutes.record(deprecatedStreamRoute)
+		defer s.deprecatedRoutes.record(deprecatedStreamRoute)
 		w.Header().Set("Deprecation", "true")
 		w.Header().Add("Link", `</v1/agent/ask>; rel="successor-version"`)
 		stream.ServeHTTP(w, r)

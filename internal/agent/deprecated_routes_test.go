@@ -81,58 +81,42 @@ func TestDeprecatedRouteWriteRetry(t *testing.T) {
 			t.Fatalf("first attempts = %d, want 1", firstAttempts)
 		}
 
-		time.Sleep(59 * time.Second)
-		synctest.Wait()
-		if earlyAttempts := store.attemptCount(route); earlyAttempts != 1 {
-			t.Fatalf("attempts before cooldown = %d, want 1", earlyAttempts)
-		}
 		time.Sleep(time.Second)
+		recorder.record(route)
 		synctest.Wait()
 		usage, err := store.DeprecatedRoutes(t.Context(), []string{route})
-		want := graph.DeprecatedRouteUsage{LastCallAt: base, Count: 2}
+		want := graph.DeprecatedRouteUsage{LastCallAt: clock(), Count: 3}
 		if err != nil || usage[route] != want {
-			t.Fatalf("usage after recovery = %+v, %v, want %+v", usage[route], err, want)
+			t.Fatalf("usage on the next call after failure = %+v, %v, want %+v", usage[route], err, want)
 		}
 	})
 }
 
-func TestDeprecatedRouteShutdownFlush(t *testing.T) {
+func TestDeprecatedRouteParallelRecording(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &routeUsageStore{
 			usage:    make(map[string]graph.DeprecatedRouteUsage),
 			attempts: make(map[string]int),
 		}
-		server := NewServer(config.Config{}, nil, nil)
-		server.deprecatedRoutes = newDeprecatedRouteRecorder(store, time.Now)
-		routes := []string{deprecatedStreamRoute, deprecatedAnswerRoute}
-		for _, route := range routes {
-			server.deprecatedRoutes.record(route)
+		recorder := newDeprecatedRouteRecorder(store, time.Now)
+		const calls = 64
+		var callers sync.WaitGroup
+		for range calls {
+			callers.Go(func() { recorder.record(deprecatedStreamRoute) })
 		}
-		synctest.Wait()
-		time.Sleep(30 * time.Second)
-		latest := time.Now().UTC()
-		for _, route := range routes {
-			server.deprecatedRoutes.record(route)
-		}
+		callers.Wait()
 		synctest.Wait()
 
-		server.FlushDeprecatedRoutes()
-		usage, err := store.DeprecatedRoutes(t.Context(), routes)
+		time.Sleep(time.Minute + time.Second)
+		recorder.record(deprecatedStreamRoute)
+		synctest.Wait()
+		usage, err := store.DeprecatedRoutes(t.Context(), []string{deprecatedStreamRoute})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, route := range routes {
-			want := graph.DeprecatedRouteUsage{LastCallAt: latest, Count: 2}
-			if usage[route] != want {
-				t.Errorf("%s usage after shutdown = %+v, want %+v", route, usage[route], want)
-			}
-		}
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		for _, route := range routes {
-			if got := store.attemptCount(route); got != 2 {
-				t.Errorf("%s attempts after shutdown = %d, want 2", route, got)
-			}
+		want := graph.DeprecatedRouteUsage{LastCallAt: time.Now().UTC(), Count: calls + 1}
+		if got := usage[deprecatedStreamRoute]; got != want {
+			t.Fatalf("usage after parallel calls = %+v, want %+v", got, want)
 		}
 	})
 }
@@ -215,13 +199,18 @@ func TestDeprecatedRouteRecording(t *testing.T) {
 		status(server.StatusHandler(), answer, graph.DeprecatedRouteUsage{LastCallAt: clock(), Count: 1})
 
 		time.Sleep(49 * time.Second)
-		lastStreamCall := clock()
 		hit(stream, server.StreamHandler())
 		synctest.Wait()
 		if streamWrites, answerWrites := store.attemptCount(stream), store.attemptCount(answer); streamWrites != 1 || answerWrites != 1 {
 			t.Fatalf("early writes: stream=%d answer=%d", streamWrites, answerWrites)
 		}
-		time.Sleep(time.Second)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if streamWrites := store.attemptCount(stream); streamWrites != 1 {
+			t.Errorf("writes after a minute with no new request = %d, want 1", streamWrites)
+		}
+		lastStreamCall := clock()
+		hit(stream, server.StreamHandler())
 		synctest.Wait()
 		if streamWrites, answerWrites := store.attemptCount(stream), store.attemptCount(answer); streamWrites != 2 || answerWrites != 1 {
 			t.Fatalf("writes after first minute: stream=%d answer=%d", streamWrites, answerWrites)
@@ -229,7 +218,6 @@ func TestDeprecatedRouteRecording(t *testing.T) {
 
 		reopened := NewServer(config.Config{}, nil, nil)
 		reopened.deprecatedRoutes = newDeprecatedRouteRecorder(store, clock)
-		status(reopened.StatusHandler(), stream, graph.DeprecatedRouteUsage{LastCallAt: lastStreamCall, Count: 3})
-
+		status(reopened.StatusHandler(), stream, graph.DeprecatedRouteUsage{LastCallAt: lastStreamCall, Count: 4})
 	})
 }
