@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // AnswerRequest is an in-process question scoped to one domain.
@@ -24,18 +26,15 @@ type AnswerContext struct {
 	History    []HistoryTurn `json:"history,omitempty"`
 }
 
-type HistoryTurn struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
-}
+type HistoryTurn = conversation.HistoryTurn
 
-type answerOutcome uint8
+type answerOutcome string
 
 const (
-	outcomeAnswered answerOutcome = iota
-	outcomeNoAnswer
-	outcomeFinalTurnFailed
-	outcomeTruncated
+	outcomeAnswered        answerOutcome = "answered"
+	outcomeNoAnswer        answerOutcome = "no_answer"
+	outcomeFinalTurnFailed answerOutcome = "final_turn_failed"
+	outcomeTruncated       answerOutcome = "truncated"
 )
 
 type answerRun struct {
@@ -55,6 +54,7 @@ type answerLoopState struct {
 	answerRun
 	conversation *AnswerContext
 	stores       []string
+	responses    *responseRunState
 }
 
 func answerMode(ctx context.Context) *answerLoopState {
@@ -62,14 +62,23 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
-// runAnswer uses the scope resolved by the request handler.
+// runAnswer runs an in-process answer within its own deadline.
 func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	return s.runStructuredAnswer(ctx, req, stores, nil)
+}
+
+func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) {
 		return answerRun{}, errors.New("a valid domain is required")
 	}
 	ask, err := normalizeAskQuestion(AskRequest{Question: req.Question, Domain: req.Domain, Generation: req.Generation}, s.generationCapabilities())
 	if err != nil {
 		return answerRun{}, err
+	}
+	if responses != nil {
+		ask.Question = req.Question
 	}
 	// A non-nil empty list restricts chunk links even when the domain has no stores.
 	if stores == nil {
@@ -83,9 +92,9 @@ func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []stri
 		answerRun:    answerRun{Seen: newSeenIndex(), Tools: []string{}, maxProducts: maxProducts},
 		conversation: req.Context,
 		stores:       stores,
+		responses:    responses,
 	}
-	ctx, cancel := context.WithTimeout(ensureAnswerScope(ctx, req.Domain), s.timeout)
-	defer cancel()
+	ctx = ensureAnswerScope(ctx, req.Domain)
 	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, askEvents{})
 	if ctx.Err() != nil {
 		err = ctx.Err()
@@ -115,19 +124,20 @@ func staticAuthFailure(err error) bool {
 	return errors.As(err, &provider) && (provider.status == http.StatusUnauthorized || provider.status == http.StatusForbidden)
 }
 
-func loopResponse(answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+	outcome := outcomeAnswered
+	switch {
+	case strings.TrimSpace(reply.Content) == "":
+		outcome = outcomeNoAnswer
+	case reply.FinishReason == "length":
+		outcome = outcomeTruncated
+	}
+	obs.AgentAsk(ctx).Answer(reply.Content, string(outcome))
 	if answer == nil {
 		return answerResponse(reply.Content, evidence, steps)
 	}
 	answer.Text = reply.Content
 	answer.Steps = steps
-	switch {
-	case strings.TrimSpace(reply.Content) == "":
-		answer.Outcome = outcomeNoAnswer
-	case reply.FinishReason == "length":
-		answer.Outcome = outcomeTruncated
-	default:
-		answer.Outcome = outcomeAnswered
-	}
+	answer.Outcome = outcome
 	return AskResponse{Steps: steps}
 }

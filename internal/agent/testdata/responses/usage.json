@@ -1,0 +1,30 @@
+{
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "Try Lamp A, Lamp B. See. ",
+  "products": [
+    {
+      "product_id": "shop.example:1031",
+      "title": "Lamp a"
+    },
+    {
+      "product_id": "shop.example:1032",
+      "title": "Lamp b"
+    }
+  ],
+  "status": "completed",
+  "stored": false,
+  "usage": {
+    "input_tokens": 32,
+    "output_tokens": 10,
+    "total_tokens": 42,
+    "steps": 1,
+    "tool_calls": 2,
+    "estimated": false
+  },
+  "warnings": []
+}

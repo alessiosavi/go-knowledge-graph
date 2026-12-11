@@ -175,6 +175,7 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	}
 	wafText := string(read("deploy/edge/testdata/javascript.md")) + string(read("deploy/edge/testdata/bash.md"))
 	p.answer(wafText, agentTimeout)
+	p.responses(wafText, agentTimeout)
 	marker := string(read(filepath.Join(p.dir, "marker")))
 	var ids []string
 	files, err := filepath.Glob("deploy/edge/testdata/*.md")
@@ -296,6 +297,79 @@ func (p *probe) answer(wafText string, agentTimeout time.Duration) {
 	p.check("answer fixture DELETE", "DELETE", documentPath, nil, http.StatusOK)
 }
 
+func (p *probe) responses(wafText string, agentTimeout time.Duration) {
+	const path = "/v1/agent/responses"
+	fixture := encode(map[string]string{"text": "Ada works for shop.example.", "source": "edge-responses-domain"})
+	id := p.ingest("responses domain fixture", fixture)
+	documentPath := "/v1/documents/" + id
+	r := p.check("responses fixture metadata", http.MethodGet, documentPath, nil, http.StatusOK)
+	domain, _ := object(r.body)["domain"].(string)
+	expect(domain != "", "responses fixture has an assigned domain")
+	body := func(input string) []byte { return encode(map[string]string{"domain": domain, "input": input}) }
+
+	r = p.request(http.MethodPost, path, "", body("Find evidence"))
+	expect(r.code == http.StatusUnauthorized && strings.HasPrefix(r.headers.Get("WWW-Authenticate"), "Basic "), "responses requires edge authentication")
+	p.check("responses GET is blocked at edge", http.MethodGet, path, nil, http.StatusNotFound)
+	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
+	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
+
+	history := make([]map[string]string, 6)
+	for i := range history {
+		history[i] = map[string]string{"role": "user", "text": "Find evidence"}
+	}
+	history[5]["text"] = wafText
+	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": history},
+		"user": "edge-check-visitor",
+	}), "-H", "X-Gkg-Caller: forged", "-H", "X-Gkg-Edge-Assertion: forged")
+	expect(r.code == http.StatusOK, fmt.Sprintf("responses free text reaches gkg (HTTP %d)", r.code))
+	result := object(r.body)
+	askID := r.headers.Get("X-Gkg-Ask-Id")
+	expect(strings.HasPrefix(askID, "ask_") && result["id"] == askID && result["contract"] == "gkg-answer/2" &&
+		result["status"] == "completed" && result["stored"] == nil && result["output_text"] == offlineStubSummary,
+		"responses stores a gkg-answer/2 with its ask ID")
+	write(filepath.Join(p.dir, "responses-ask-id"), []byte(askID))
+
+	responsePath := path + "/" + askID
+	got := p.check("retrieve stored response", http.MethodGet, responsePath, nil, http.StatusOK)
+	expect(bytes.Equal(r.body, got.body), "retrieve returns the original projection")
+	got = p.check("retrieve with include", http.MethodGet, responsePath+"?include=usage", nil, http.StatusOK)
+	expect(object(got.body)["usage"] != nil, "retrieve projects stored usage")
+	next := p.check("continue stored response", http.MethodPost, path, encode(map[string]any{
+		"domain": domain, "input": "Summarize that result", "previous_response_id": askID,
+	}), http.StatusOK)
+	expect(object(next.body)["conversation_id"] == result["conversation_id"], "continuation uses the stored conversation")
+	p.check("delete stored conversation", http.MethodDelete, responsePath, nil, http.StatusNoContent)
+	got = p.check("retrieve deleted response", http.MethodGet, responsePath, nil, http.StatusNotFound)
+	expect(object(got.body)["error"] == "response_not_found", "deleted response is unavailable")
+	newReply := p.check("create response for user", http.MethodPost, path, encode(map[string]string{
+		"domain": domain, "input": "Find evidence again", "user": "edge-check-visitor",
+	}), http.StatusOK)
+	p.check("delete responses by user", http.MethodDelete, path+"?user=edge-check-visitor", nil, http.StatusNoContent)
+	p.check("retrieve forgotten response", http.MethodGet, path+"/"+newReply.headers.Get("X-Gkg-Ask-Id"), nil, http.StatusNotFound)
+
+	started := time.Now()
+	r = p.request(http.MethodPost, path, "auth.curl", body("edge-check answer timeout"))
+	expect(time.Since(started) >= agentTimeout-answerTimeoutMargin && r.code == http.StatusGatewayTimeout &&
+		object(r.body)["error"] == "agent_timeout", fmt.Sprintf("responses agent deadline (HTTP %d)", r.code))
+	p.check("responses fixture DELETE", http.MethodDelete, documentPath, nil, http.StatusOK)
+}
+
+func responsesCallerInLog(logs []byte, askID, login string) bool {
+	for line := range bytes.SplitSeq(logs, []byte("\n")) {
+		var entry struct {
+			Message string `json:"msg"`
+			Path    string `json:"path"`
+			AskID   string `json:"ask_id"`
+			Caller  string `json:"caller"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Message == "http" && entry.Path == "/v1/agent/responses" && entry.AskID == askID {
+			return entry.Caller == login
+		}
+	}
+	return false
+}
+
 func answerTimeoutReachedStub(before, after []byte) bool {
 	const marker = "edge-check answer timeout: delaying completion"
 	count := func(logs []byte) int {
@@ -345,6 +419,21 @@ func (p *probe) auth(mode string) {
 			expect((method == "POST" && r.code == 200) || (method == "DELETE" && r.code == 400), "CSRF permitted "+method)
 		}
 	}
+	const responses = "/v1/agent/responses"
+	const responseID = responses + "/ask_0123456789abcdef01234567"
+	for _, route := range [][2]string{{"GET", responseID}, {"DELETE", responseID}, {"DELETE", responses + "?user=edge-check-visitor"}} {
+		r := p.request(route[0], route[1], "", nil)
+		expect(r.code == 401 && strings.HasPrefix(r.headers.Get("WWW-Authenticate"), "Basic "), "Responses Basic challenge "+route[0]+" "+route[1])
+		if route[0] == "DELETE" {
+			r = p.request(route[0], route[1], "auth.curl", nil, "-H", "Sec-Fetch-Site: cross-site")
+			expect(r.code == 403, "Responses cross-site deletion refused "+route[1])
+		}
+	}
+	for _, route := range [][2]string{{"POST", responseID}, {"PUT", responseID}, {"DELETE", responseID + "/extra"}} {
+		r := p.request(route[0], route[1], "auth.curl", nil)
+		expect(closedRouteResponse(mode, r), "Responses method and path allowlist "+route[0]+" "+route[1])
+	}
+
 	r := p.request("POST", "/v1/ingest", "auth.curl", nil, "-H", "Sec-Fetch-Site: cross-site", "-F", "file=@deploy/edge/testdata/design.md")
 	expect(r.code == 403, "cross-site multipart refused")
 	for _, pair := range [][2]string{{"GET", "/metrics"}, {"GET", "/readyz"}, {"POST", "/v1/cypher"}, {"POST", "/v1/admin/domains/move"}, {"POST", "/v1/admin/domains/merge"}, {"POST", "/v1/admin/domains/rename"}, {"POST", "/v1/admin/domains/undo"}, {"PUT", "/v1/ingest"}, {"OPTIONS", "/v1/search"}, {"GET", "/v1/unknown"}, {"GET", "/ui/../metrics"}} {
@@ -759,7 +848,10 @@ func (p *probe) waitForDocuments(name string, budget time.Duration) {
 func hygiene(dir, logs, edgeLogs string) {
 	data := read(logs)
 	login, password := string(read(filepath.Join(dir, "login"))), string(read(filepath.Join(dir, "password")))
-	secrets := []string{password, base64.StdEncoding.EncodeToString([]byte(login + ":" + password)), string(read(filepath.Join(dir, "api-key"))), string(read(filepath.Join(dir, "memgraph-password"))), string(read(filepath.Join(dir, "marker")))}
+	secrets := []string{password, base64.StdEncoding.EncodeToString([]byte(login + ":" + password))}
+	for _, name := range []string{"api-key", "edge-assertion", "memgraph-password", "marker"} {
+		secrets = append(secrets, string(read(filepath.Join(dir, name))))
+	}
 	if old, err := os.ReadFile(filepath.Join(dir, "old-password")); err == nil {
 		secrets = append(secrets, string(old), base64.StdEncoding.EncodeToString(append([]byte(login+":"), old...)))
 	} else if !os.IsNotExist(err) {
@@ -816,6 +908,8 @@ func main() {
 	case "nofiles-upstream":
 		must(noFilesUpstreamProof(read(args[1]), read(args[2])))
 		expect(true, "oversized JSON absent from upstream logs with fresh positive control")
+	case "responses-caller":
+		expect(responsesCallerInLog(read(args[1]), string(read(args[2])), string(read(args[3]))), "Responses access log records edge login after caller header replacement")
 	case "encoded-upstream":
 		must(encodedPathsUpstreamProof(read(args[1]), read(args[2])))
 		expect(true, "encoded paths absent from upstream logs with fresh positive control")

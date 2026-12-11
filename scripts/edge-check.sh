@@ -59,6 +59,7 @@ mkdir -p "$BUILDX_CONFIG"
 printf '%s' edgecheck >"$tmp/login"
 printf 'edge$:\047"%s' "$(openssl rand -hex 12)" >"$tmp/password"
 openssl rand -hex 32 | tr -d '\n' >"$tmp/api-key"
+openssl rand -hex 32 | tr -d '\n' >"$tmp/edge-assertion"
 openssl rand -hex 24 | tr -d '\n' >"$tmp/memgraph-password"
 printf 'edgecorpus%s' "$(openssl rand -hex 12)" >"$tmp/marker"
 openssl rand -hex 8 | tr -d '\n' >"$tmp/attack-marker"
@@ -72,6 +73,7 @@ MEMGRAPH_PORT=${MEMGRAPH_PORT:-27687}
 MEMGRAPH_USER=gkg
 MEMGRAPH_PASSWORD=$(cat "$tmp/memgraph-password")
 GKG_API_KEY=$(cat "$tmp/api-key")
+GKG_EDGE_ASSERTION_KEY=$(cat "$tmp/edge-assertion")
 GKG_AGENT_ENABLED=true
 GKG_AGENT_BASE_URL=http://llmstub:8099/v1
 GKG_AGENT_API_KEY=offline
@@ -171,6 +173,8 @@ for mode in DetectionOnly On; do
       agent_timeout_s="$("${compose[@]}" exec -T gkg printenv GKG_AGENT_TIMEOUT_S)" || fail 'read gkg agent timeout'
       "${compose[@]}" logs --no-color --no-log-prefix llmstub >"$tmp/before-answer-timeout-$mode.log" 2>&1
       "$tmp/check" routing "$tmp" "$base" "$agent_timeout_s"
+      "${compose[@]}" logs --no-color --no-log-prefix gkg >"$tmp/responses-caller-$mode.log" 2>&1
+      "$tmp/check" responses-caller "$tmp/responses-caller-$mode.log" "$tmp/responses-ask-id" "$tmp/login"
       "${compose[@]}" logs --no-color --no-log-prefix llmstub >"$tmp/after-answer-timeout-$mode.log" 2>&1
       "$tmp/check" answer-timeout-stub "$tmp/before-answer-timeout-$mode.log" "$tmp/after-answer-timeout-$mode.log"
     else

@@ -84,6 +84,11 @@ URL, mode or key, which Compose wires for the box), and the repo's
 `EMBED_BATCH_SIZE` settings. Agent and embedder are enabled; use the same
 providers as the local installation. Multiline dotenv values are unsupported.
 
+`make box-env` also copies `GKG_LOG_MAX_SIZE` and `GKG_LOG_MAX_FILE` from the
+source file, defaulting to `50m` and `10` on boxes. Docker applies these limits
+per container. See [agent request logs](../USAGE.md#agent-request-logs) for
+log contents and correlation.
+
 `GKG_CONVERTER_TIMEOUT_S` is gkg's HTTP timeout to docling. Unset or 0 uses
 300 seconds. `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait. Unset
 or 0 uses `max(10, HTTP timeout - 20)` seconds. Compose gives
@@ -102,9 +107,18 @@ limit). The agent's whole-description search rule requires
 `GKG_PRODUCT_TEXT_SEARCH=on` in the serving process. `make box-env` does not
 copy `GKG_PRODUCT_TEXT_*`: on a box that uses product value search, set them in
 `box.secrets.env` again after each run and before the upload.
-`MEMGRAPH_PASSWORD` and `GKG_API_KEY` are generated only when missing, and remain
-stable on reruns. `make box-env ENV_FILE=<source-file>` selects an alternate
+`MEMGRAPH_PASSWORD`, `GKG_API_KEY` and `GKG_EDGE_ASSERTION_KEY` are generated
+only when missing, and remain stable on reruns. `make box-env ENV_FILE=<source-file>` selects an alternate
 source file. It prints key names only.
+When enabling `GKG_AGENT_STATE` on a box, set the same nonempty
+`GKG_EDGE_ASSERTION_KEY` for the edge and gkg, separate from `GKG_API_KEY`.
+The edge validates this at startup. Compose takes `GKG_AGENT_STATE` for both
+services from its interpolation environment, with `off` as the default.
+Set `GKG_AGENT_STATE=sqlite` for restart-safe Responses conversations.
+The Compose `gkg-agent-state` volume at `/var/lib/gkg/agent-state` is
+writable by the image's `gkg` user (UID 10001). Retain the volume across
+replacements and keep a custom `GKG_AGENT_STATE_PATH` on a writable
+persistent local filesystem. See [backup and restore](#conversation-state-backup-and-restore).
 
 `GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default 16,
 valid integers 1–32) caps tool calls per turn. `GKG_AGENT_ANSWER_MAX_PRODUCTS`
@@ -302,3 +316,44 @@ DLM policy, IAM role/profile and all four parameters. Snapshots survive and cont
 to cost money; `PURGE_SNAPSHOTS=1` explicitly deletes project-tagged snapshots.
 Removing DLM without removing snapshots leaves their cleanup to the operator.
 Local private files are retained for deliberate operator cleanup.
+
+## Conversation state backup and restore
+
+Monitor `gkg_agent_state_physical_bytes` (database plus WAL) and free bytes
+on the state volume. Background maintenance evicts least-recently-used
+conversations at `GKG_AGENT_STATE_MAX_MB` (default 2048 MiB). At that
+threshold, or with less than `GKG_AGENT_STATE_MIN_FREE_MB` free (default
+1024 MiB), writes can answer with `stored: false` and `not_stored` until
+space is available again. A cold replay uses `GKG_AGENT_STATE_HOT_MB`
+(default 64 MiB) as its read budget for encoded history, authorization
+scope, and per-row overhead. Continuations above that budget return
+`storage_error`.
+
+Run `gkg agent-state backup --out FILE` as the gkg service user with the
+same configuration as the server. In Compose, run it inside the container
+and choose a new output file on a writable volume. The command opens the
+source read-only and uses `VACUUM INTO` to produce a consistent standalone
+database even with a live WAL. It refuses foreign databases, newer
+schema versions, and existing output files. Restrict access to the export
+and remove it after use.
+
+Disk snapshots (retained for seven days) and manual exports may restore
+conversations deleted after capture. Stop gkg for the restore. Move the
+old database and its `-wal` and `-shm` sidecars together out of the way
+before placing the exported file at the configured path. For a disk
+snapshot, restore the matching database and WAL together. Keep the
+restored files writable by the gkg user. While the server is stopped,
+re-apply known deletions by running gkg with the restored volume and the
+same `GKG_AGENT_STATE_PATH`. Purge refuses to run while a server holds the
+exclusive `agent.db.lock` file beside the database. Leave this file in place
+across restores and restarts. gkg uses `flock` on supported Unix platforms
+and `LockFileEx` on Windows. SQLite serving and purge fail on platforms
+without either lock implementation.
+
+- `gkg agent-state purge --conversation <id>` removes all responses for a
+  conversation ID.
+- `gkg agent-state purge --user <key>` matches that key across all caller
+  identities and domains.
+
+Restart gkg after completing the purge. Logs that already contain the
+conversation follow the separate log rotation policy.

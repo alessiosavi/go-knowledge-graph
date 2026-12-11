@@ -671,3 +671,14 @@ func TestRPCResultDistinguishesSchemaFromErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesCallerInLog(t *testing.T) {
+	const logs = `{"msg":"http","path":"/v1/agent/responses","ask_id":"ask_other","caller":"edgecheck"}
+{"msg":"http","path":"/v1/agent/responses","ask_id":"ask_fixture","caller":"edgecheck"}
+`
+	if !responsesCallerInLog([]byte(logs), "ask_fixture", "edgecheck") ||
+		responsesCallerInLog([]byte(logs), "ask_fixture", "forged") ||
+		responsesCallerInLog([]byte(logs), "ask_missing", "edgecheck") {
+		t.Fatal("expected the login to match the response's exact ask ID")
+	}
+}

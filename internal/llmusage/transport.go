@@ -151,7 +151,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		body: resp.Body,
 		sse:  isSSE,
 		finish: func(observation responseObservation) error {
-			call.Usage = observation.usage
+			call.Usage = observation.usage.measured
 			call.ToolCalls = observation.toolCalls
 			call.SignatureIn = len(observation.signatures) != 0
 			record(observation.signatures)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,12 +16,13 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	mcpgo "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func callHTTPAsk(t *testing.T, cfg config.Config, opts *mcpgo.ClientOptions, token string) *mcpgo.CallToolResult {
 	t.Helper()
-	server := httptest.NewServer(newAPIServer(cfg, nil, nil, nil, nil).Handler())
+	server := httptest.NewServer(newAPIServer(nil, cfg, nil, nil, nil, nil).Handler())
 	t.Cleanup(server.Close)
 	return callHTTPAskOn(t, server, map[string]any{"question": "Who is Ada?", "domain": "history"}, opts, token)
 }
@@ -75,7 +77,7 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Agent.Enabled = true
 	cfg.Agent.BaseURL = provider.URL
-	server := httptest.NewServer(newAPIServer(cfg, f.Store, nil, nil, nil).Handler())
+	server := httptest.NewServer(newAPIServer(nil, cfg, f.Store, nil, nil, nil).Handler())
 	t.Cleanup(server.Close)
 	res := callHTTPAskOn(t, server, map[string]any{
 		"question": "What do the sources say?", "domain": f.Parent, "include_evidence": true,
@@ -100,7 +102,36 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 	}
 }
 
+type mcpAskLogRecord struct {
+	Message string `json:"msg"`
+	ID      string `json:"ask_id"`
+	Route   string `json:"route"`
+	Step    int    `json:"step"`
+	Tool    string `json:"tool"`
+}
+
+type mcpAskLogSink chan mcpAskLogRecord
+
+func (sink mcpAskLogSink) Write(data []byte) (int, error) {
+	var record mcpAskLogRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return 0, err
+	}
+	if record.ID != "" {
+		select {
+		case sink <- record:
+		default:
+			return 0, fmt.Errorf("MCP ask log sink is full")
+		}
+	}
+	return len(data), nil
+}
+
 func TestHTTPMCPAskRunsAgent(t *testing.T) {
+	logs := make(mcpAskLogSink, 8)
+	previous := slog.Default()
+	slog.SetDefault(obs.LogTo(logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	var turns atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -150,6 +181,21 @@ func TestHTTPMCPAskRunsAgent(t *testing.T) {
 	}
 	if res.IsError || string(raw) != `{"answer":"**Ada Lovelace.**","steps":2}` || turns.Load() != 3 {
 		t.Fatalf("ask result = %s, error = %t, provider turns = %d", raw, res.IsError, turns.Load())
+	}
+	if len(logs) != 4 {
+		t.Fatalf("want 3 tool call records and 1 terminal record, got %d", len(logs))
+	}
+	first := <-logs
+	want := []mcpAskLogRecord{
+		{Message: "agent tool call", ID: first.ID, Route: "mcp_ask", Step: 1, Tool: "search"},
+		{Message: "agent tool call", ID: first.ID, Route: "mcp_ask", Step: 1, Tool: "get_entity"},
+		{Message: "agent tool call", ID: first.ID, Route: "mcp_ask", Step: 2, Tool: "get_chunks"},
+		{Message: "agent ask", ID: first.ID, Route: "mcp_ask"},
+	}
+	for i, got := range []mcpAskLogRecord{first, <-logs, <-logs, <-logs} {
+		if got != want[i] {
+			t.Errorf("log record %d = %+v, want %+v", i, got, want[i])
+		}
 	}
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()

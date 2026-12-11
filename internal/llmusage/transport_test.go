@@ -182,7 +182,7 @@ func TestTransportOtherHostPassesThrough(t *testing.T) {
 func TestTransportSSESettlesAtEOFAndCountsUniqueToolCalls(t *testing.T) {
 	run := testRun(t, 2)
 	run.Family = "A"
-	const frames = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tool\"}]}}]}\n\n" +
+	const frames = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"tool\"}]}}],\"usage\":null}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"extra_content\":{\"signature\":\"one\"}}]}}]}\n\n" +
 		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":14}}\n\n" +
 		"data: [DONE]\n\n"
@@ -210,6 +210,27 @@ func TestTransportSSESettlesAtEOFAndCountsUniqueToolCalls(t *testing.T) {
 	if calls := tr.TakeCalls("ask"); len(calls) != 1 || calls[0].AskID != "ask" || !calls[0].Stream ||
 		!calls[0].SignatureIn || calls[0].ToolCalls != 1 || calls[0].Usage == nil || calls[0].Usage.Total != 14 {
 		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestTransportSSERepeatedUsageKeepsReservation(t *testing.T) {
+	run := testRun(t, 2)
+	const frames = `data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\n\n" +
+		`data: {"choices":[],"usage":{"completion_tokens":7}}` + "\n\n" +
+		"data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, frames)
+	}))
+	defer srv.Close()
+	tr := testTransport(t, openRun(t, run), srv, ItemIDKey)
+	resp, err := testSend(t, tr, srv.URL, "item", `{"stream":true}`)
+	testBody(t, resp, err)
+	if rows := ledgerRows(t, run.Path, "settle"); len(rows) != 1 || rows[0]["settled_usd"] != nil {
+		t.Errorf("want one settlement retaining the reservation, got %v", rows)
+	}
+	if calls := tr.TakeCalls("item"); len(calls) != 1 || calls[0].Usage != nil {
+		t.Errorf("want one call with no measured usage, got %+v", calls)
 	}
 }
 
@@ -311,5 +332,38 @@ func TestTransportSSECloseWithPartialExtraContent(t *testing.T) {
 	if calls := tr.TakeCalls("ask"); len(calls) != 1 || calls[0].AskID != "ask" || !calls[0].Stream ||
 		calls[0].Usage != nil || calls[0].ToolCalls != 1 || calls[0].SignatureIn {
 		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestTurnUsageTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields  string
+		input, output int64
+		ok            bool
+	}{
+		{"reported total", `"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":21,"completion_tokens_details":{"reasoning_tokens":4}}`, 12, 9, true},
+		{"without total", `"usage":{"prompt_tokens":12,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":4}}`, 12, 9, true},
+		{"measured zero", `"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`, 0, 0, true},
+		{"case-insensitive counters", `"usage":{"PROMPT_TOKENS":12,"COMPLETION_TOKENS":5}`, 12, 5, true},
+		{"missing", "", 0, 0, false},
+		{"null", `"usage":null`, 0, 0, false},
+		{"partial", `"usage":{"prompt_tokens":12}`, 0, 0, false},
+		{"invalid", `"usage":{"prompt_tokens":12,"total_tokens":9}`, 0, 0, false},
+		{"malformed counters", `"usage":{"prompt_tokens":"12","completion_tokens":5}`, 0, 0, false},
+		{"duplicate counters", `"usage":{"prompt_tokens":12,"prompt_tokens":13,"completion_tokens":5}`, 0, 0, false},
+		{"duplicate counter aliases", `"usage":{"prompt_tokens":12,"PROMPT_TOKENS":13,"completion_tokens":5}`, 0, 0, false},
+		{"repeated reports", `"usage":{"prompt_tokens":12,"completion_tokens":5},"usage":{"prompt_tokens":13,"completion_tokens":6}`, 0, 0, false},
+		{"invalid then measured", `"usage":[],"usage":{"prompt_tokens":13,"completion_tokens":6}`, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire responseWire
+			if err := json.Unmarshal([]byte("{"+tc.fields+"}"), &wire); err != nil {
+				t.Fatal(err)
+			}
+			input, output, ok := wire.Usage.Tokens()
+			if input != tc.input || output != tc.output || ok != tc.ok {
+				t.Errorf("Tokens = %d, %d, %v, want %d, %d, %v", input, output, ok, tc.input, tc.output, tc.ok)
+			}
+		})
 	}
 }

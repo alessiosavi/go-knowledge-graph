@@ -856,6 +856,9 @@ func TestAgentDefaults(t *testing.T) {
 		t.Errorf("Agent.AnswerMaxProducts = %d, Agent.MaxCallsPerStep = %d, want 10 and 16",
 			cfg.Agent.AnswerMaxProducts, cfg.Agent.MaxCallsPerStep)
 	}
+	if cfg.Agent.ParallelTools != 4 || (config.AgentConfig{}).ToolConcurrency() != 4 {
+		t.Errorf("Agent.ParallelTools = %d, want default 4 for loaded and literal configs", cfg.Agent.ParallelTools)
+	}
 }
 
 func TestAgentContextBudgetYAML(t *testing.T) {
@@ -893,6 +896,7 @@ func TestAgentAnswerLimitValidation(t *testing.T) {
 	}{
 		{"GKG_AGENT_ANSWER_MAX_PRODUCTS", "answer_max_products", 10, func(c config.AgentConfig) int { return c.AnswerMaxProducts }},
 		{"GKG_AGENT_MAX_CALLS_PER_STEP", "max_calls_per_step", 32, func(c config.AgentConfig) int { return c.MaxCallsPerStep }},
+		{"GKG_AGENT_PARALLEL_TOOLS", "parallel_tools", 16, func(c config.AgentConfig) int { return c.ParallelTools }},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
@@ -1041,5 +1045,101 @@ func TestHygieneStoplistFile(t *testing.T) {
 	}
 	if cfg.Ingest.StoplistFile != "/private/stop.txt" {
 		t.Fatalf("ingest.stoplist_file was not loaded from the environment")
+	}
+}
+
+func TestAgentResponseSettings(t *testing.T) {
+	if got := (config.AgentConfig{}).ResponseToolCallLimit(); got != 64 {
+		t.Errorf("default response tool cap = %d, want 64", got)
+	}
+	t.Setenv("GKG_AGENT_MAX_TOOL_CALLS", "80")
+	t.Setenv("GKG_EDGE_ASSERTION_KEY", "synthetic-edge-assertion")
+	cfg, err := config.Load("")
+	if err != nil || cfg.Agent.ResponseToolCallLimit() != 80 || cfg.Server.EdgeAssertionKey != "synthetic-edge-assertion" {
+		t.Fatalf("response settings failed to load: %v", err)
+	}
+	t.Setenv("GKG_AGENT_MAX_TOOL_CALLS", "0")
+	if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), "GKG_AGENT_MAX_TOOL_CALLS must be positive") {
+		t.Fatalf("invalid cap accepted: %v", err)
+	}
+}
+
+func TestAgentLogMode(t *testing.T) {
+	const env = "GKG_AGENT_LOG"
+	t.Setenv(env, "")
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", "calls", "full", "off", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			want := "calls"
+			if mode != "" {
+				t.Setenv(env, mode)
+				want = mode
+			}
+			cfg, err := config.Load("")
+			if mode == "invalid" {
+				if err == nil || !strings.Contains(err.Error(), env) {
+					t.Fatalf("invalid mode error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Agent.Log != want {
+				t.Errorf("agent log mode = %q, want %q", cfg.Agent.Log, want)
+			}
+		})
+	}
+}
+
+func TestAgentStateConfig(t *testing.T) {
+	for _, name := range []string{"GKG_AGENT_STATE", "GKG_AGENT_STATE_HOT_MB", "GKG_AGENT_STATE_RETENTION", "GKG_AGENT_STATE_PATH", "GKG_AGENT_STATE_MAX_MB", "GKG_AGENT_STATE_MIN_FREE_MB"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaults, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults.Agent.State != config.AgentStateOff || defaults.Agent.StateHotMB != 64 || defaults.Agent.StateRetention != 720*time.Hour ||
+		defaults.Agent.StatePath != "/var/lib/gkg/agent-state/agent.db" || defaults.Agent.StateMaxMB != 2048 || defaults.Agent.StateMinFreeMB != 1024 {
+		t.Fatalf("unexpected state defaults: %+v", defaults.Agent)
+	}
+	t.Setenv("GKG_AGENT_STATE", "memory")
+	t.Setenv("GKG_AGENT_STATE_HOT_MB", "32")
+	t.Setenv("GKG_AGENT_STATE_RETENTION", "48h")
+	cfg, err := config.Load("")
+	if err != nil || cfg.Agent.State != config.AgentStateMemory || cfg.Agent.StateHotMB != 32 || cfg.Agent.StateRetention != 48*time.Hour {
+		t.Fatalf("unexpected configured state: %+v (%v)", cfg.Agent, err)
+	}
+	t.Run("sqlite", func(t *testing.T) {
+		t.Setenv("GKG_AGENT_STATE", "sqlite")
+		t.Setenv("GKG_AGENT_STATE_PATH", "custom/agent.db")
+		t.Setenv("GKG_AGENT_STATE_MAX_MB", "100")
+		t.Setenv("GKG_AGENT_STATE_MIN_FREE_MB", "200")
+		sqlite, err := config.Load("")
+		if err != nil || sqlite.Agent.State != config.AgentStateSQLite || sqlite.Agent.StatePath != "custom/agent.db" ||
+			sqlite.Agent.StateMaxMB != 100 || sqlite.Agent.StateMinFreeMB != 200 {
+			t.Fatalf("unexpected SQLite configuration: %+v (%v)", sqlite.Agent, err)
+		}
+	})
+	for _, tc := range []struct{ key, value, detail string }{
+		{"GKG_AGENT_STATE", "invalid", "must be off, memory or sqlite"},
+		{"GKG_AGENT_STATE_HOT_MB", "0", "GKG_AGENT_STATE_HOT_MB"},
+		{"GKG_AGENT_STATE_PATH", "", "GKG_AGENT_STATE_PATH"},
+		{"GKG_AGENT_STATE_MAX_MB", "0", "GKG_AGENT_STATE_MAX_MB"},
+		{"GKG_AGENT_STATE_MIN_FREE_MB", "-1", "GKG_AGENT_STATE_MIN_FREE_MB"},
+		{"GKG_AGENT_STATE_RETENTION", "-1h", "GKG_AGENT_STATE_RETENTION"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), tc.detail) {
+				t.Fatalf("expected config error containing %q, got %v", tc.detail, err)
+			}
+		})
 	}
 }

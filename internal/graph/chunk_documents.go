@@ -48,3 +48,34 @@ RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source,
 	}
 	return out, nil
 }
+
+// ChunkExcerpts reads scoped chunk text prefixes by ID in a single query.
+// It returns one extra character so the caller can detect truncation when
+// applying its UTF-8 byte limit. Missing or out-of-scope chunks are omitted.
+func (s *Store) ChunkExcerpts(ctx context.Context, scope Scope, chunkIDs []string, textLimit int) (map[string]Chunk, error) {
+	out := make(map[string]Chunk)
+	if len(chunkIDs) == 0 {
+		return out, nil
+	}
+	query := `
+UNWIND $ids AS id
+MATCH (c:Chunk {id:id})
+MATCH (d:Document {id:c.doc_id})`
+	params := map[string]any{"ids": chunkIDs, "textLimit": textLimit + 1}
+	if !scope.All() {
+		query += "\nWHERE c.domain IN $domains AND d.domain IN $domains"
+		params["domains"] = scope.Domains
+	}
+	query += `
+RETURN c.id AS id, c.doc_id AS doc_id, c.domain AS domain,
+       substring(coalesce(c.text, ''), 0, $textLimit) AS text`
+	rows, err := s.runRead(ctx, query, params)
+	if err != nil {
+		return nil, fmt.Errorf("graph: chunk excerpts: %w", err)
+	}
+	for _, row := range rows {
+		id := getString(row, "id")
+		out[id] = Chunk{ID: id, DocID: getString(row, "doc_id"), Domain: getString(row, "domain"), Text: getString(row, "text")}
+	}
+	return out, nil
+}

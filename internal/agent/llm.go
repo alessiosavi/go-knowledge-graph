@@ -17,6 +17,8 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 // responseCap bounds one provider response (4 MiB, matching the other
@@ -51,6 +53,31 @@ func (e *providerError) Error() string {
 // failures, 429 and 5xx.
 func (e *providerError) retryable() bool {
 	return !e.permanent && (e.status == 0 || e.status == http.StatusTooManyRequests || e.status >= 500)
+}
+
+func (s *Server) warnAnswerFailure(ctx context.Context, message, class string, err error) {
+	if s.cfg.Agent.Log != config.AgentLogOff {
+		slog.WarnContext(ctx, message, "err", err)
+		return
+	}
+	var askID string
+	if ask := obs.AgentAsk(ctx); ask != nil {
+		askID = ask.ID
+	}
+	var status int
+	upstream, _ := errors.AsType[*providerError](err)
+	if rejection, ok := errors.AsType[*generationRejection](err); ok {
+		upstream = rejection.providerError
+	}
+	if upstream != nil {
+		status = upstream.status
+		if upstream.inBand {
+			status = http.StatusOK
+		}
+	} else if upstream, ok := errors.AsType[*llmauth.AuthPermanent](err); ok {
+		status = upstream.HTTPStatus
+	}
+	slog.WarnContext(ctx, message, "ask_id", askID, "error_class", class, "upstream_status", status)
 }
 
 // toolDef is one OpenAI-compatible function definition.
@@ -179,6 +206,8 @@ type chatReply struct {
 	ReasoningContent string          `json:"reasoning_content"`
 	ExtraContent     json.RawMessage `json:"extra_content"`
 	FinishReason     string          `json:"-"`
+	usage            llmusage.TurnUsage
+	requestBytes     int
 }
 
 func (r *chatReply) redact(replace func(string) string) {
@@ -201,6 +230,7 @@ type chatWireResponse struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+	Usage llmusage.TurnUsage `json:"usage"`
 }
 
 // errStreamClosedBeforeEvent marks a streaming response that ended before
@@ -222,11 +252,14 @@ type client struct {
 	backoff      []time.Duration
 	attemptGate  func() error // eval only
 
-	// mu guards the stream-negotiation memos; both are set once and last
-	// for the process lifetime (one client per running server).
-	mu                   sync.Mutex
-	streamUnsupported    bool
-	contentOnlyStreaming bool
+	// mu guards stream negotiation and the token estimate for this client's model.
+	mu                     sync.Mutex
+	streamUnsupported      bool
+	contentOnlyStreaming   bool
+	bytesPerPromptToken    float64
+	promptTokenSamples     [promptTokenSampleCount]float64
+	nextPromptTokenSample  int
+	promptTokenSamplesUsed int
 }
 
 // memoStreamUnsupported records that the provider rejected (or closed) a
@@ -319,6 +352,7 @@ func (c *client) authorize(req *http.Request) (func(string) string, error) {
 		}
 	}
 	req.Header.Set("Authorization", value)
+	obs.AgentAsk(ctx).RememberAuthorization(value)
 	return llmauth.Redactor(value), nil
 }
 
@@ -376,6 +410,7 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	if err != nil {
 		return chatReply{}, err
 	}
+	recordResponseProviderCall(ctx)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -415,6 +450,7 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 		return chatReply{}, fmt.Errorf("agent: response without choices")
 	}
 	reply := wire.Choices[0].Message
+	reply.usage, reply.requestBytes = wire.Usage, len(body)
 	// Finish reasons are optional metadata. Invalid values leave the reason empty.
 	_ = json.Unmarshal(wire.Choices[0].FinishReason, &reply.FinishReason)
 	if c.tokens != nil {
@@ -491,6 +527,7 @@ func (c *client) doStream(ctx context.Context, body []byte, keepReasoning bool, 
 	if err != nil {
 		return chatReply{}, err
 	}
+	recordResponseProviderCall(ctx)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -526,7 +563,8 @@ func (c *client) doStream(ctx context.Context, body []byte, keepReasoning bool, 
 // streamWireChunk is one SSE frame of a chat-completions stream.
 type streamWireChunk struct {
 	Choices []struct {
-		Delta struct {
+		FinishReason json.RawMessage `json:"finish_reason"`
+		Delta        struct {
 			Content          string          `json:"content"`
 			ReasoningContent string          `json:"reasoning_content"`
 			ExtraContent     json.RawMessage `json:"extra_content"`
@@ -587,13 +625,14 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 	limited := &io.LimitedReader{R: body, N: streamRawCap + 1}
 	reader := bufio.NewReader(limited)
 	var (
-		content   strings.Builder
-		reasoning strings.Builder
-		extra     json.RawMessage
-		calls     = map[int]*toolCall{}
-		order     []int
-		frames    int
-		assembled int
+		content      strings.Builder
+		reasoning    strings.Builder
+		extra        json.RawMessage
+		finishReason string
+		calls        = map[int]*toolCall{}
+		order        []int
+		frames       int
+		assembled    int
 	)
 	for {
 		line, readErr := reader.ReadString('\n')
@@ -613,7 +652,10 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					}
 					return value
 				}
-				reply := chatReply{Content: content.String(), ReasoningContent: reasoning.String(), ExtraContent: validateExtra(extra)}
+				reply := chatReply{
+					Content: content.String(), ReasoningContent: reasoning.String(),
+					ExtraContent: validateExtra(extra), FinishReason: finishReason,
+				}
 				slices.Sort(order)
 				for _, i := range order {
 					call := *calls[i]
@@ -641,7 +683,14 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
 				}
 				if len(chunk.Choices) > 0 {
-					delta := chunk.Choices[0].Delta
+					choice := chunk.Choices[0]
+					if len(choice.FinishReason) != 0 {
+						var reason string
+						if json.Unmarshal(choice.FinishReason, &reason) == nil && reason != "" {
+							finishReason = reason
+						}
+					}
+					delta := choice.Delta
 					assembled += len(delta.Content) + len(delta.ExtraContent)
 					if keepReasoning {
 						assembled += len(delta.ReasoningContent)

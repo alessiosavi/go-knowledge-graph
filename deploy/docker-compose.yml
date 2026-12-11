@@ -11,8 +11,8 @@ name: gkg
 x-logging: &logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: "${GKG_LOG_MAX_SIZE:-10m}"
+    max-file: "${GKG_LOG_MAX_FILE:-3}"
 
 services:
   memgraph:
@@ -62,6 +62,8 @@ services:
       GKG_SERVER_ADDR: ":8080"
       GOMEMLIMIT: ${GOMEMLIMIT:-640MiB}
       GKG_API_KEY: ${GKG_API_KEY:-}
+      GKG_EDGE_ASSERTION_KEY: ${GKG_EDGE_ASSERTION_KEY:-}
+      GKG_AGENT_STATE: &agent-state "${GKG_AGENT_STATE:-off}"
       GKG_EXTRACTOR_MODE: ${GKG_EXTRACTOR_MODE:-sidecar}
       GKG_EXTRACTOR_OPENAI_BASE_URL: ${GKG_EXTRACTOR_OPENAI_BASE_URL:-https://api.openai.com/v1}
       GKG_EXTRACTOR_OPENAI_API_KEY: ${GKG_EXTRACTOR_OPENAI_API_KEY:-}
@@ -99,6 +101,7 @@ services:
       - ../labels:/labels:ro
       - ./box-data:/etc/gkg/data:ro
       - gkg-data:/var/lib/gkg
+      - gkg-agent-state:/var/lib/gkg/agent-state
 
   # Local, fully-offline extraction: GLiNEREL sidecar with the
   # weights baked into the image (runtime HF_HUB_OFFLINE=1).
@@ -228,6 +231,8 @@ services:
     environment:
       SERVER_NAME: ${EDGE_SERVER_NAME:-localhost}
       GKG_API_KEY: ${GKG_API_KEY:?set GKG_API_KEY in .env — the edge sends it to gkg}
+      GKG_EDGE_ASSERTION_KEY: ${GKG_EDGE_ASSERTION_KEY:-}
+      GKG_AGENT_STATE: *agent-state
       EDGE_HTTPS_PORT: ${EDGE_HTTPS_PORT:-443}
       EDGE_HSTS_MAX_AGE: ${EDGE_HSTS_MAX_AGE:-0}
       EDGE_MAINTENANCE_MODE: "${EDGE_MAINTENANCE_MODE:-0}"
@@ -284,6 +289,7 @@ services:
       - edge-certs:/etc/nginx/edge-certs
 
 volumes:
+  gkg-agent-state:
   gkg-data:
   memgraph-data:
   edge-certs:

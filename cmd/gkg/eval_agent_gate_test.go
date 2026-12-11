@@ -44,7 +44,7 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			row, stop := evalAgentAnswerRow(t.Context(), h, q, evalAgentMetadata{ID: q.id})
+			row, stop := evalAgentAnswerRow(t.Context(), h, nil, q, evalAgentMetadata{ID: q.id})
 			check := func() error { return errors.New("stop after started attempt") }
 			if err := appendEvalAgentAttempt(f, json.NewEncoder(f), row, check); err == nil {
 				t.Fatal("missing stop")
@@ -99,7 +99,7 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			direct := httptest.NewRecorder()
 			handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/answer", strings.NewReader("{"+body+"}")))
-			row, err := evalAgentAnswerRow(t.Context(), handler, read(t, body)[0], evalAgentMetadata{})
+			row, err := evalAgentAnswerRow(t.Context(), handler, nil, read(t, body)[0], evalAgentMetadata{})
 			if err != nil || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
 				t.Errorf("production returned HTTP %d %s, evaluator returned HTTP %d %s (%v)", direct.Code, direct.Body, row.HTTPStatus, row.Response, err)
 			}
@@ -118,7 +118,7 @@ func TestEvalAgentForwardsProductionAnswerFields(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"contract":"gkg-answer/1","complete":true}`))
 		})
-		if _, err := evalAgentAnswerRow(t.Context(), h, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
+		if _, err := evalAgentAnswerRow(t.Context(), h, nil, read(t, tc.fields)[0], evalAgentMetadata{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,5 +238,40 @@ func TestEvalAgentResumeBinding(t *testing.T) {
 		} else if err == nil || !strings.Contains(err.Error(), field) {
 			t.Fatalf("%s mismatch: %v", field, err)
 		}
+	}
+}
+
+func TestEvalAgentResponsesForwardsProductionFieldsAndPersistsAttempt(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = true, true
+	const request = `{"input":42,"input":"What fits?","domain":"manuals","max_tool_calls":1}`
+	dir := t.TempDir()
+	opt := evalAgentOptions{route: "responses", questions: filepath.Join(dir, "questions.jsonl")}
+	if err := os.WriteFile(opt.questions, []byte(`{"id":"one",`+request[1:]+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	questions, err := readEvalAgentQuestions(opt, cfg.Agent)
+	if err != nil || len(questions) != 1 {
+		t.Fatalf("read responses: %v", err)
+	}
+	q := questions[0]
+	handler := newAPIServer(nil, cfg, nil, nil, nil, nil).Handler()
+	direct := httptest.NewRecorder()
+	handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader(request)))
+	row, err := evalAgentAnswerRow(t.Context(), handler, nil, q, evalAgentMetadata{ID: q.id})
+	if err != nil || row.Route != "responses" || direct.Code != http.StatusBadRequest || row.HTTPStatus != direct.Code || string(row.Response) != direct.Body.String() {
+		t.Fatalf("production returned %d %s, evaluator returned %+v (%v)", direct.Code, direct.Body, row, err)
+	}
+	file, err := os.Create(filepath.Join(dir, "attempts.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stop := errors.New("stop after started Responses attempt")
+	if err := appendEvalAgentAttempt(file, json.NewEncoder(file), row, func() error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("append response attempt: %v", err)
+	}
+	if rows := readJudgeEvalRows(t, file.Name()); len(rows) != 1 || rows[0]["route"] != "responses" || rows[0]["error_class"] != "invalid_request" {
+		t.Fatalf("persisted attempts = %v", rows)
 	}
 }

@@ -1,0 +1,43 @@
+{
+  "alternatives": [],
+  "as_of": {
+    "release_id": null,
+    "activation_seq": null,
+    "stores": []
+  },
+  "comparison": null,
+  "complete": false,
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "dropped": {
+    "not_returned": 0,
+    "not_found": 0
+  },
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "",
+  "passages": [],
+  "products": [],
+  "sources": [],
+  "status": "failed",
+  "stored": false,
+  "tool_calls": [],
+  "trace": {
+    "steps": 0,
+    "tools": [],
+    "ms": 0
+  },
+  "usage": {
+    "input_tokens": 3771,
+    "output_tokens": 0,
+    "total_tokens": 3771,
+    "steps": 0,
+    "tool_calls": 0,
+    "estimated": true
+  },
+  "warnings": [
+    "no_answer"
+  ]
+}

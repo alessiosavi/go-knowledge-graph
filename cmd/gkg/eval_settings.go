@@ -93,9 +93,11 @@ func evalSettingsProjection(cfg config.Config) map[string]any {
 			"temperature": cfg.Agent.Temperature, "max_tokens": cfg.Agent.MaxTokens, "reasoning_efforts": cfg.Agent.ReasoningEfforts,
 			"stream": cfg.Agent.Stream, "max_steps": cfg.Agent.MaxSteps, "timeout_s": cfg.Agent.TimeoutS,
 			"context_budget_kb": cfg.Agent.ContextBudgetKB, "top_k_enabled": cfg.Agent.TopKEnabled,
+			"compact_tokens": cfg.Agent.CompactTokens, "context_window_tokens": cfg.Agent.ContextWindowTokens,
 			"search_products":      cfg.Agent.SearchProductSlots(),
 			"answer_max_products":  cfg.Agent.AnswerProductLimit(),
 			"max_calls_per_step":   cfg.Agent.ToolCallLimit(),
+			"parallel_tools":       cfg.Agent.ToolConcurrency(),
 			"system_prompt_sha256": settingsSHA256([]byte(agent.EffectiveSystemPrompt(cfg))),
 		},
 		"gcp": map[string]any{

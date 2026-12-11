@@ -1,11 +1,14 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -315,6 +318,60 @@ func TestAskProgress(t *testing.T) {
 			}
 		case <-ctx.Done():
 			t.Fatalf("waiting for %s progress: %v", tool, ctx.Err())
+		}
+	}
+}
+
+func TestMCPAskLog(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(obs.LogTo(&logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cfg := config.Config{}
+	cfg.Agent.Enabled = true
+	cfg.Agent.Model = "fixture-model"
+	srv := NewServer(cfg, nil, nil)
+	srv.SetAsker(fakeAsker(func(_ context.Context, question, _ string, _ func(context.Context, int, string)) (AskResult, error) {
+		if question == "timeout" {
+			return AskResult{}, context.DeadlineExceeded
+		}
+		return AskResult{Answer: "The full answer.", Steps: 2}, nil
+	}))
+	cs := connectServer(t, srv)
+	ids := map[string]bool{}
+	for _, tc := range []struct {
+		argument                  any
+		question, outcome, answer string
+		steps                     float64
+	}{
+		{"  Where?  ", "  Where?  ", "answered", "The full answer.", 2},
+		{"timeout", "timeout", "timeout", "", 0},
+		{" ", " ", "error", "", 0},
+		{17, "", "error", "", 0},
+	} {
+		logs.Reset()
+		res := callTool(t, cs, "ask", map[string]any{"question": tc.argument, "domain": "shop-1"})
+		if res.IsError != (tc.outcome != "answered") {
+			t.Fatalf("unexpected result for %q: %+v", tc.question, res)
+		}
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		var record map[string]any
+		if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &record) != nil {
+			t.Fatalf("want one slog record, got %q", logs.String())
+		}
+		id, _ := record["ask_id"].(string)
+		if !regexp.MustCompile(`^ask_[0-9a-f]{24}$`).MatchString(id) || ids[id] {
+			t.Errorf("missing or duplicate ask ID %q", id)
+		}
+		ids[id] = true
+		for field, want := range map[string]any{
+			"msg": "agent ask", "route": "mcp_ask", "question": tc.question, "domain": "shop-1", "model": "fixture-model",
+			"answer": tc.answer, "steps": tc.steps, "outcome": tc.outcome,
+		} {
+			if record[field] != want {
+				t.Errorf("%s = %v, want %v", field, record[field], want)
+			}
 		}
 	}
 }

@@ -170,7 +170,7 @@ func TestChunkProductsLifecycle(t *testing.T) {
 	req.IDs = []string{newDoc + "-c0"}
 	titles(read(st), "Updated after rebind")
 	t.Run("mcp", func(t *testing.T) {
-		server := httptest.NewServer(newAPIServer(config.Config{}, st, nil, nil, nil).Handler())
+		server := httptest.NewServer(newAPIServer(nil, config.Config{}, st, nil, nil, nil).Handler())
 		defer server.Close()
 		client := mcpgo.NewClient(&mcpgo.Implementation{Name: "gkg-test"}, nil)
 		session, err := client.Connect(ctx, &mcpgo.StreamableClientTransport{

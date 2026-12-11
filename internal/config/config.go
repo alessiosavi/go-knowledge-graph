@@ -52,9 +52,10 @@ type MemgraphConfig struct {
 
 // ServerConfig configures the REST/MCP surface and optional profiler.
 type ServerConfig struct {
-	Addr      string `yaml:"addr"`
-	APIKey    string `yaml:"api_key"`
-	PprofAddr string `yaml:"pprof_addr"` // empty disables the loopback-only listener
+	Addr             string `yaml:"addr"`
+	APIKey           string `yaml:"api_key"`
+	EdgeAssertionKey string `yaml:"-"`
+	PprofAddr        string `yaml:"pprof_addr"` // empty disables the loopback-only listener
 }
 
 // ExtractorConfig selects the extraction provider.
@@ -191,33 +192,58 @@ const (
 	DefaultAgentModel           = "deepseek-v4.1-flash"
 	defaultAgentSearchProducts  = 3
 	defaultAgentMaxCallsPerStep = 16
+	defaultAgentMaxToolCalls    = 64
 	maxAgentCallsPerStep        = 32
+	defaultAgentParallelTools   = 4
+	maxAgentParallelTools       = 16
 
 	// MaxAnswerProducts is both the default and the largest supported product cap.
 	MaxAnswerProducts = 10
+	AgentLogOff       = "off"
+	AgentLogCalls     = "calls"
+	AgentLogFull      = "full"
 )
+
+const (
+	AgentStateOff    = "off"
+	AgentStateMemory = "memory"
+	AgentStateSQLite = "sqlite"
+)
+
+const DefaultAgentCompactTokens = 256000
 
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
 // POST /v1/agent/ask. Disabled by default; the endpoint answers 501 while
 // disabled and the web UI hides its ask panel.
 type AgentConfig struct {
-	Auth              string   `yaml:"auth"`
-	Temperature       *float64 `yaml:"temperature"`
-	MaxTokens         *int     `yaml:"max_tokens"`
-	ReasoningEfforts  []string `yaml:"reasoning_efforts"`
-	TopKEnabled       bool     `yaml:"top_k_enabled"`
-	Enabled           bool     `yaml:"enabled"`
-	AnswerEnabled     bool     `yaml:"answer_enabled"`
-	AnswerMaxProducts int      `yaml:"answer_max_products"`
-	Stream            bool     `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
-	BaseURL           string   `yaml:"base_url"`
-	APIKey            string   `yaml:"api_key"`
-	Model             string   `yaml:"model"`
-	MaxSteps          int      `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
-	MaxCallsPerStep   int      `yaml:"max_calls_per_step"`
-	TimeoutS          int      `yaml:"timeout_s"`         // whole-ask budget in seconds
-	ContextBudgetKB   int      `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
-	SearchProducts    int      `yaml:"search_products"`   // product slots in mixed search before applying the result limit
+	Auth                string        `yaml:"auth"`
+	Temperature         *float64      `yaml:"temperature"`
+	MaxTokens           *int          `yaml:"max_tokens"`
+	ReasoningEfforts    []string      `yaml:"reasoning_efforts"`
+	TopKEnabled         bool          `yaml:"top_k_enabled"`
+	Enabled             bool          `yaml:"enabled"`
+	AnswerEnabled       bool          `yaml:"answer_enabled"`
+	AnswerMaxProducts   int           `yaml:"answer_max_products"`
+	Stream              bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
+	BaseURL             string        `yaml:"base_url"`
+	APIKey              string        `yaml:"api_key"`
+	Model               string        `yaml:"model"`
+	State               string        `yaml:"state"`
+	StatePath           string        `yaml:"state_path"`
+	StateMaxMB          int           `yaml:"state_max_mb"`
+	StateMinFreeMB      int           `yaml:"state_min_free_mb"`
+	StateHotMB          int           `yaml:"state_hot_mb"`
+	StateRetention      time.Duration `yaml:"state_retention"`
+	Log                 string        `yaml:"log"`
+	MaxSteps            int           `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
+	MaxCallsPerStep     int           `yaml:"max_calls_per_step"`
+	MaxToolCalls        int           `yaml:"max_tool_calls"`
+	ParallelTools       int           `yaml:"parallel_tools"`
+	TimeoutS            int           `yaml:"timeout_s"`         // whole-ask budget in seconds
+	ContextBudgetKB     int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
+	CompactTokens       int           `yaml:"compact_tokens"`
+	ContextWindowTokens int           `yaml:"context_window_tokens"` // zero when the model window is unknown
+	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search before applying the result limit
 
 	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
@@ -244,6 +270,22 @@ func (c AgentConfig) ToolCallLimit() int {
 		return defaultAgentMaxCallsPerStep
 	}
 	return min(c.MaxCallsPerStep, maxAgentCallsPerStep)
+}
+
+// ToolConcurrency also supplies the default for callers using a literal Config.
+func (c AgentConfig) ToolConcurrency() int {
+	if c.ParallelTools <= 0 {
+		return defaultAgentParallelTools
+	}
+	return min(c.ParallelTools, maxAgentParallelTools)
+}
+
+// ResponseToolCallLimit bounds total executed tools on the Responses route.
+func (c AgentConfig) ResponseToolCallLimit() int {
+	if c.MaxToolCalls <= 0 {
+		return defaultAgentMaxToolCalls
+	}
+	return c.MaxToolCalls
 }
 
 // IngestConfig tunes the ingestion pipeline.
@@ -375,11 +417,21 @@ func defaults() Config {
 			Stream:            true,
 			BaseURL:           DefaultAgentBaseURL,
 			Model:             DefaultAgentModel,
+			State:             AgentStateOff,
+			StatePath:         "/var/lib/gkg/agent-state/agent.db",
+			StateMaxMB:        2048,
+			StateMinFreeMB:    1024,
+			StateHotMB:        64,
+			StateRetention:    720 * time.Hour,
+			Log:               AgentLogCalls,
 			MaxSteps:          6,
 			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
+			MaxToolCalls:      defaultAgentMaxToolCalls,
+			ParallelTools:     defaultAgentParallelTools,
 			AnswerMaxProducts: MaxAnswerProducts,
 			TimeoutS:          60,
 			ContextBudgetKB:   256,
+			CompactTokens:     DefaultAgentCompactTokens,
 			SearchProducts:    defaultAgentSearchProducts,
 		},
 		Ingest: IngestConfig{
@@ -440,11 +492,48 @@ func Load(path string) (Config, error) {
 	if cfg.Agent.SearchProducts < 1 || cfg.Agent.SearchProducts > 20 {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
 	}
+	switch cfg.Agent.State {
+	case AgentStateOff, AgentStateMemory, AgentStateSQLite:
+	default:
+		return Config{}, errors.New("config: GKG_AGENT_STATE must be off, memory or sqlite")
+	}
+	if cfg.Agent.StateHotMB <= 0 || cfg.Agent.StateHotMB > int(^uint(0)>>1)>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_HOT_MB must be a positive number of MiB")
+	}
+	if strings.TrimSpace(cfg.Agent.StatePath) == "" {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_PATH must be a nonempty file path")
+	}
+	if cfg.Agent.StateMaxMB <= 0 || int64(cfg.Agent.StateMaxMB) > math.MaxInt64>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_MAX_MB must be a positive number of MiB")
+	}
+	if cfg.Agent.StateMinFreeMB <= 0 || int64(cfg.Agent.StateMinFreeMB) > math.MaxInt64>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_MIN_FREE_MB must be a positive number of MiB")
+	}
+	if cfg.Agent.StateRetention <= 0 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_RETENTION must be a positive duration")
+	}
+	switch cfg.Agent.Log {
+	case AgentLogOff, AgentLogCalls, AgentLogFull:
+	default:
+		return Config{}, errors.New("config: GKG_AGENT_LOG must be off, calls or full")
+	}
 	if cfg.Agent.AnswerMaxProducts < 1 || cfg.Agent.AnswerMaxProducts > MaxAnswerProducts {
 		return Config{}, fmt.Errorf("config: GKG_AGENT_ANSWER_MAX_PRODUCTS must be between 1 and %d", MaxAnswerProducts)
 	}
 	if cfg.Agent.MaxCallsPerStep < 1 || cfg.Agent.MaxCallsPerStep > maxAgentCallsPerStep {
 		return Config{}, fmt.Errorf("config: GKG_AGENT_MAX_CALLS_PER_STEP must be between 1 and %d", maxAgentCallsPerStep)
+	}
+	if cfg.Agent.MaxToolCalls < 1 {
+		return Config{}, errors.New("config: GKG_AGENT_MAX_TOOL_CALLS must be positive")
+	}
+	if cfg.Agent.CompactTokens < 1 {
+		return Config{}, errors.New("config: GKG_AGENT_COMPACT_TOKENS must be positive")
+	}
+	if cfg.Agent.ContextWindowTokens < 0 {
+		return Config{}, errors.New("config: GKG_AGENT_CONTEXT_WINDOW_TOKENS must be nonnegative")
+	}
+	if cfg.Agent.ParallelTools < 1 || cfg.Agent.ParallelTools > maxAgentParallelTools {
+		return Config{}, fmt.Errorf("config: GKG_AGENT_PARALLEL_TOOLS must be between 1 and %d", maxAgentParallelTools)
 	}
 	if cfg.Ingest.SpoolDir == "" {
 		home, err := os.UserHomeDir()
@@ -459,6 +548,7 @@ func Load(path string) (Config, error) {
 	if cfg.Extractor.Sidecar.TimeoutS <= 0 || int64(cfg.Extractor.Sidecar.TimeoutS) > math.MaxInt64/1_000_000_000 {
 		return Config{}, errors.New("config: GKG_EXTRACTOR_SIDECAR_TIMEOUT_S must be positive and fit a duration")
 	}
+	cfg.Server.EdgeAssertionKey = os.Getenv("GKG_EDGE_ASSERTION_KEY")
 	// Documented exception: the HTTP API key is set with GKG_API_KEY.
 	if v, ok := os.LookupEnv("GKG_API_KEY"); ok {
 		cfg.Server.APIKey = v

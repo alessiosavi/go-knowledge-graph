@@ -55,6 +55,11 @@ func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedd
 	return s
 }
 
+// WithEvalStore injects a simulated graph for offline evaluation tests.
+func WithEvalStore(store graphStore) EvalOption {
+	return func(s *Server) { s.store = store }
+}
+
 // WithEvalTransport meters provider attempts and checks for a ledger stop
 // before the agent turns a refused send into a retry or fallback. Redirects
 // are disabled so a provider cannot send a request outside the metered host.
@@ -187,4 +192,23 @@ func EvalErrorClass(err error) (class string, permanent bool) {
 	default:
 		return "other", false
 	}
+}
+
+// EvalResponsePrompts returns stable prompt text and a rendered reference
+// fixture so that changes to user-message framing invalidate eval resumes.
+func EvalResponsePrompts(cfg config.Config) (system, final, user string) {
+	reference := responsePromptReference{context: &AnswerContext{
+		ProductIDs: []string{"shop.example:fixture"},
+		History:    []HistoryTurn{{Role: "user", Text: "Compare \"the first one\".\nUse the manual."}},
+	}}
+	if cfg.Agent.AnswerNamedProducts {
+		reference.catalogue, _ = renderAnswerNamedProducts(graph.ProductNameMatches{{
+			Span: "Fixture Lamp", Total: 1, Products: []graph.Product{{ProductID: "shop.example:fixture", Title: "Fixture Lamp"}},
+		}})
+	}
+	prompt := buildResponsePrompts(context.Background(), cfg, responsePromptInput{
+		input: "What fits?", reference: reference,
+		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
+	}, "0000000000000000")
+	return prompt.messages[0].Content, prompt.finalSystem, prompt.messages[1].Content
 }

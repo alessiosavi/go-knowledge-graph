@@ -1,5 +1,23 @@
 # Known limitations
 
+## Agent Responses conversations
+
+- `GKG_AGENT_STATE=off` (the default) keeps `POST /v1/agent/responses`
+  stateless: callers keep their history and send it in `context.history`.
+- `GKG_AGENT_STATE=memory` stores conversations in process memory only
+  (bounded slots and bytes): a restart loses every stored conversation.
+- `GKG_AGENT_STATE=sqlite` persists conversations on the state volume. Idle
+  retention and disk-pressure eviction can remove conversations. A pinned
+  WAL may delay reclamation and lead to `not_stored` responses.
+- Restoring a disk snapshot or SQLite export can bring back conversations
+  deleted after capture. Re-apply known deletions before allowing traffic.
+  See [conversation state backup and restore](deploy-aws.md#conversation-state-backup-and-restore).
+- Replayed history is not compacted yet: every stored turn of the path is
+  replayed on a continuation, so long conversations grow the prompt.
+- Stateful requests through the edge need `GKG_EDGE_ASSERTION_KEY`; a caller
+  header without a valid assertion gets `403 caller_unattested`.
+- The web UI still uses `/v1/agent/answer`.
+
 ## Document dates and windows
 
 - Undated documents use their ingest time (`document_date_source=ingest`).
@@ -293,7 +311,10 @@ reported total counts the available associations when either status is set.
   fail the ask.
 - Tool-result transcript copies are capped at 32 KiB each. Clipped copies
   include truncation guidance. `GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB)
-  stops further tools once cumulative copies reach the budget. The final
+  stops further tools once cumulative copies reach the budget. With parallel
+  tools (`GKG_AGENT_PARALLEL_TOOLS`, default 4) the check runs once per model
+  turn, so one turn can add up to `GKG_AGENT_MAX_CALLS_PER_STEP` × 32 KiB
+  (default 512 KiB) past it; with `GKG_AGENT_PARALLEL_TOOLS=1` only the final
   result may cross the threshold. Skipped calls still get paired budget-error
   results. This budget counts tool-result bytes. Questions, tool arguments,
   and other messages also consume model context. Evidence may be large when

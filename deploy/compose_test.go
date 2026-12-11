@@ -78,6 +78,18 @@ func TestComposeDefaultStackRunsModelServices(t *testing.T) {
 	if !found {
 		t.Error("writable gkg-data mount missing")
 	}
+	if _, ok := model.Volumes["gkg-agent-state"]; !ok {
+		t.Error("gkg-agent-state volume missing")
+	}
+	found = false
+	for _, v := range gkg.Volumes {
+		if v.Type == "volume" && strings.HasSuffix(v.Source, "gkg-agent-state") && v.Target == "/var/lib/gkg/agent-state" && !v.ReadOnly {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("writable gkg-agent-state mount missing")
+	}
 }
 
 func TestGKGVolumeOwnership(t *testing.T) {
@@ -86,7 +98,7 @@ func TestGKGVolumeOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerfile := string(data)
-	ownership := strings.Index(dockerfile, "mkdir -p /var/lib/gkg/ingest-spool && chown -R gkg:gkg /var/lib/gkg")
+	ownership := strings.Index(dockerfile, "mkdir -p /var/lib/gkg/ingest-spool /var/lib/gkg/agent-state && chown -R gkg:gkg /var/lib/gkg")
 	if ownership < 0 || ownership > strings.Index(dockerfile, "USER gkg") {
 		t.Error("data volume must inherit gkg ownership before switching user")
 	}
@@ -245,6 +257,16 @@ func TestComposeRestartAndLogRotation(t *testing.T) {
 	}
 }
 
+func TestComposeLogRotationOverrides(t *testing.T) {
+	model := renderCompose(t, writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key",
+		"GKG_LOG_MAX_SIZE=50m", "GKG_LOG_MAX_FILE=10"))
+	for name, service := range model.Services {
+		if service.Logging.Driver != "" && (service.Logging.Options["max-size"] != "50m" || service.Logging.Options["max-file"] != "10") {
+			t.Errorf("%s log rotation does not use the overrides", name)
+		}
+	}
+}
+
 func TestComposeMemoryBudget(t *testing.T) {
 	model := defaultCompose(t)
 	if model.Services["edge"].MemLimit != 704<<20 || model.Services["memgraph"].MemLimit != 1344<<20 || !slices.Contains(model.Services["memgraph"].Command, "--memory-limit=832") {
@@ -356,6 +378,35 @@ func TestComposeEdgeWiring(t *testing.T) {
 		if _, ok := model.Volumes[name]; !ok {
 			t.Errorf("volume missing: %s", name)
 		}
+	}
+}
+
+func TestComposeAgentStatePrecedence(t *testing.T) {
+	serviceFile := writeFixture(t, "GKG_AGENT_STATE=memory")
+	for _, tc := range []struct {
+		name, fileMode, shellMode, want string
+	}{
+		{name: "default overrides service file", want: "off"},
+		{name: "interpolation file enables both", fileMode: "memory", want: "memory"},
+		{name: "shell overrides interpolation file", fileMode: "memory", shellMode: "off", want: "off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{"MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key"}
+			if tc.fileMode != "" {
+				lines = append(lines, "GKG_AGENT_STATE="+tc.fileMode)
+			}
+			var shell []string
+			if tc.shellMode != "" {
+				shell = []string{"GKG_AGENT_STATE=" + tc.shellMode}
+			}
+			model := renderComposeWithServiceEnv(t, writeFixture(t, lines...), serviceFile, shell)
+			for _, name := range []string{"gkg", "edge"} {
+				got := model.Services[name].Environment["GKG_AGENT_STATE"]
+				if got == nil || *got != tc.want {
+					t.Errorf("%s must use GKG_AGENT_STATE=%s", name, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -505,12 +556,12 @@ func TestComposeConverterBudgetsWithSeparateEnvFiles(t *testing.T) {
 	serviceFile := writeFixture(t, "GKG_CONVERTER_DOCUMENT_TIMEOUT_S=60", "GKG_CONVERTER_SYNC_WAIT_S=200")
 	t.Run("document budget from service file", func(t *testing.T) {
 		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key")
-		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile, nil)
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
 	})
 	t.Run("sync wait supplied to interpolation", func(t *testing.T) {
 		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "GKG_CONVERTER_SYNC_WAIT_S=180")
-		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile, nil)
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_SYNC_WAIT_S", "180")
 		wantEnv(t, model.Services["docling"], "DOCLING_SERVE_MAX_SYNC_WAIT", "180")

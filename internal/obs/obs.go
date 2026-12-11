@@ -333,11 +333,19 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
-			logger.Info("http",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"status", rec.status,
-				"duration_ms", time.Since(start).Milliseconds())
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", rec.status),
+				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+			}
+			if id := rec.Header().Get(AgentAskIDHeader); id != "" {
+				attrs = append(attrs, slog.String("ask_id", id))
+			}
+			if caller := ResponseCaller(r.Context()); caller.Source != "" {
+				attrs = append(attrs, slog.String("caller", caller.Name), slog.String("caller_source", string(caller.Source)))
+			}
+			logger.LogAttrs(r.Context(), slog.LevelInfo, "http", attrs...)
 		})
 	}
 }
@@ -370,8 +378,13 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 // Flush forwards to the underlying writer so streaming responses (SSE, the
 // MCP streamable endpoint) keep working through the logging wrapper.
 func (r *statusRecorder) Flush() {
+	_ = r.FlushError()
+}
+
+// FlushError lets ResponseController report an underlying flush failure.
+func (r *statusRecorder) FlushError() error {
 	r.wroteHeader = true // Flushing also commits the response.
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Unwrap exposes the underlying writer to http.ResponseController.

@@ -18,7 +18,7 @@ import (
 // TestOpenAPIRoutes covers the production wiring (including conditional metrics
 // and the unconditional agent mounts), not a second list of expected routes.
 func TestOpenAPIRoutes(t *testing.T) {
-	s := newAPIServer(config.Config{}, nil, nil, nil, obs.New())
+	s := newAPIServer(nil, config.Config{}, nil, nil, nil, obs.New())
 	// Build the actual mux too, so conflicting/invalid registrations fail here.
 	_ = s.Handler()
 	if findings := openAPIRouteFindings(s.RoutePatterns(), docs.OpenAPI); len(findings) != 0 {
@@ -225,7 +225,7 @@ paths:
 func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Server.APIKey = "test-key"
-	s := newAPIServer(cfg, nil, nil, nil, obs.New())
+	s := newAPIServer(nil, cfg, nil, nil, nil, obs.New())
 	h := s.Handler()
 	for _, tc := range []struct {
 		method, path string

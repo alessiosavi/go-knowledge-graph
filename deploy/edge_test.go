@@ -26,25 +26,27 @@ func TestEdgeAllowlist(t *testing.T) {
 	// These expressions are the complete public method/path contract. Named
 	// locations can only be reached through try_files, after Basic auth.
 	want := map[string]string{
-		"^(GET|HEAD):/docs(/.*)?$":                          "@edge_default",
-		"^(GET|HEAD):/ui(/.*)?$":                            "@edge_default",
-		"^(GET|HEAD):/v1/entities/[^/]+$":                   "@edge_default",
-		"^(GET|HEAD):/v1/products(/[^/]+)?$":                "@edge_default",
-		"^(PUT|DELETE):/v1/products$":                       "@edge_default",
-		"^(GET|HEAD):/v1/features$":                         "@edge_default",
-		"^POST:/v1/products/search$":                        "@edge_default",
-		"^(GET|HEAD):/v1/domains$":                          "@edge_default",
-		"^(GET|HEAD):/v1/documents$":                        "@edge_default",
-		"^(GET|HEAD|DELETE):/v1/documents/[^/]+$":           "@edge_default",
-		"^(GET|HEAD):/v1/documents/[^/]+/(status|content)$": "@edge_default",
-		"^(GET|HEAD):/v1/agent/status$":                     "@edge_default",
-		"^POST:/v1/(search|traverse)$":                      "@edge_default",
-		"^POST:/v1/ingest$":                                 "@edge_ingest",
-		"^POST:/v1/agent/ask$":                              "@edge_ask",
-		"^POST:/v1/agent/ask/stream$":                       "@edge_stream",
-		"^POST:/v1/agent/answer$":                           "@edge_ask",
-		"^(GET|POST|DELETE):/mcp$":                          "@edge_mcp",
-		"^(GET|HEAD):/$":                                    "@edge_root",
+		"^(GET|HEAD):/docs(/.*)?$":                                 "@edge_default",
+		"^(GET|HEAD):/ui(/.*)?$":                                   "@edge_default",
+		"^(GET|HEAD):/v1/entities/[^/]+$":                          "@edge_default",
+		"^(GET|HEAD):/v1/products(/[^/]+)?$":                       "@edge_default",
+		"^(PUT|DELETE):/v1/products$":                              "@edge_default",
+		"^(GET|HEAD):/v1/features$":                                "@edge_default",
+		"^POST:/v1/products/search$":                               "@edge_default",
+		"^(GET|HEAD):/v1/domains$":                                 "@edge_default",
+		"^(GET|HEAD):/v1/documents$":                               "@edge_default",
+		"^(GET|HEAD|DELETE):/v1/documents/[^/]+$":                  "@edge_default",
+		"^(GET|HEAD):/v1/documents/[^/]+/(status|content)$":        "@edge_default",
+		"^(GET|HEAD):/v1/agent/status$":                            "@edge_default",
+		"^POST:/v1/(search|traverse)$":                             "@edge_default",
+		"^POST:/v1/ingest$":                                        "@edge_ingest",
+		"^POST:/v1/agent/ask$":                                     "@edge_ask",
+		"^POST:/v1/agent/ask/stream$":                              "@edge_stream",
+		"^(POST|DELETE):/v1/agent/responses$":                      "@edge_ask",
+		"^(GET|HEAD|DELETE):/v1/agent/responses/ask_[0-9a-f]{24}$": "@edge_ask",
+		"^POST:/v1/agent/answer$":                                  "@edge_ask",
+		"^(GET|POST|DELETE):/mcp$":                                 "@edge_mcp",
+		"^(GET|HEAD):/$":                                           "@edge_root",
 	}
 	got := map[string]string{}
 	routes := regexp.MustCompile(`(?m)^\s*"~([^"\n]+)"\s+(@edge_\w+);`).FindAllStringSubmatch(template, -1)
@@ -134,6 +136,7 @@ func TestEdgePolicy(t *testing.T) {
 		"X-Content-Type-Options nosniff always;", "Referrer-Policy no-referrer always;", "X-Frame-Options DENY always;", "frame-ancestors 'none'",
 		"resolver 127.0.0.11 valid=1s ipv6=off;", "set $gkg_upstream http://gkg:8080;",
 		`proxy_set_header Authorization "Bearer ${GKG_API_KEY}";`,
+		`proxy_set_header X-Gkg-Caller $remote_user;`, `proxy_set_header X-Gkg-Edge-Assertion "${GKG_EDGE_ASSERTION_KEY}";`,
 		"client_max_body_size 1m;", "client_max_body_size 21037056;", "client_max_body_size 4m;",
 		"proxy_read_timeout ${EDGE_INGEST_TIMEOUT_S}s;", "proxy_read_timeout ${EDGE_ASK_TIMEOUT_S}s;", "proxy_read_timeout 3600s;",
 		"limit_req_zone $binary_remote_addr zone=edge:10m rate=20r/s;", "limit_req zone=edge burst=80 nodelay;",
@@ -328,7 +331,7 @@ func TestEdgeMaintenanceMode(t *testing.T) {
 	for _, flag := range []string{"", "0", "1", "true", "1; return 200"} {
 		t.Run(fmt.Sprintf("flag=%q", flag), func(t *testing.T) {
 			// NUL-delimit the exported values so multiline directives stay intact.
-			cmd := exec.Command("sh", "-c", `. "$1"; printf '%s\000' "$GKG_API_KEY" "$SERVER_NAME" "$EDGE_HSTS_MAX_AGE" "$EDGE_HTTPS_PORT" "$EDGE_INGEST_TIMEOUT_S" "$EDGE_ASK_TIMEOUT_S" "${EDGE_MAINTENANCE_MAP-}" "${EDGE_MAINTENANCE_SERVER-}"`,
+			cmd := exec.Command("sh", "-c", `. "$1"; printf '%s\000' "$GKG_API_KEY" "$GKG_EDGE_ASSERTION_KEY" "$SERVER_NAME" "$EDGE_HSTS_MAX_AGE" "$EDGE_HTTPS_PORT" "$EDGE_INGEST_TIMEOUT_S" "$EDGE_ASK_TIMEOUT_S" "${EDGE_MAINTENANCE_MAP-}" "${EDGE_MAINTENANCE_SERVER-}"`,
 				"render", filepath.Join(repoRoot(t), "deploy/edge/15-validate-env.sh"))
 			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GKG_API_KEY=synthetic-test-key", "SERVER_NAME=localhost", "EDGE_HSTS_MAX_AGE=0", "EDGE_HTTPS_PORT=443"}
 			if flag != "" {
@@ -348,7 +351,7 @@ func TestEdgeMaintenanceMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wanted := []string{"GKG_API_KEY", "SERVER_NAME", "EDGE_HSTS_MAX_AGE", "EDGE_HTTPS_PORT", "EDGE_INGEST_TIMEOUT_S", "EDGE_ASK_TIMEOUT_S", "EDGE_MAINTENANCE_MAP", "EDGE_MAINTENANCE_SERVER"}
+			wanted := []string{"GKG_API_KEY", "GKG_EDGE_ASSERTION_KEY", "SERVER_NAME", "EDGE_HSTS_MAX_AGE", "EDGE_HTTPS_PORT", "EDGE_INGEST_TIMEOUT_S", "EDGE_ASK_TIMEOUT_S", "EDGE_MAINTENANCE_MAP", "EDGE_MAINTENANCE_SERVER"}
 			values := strings.Split(string(out), "\x00")
 			if len(values) != len(wanted)+1 {
 				t.Fatalf("unexpected render environment: %q", out)
@@ -358,7 +361,7 @@ func TestEdgeMaintenanceMode(t *testing.T) {
 				rendered = strings.ReplaceAll(rendered, "${"+key+"}", values[i])
 			}
 			if flag != "1" {
-				const baseline = "add0cb89aa2c677d6efdd31d0937c7b64071272450d5125744066336c000859a"
+				const baseline = "057c5386d21ff372d9f43d0f1b2d8f94b9e8060fe3addcfcd201cd08dade8fe7"
 				if got := fmt.Sprintf("%x", sha256.Sum256([]byte(rendered))); got != baseline {
 					t.Errorf("default edge config SHA-256 = %s, want %s", got, baseline)
 				}
@@ -455,11 +458,15 @@ func scopedExclusions(text string) bool {
 	allowed := map[string]map[string]bool{
 		"/v1/ingest": {"json.text": true}, "/v1/search": {"json.query": true},
 		"/v1/agent/ask": {"json.question": true}, "/v1/agent/ask/stream": {"json.question": true},
-		"/mcp":             {"json.params.arguments.text": true, "json.params.arguments.query": true},
-		"/v1/agent/answer": {},
+		"/mcp":                {"json.params.arguments.text": true, "json.params.arguments.query": true},
+		"/v1/agent/answer":    {},
+		"/v1/agent/responses": {"json.input": true, "json.instructions": true},
 	}
 	for _, field := range answerFreeTextFields {
 		allowed["/v1/agent/answer"][field] = true
+		if field != "json.question" {
+			allowed["/v1/agent/responses"][field] = true
+		}
 	}
 	for _, match := range block.FindAllStringSubmatch(text, -1) {
 		for _, removal := range strings.Split(match[2], ",") {
@@ -495,20 +502,25 @@ func TestEdgeAnswerExclusionTargets(t *testing.T) {
 		t.Fatalf("missing exclusion for %s", route)
 		return nil
 	}
-	want := map[string]bool{}
-	for _, action := range actions("/v1/agent/ask") {
-		for _, field := range answerFreeTextFields {
-			want[strings.ReplaceAll(action, "ARGS:json.question", "ARGS:"+field)] = true
+	for path, fields := range map[string][]string{
+		"/v1/agent/answer":    answerFreeTextFields,
+		"/v1/agent/responses": append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
+	} {
+		want := map[string]bool{}
+		for _, action := range actions("/v1/agent/ask") {
+			for _, field := range fields {
+				want[strings.ReplaceAll(action, "ARGS:json.question", "ARGS:"+field)] = true
+			}
 		}
-	}
-	for _, action := range actions("/v1/agent/answer") {
-		if !want[action] {
-			t.Errorf("unexpected or duplicate answer exclusion %q", action)
+		for _, action := range actions(path) {
+			if !want[action] {
+				t.Errorf("unexpected or duplicate %s exclusion %q", path, action)
+			}
+			delete(want, action)
 		}
-		delete(want, action)
-	}
-	for action := range want {
-		t.Errorf("missing answer exclusion %q", action)
+		for action := range want {
+			t.Errorf("missing %s exclusion %q", path, action)
+		}
 	}
 }
 
@@ -768,5 +780,35 @@ func TestEdgeBlocksDomainAdmin(t *testing.T) {
 				t.Fatalf("admin %s exposed", action)
 			}
 		}
+	}
+}
+
+func TestEdgeAssertionValidation(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "deploy/edge/15-validate-env.sh")
+	const bearer = "synthetic-test-bearer"
+	for _, tc := range []struct {
+		name, value, state string
+		valid              bool
+	}{
+		{"optional", "", "", true},
+		{"off", "", "off", true},
+		{"memory requires key", "", "memory", false},
+		{"memory with key", "synthetic-edge-assertion", "memory", true},
+		{"shared", "synthetic-edge-assertion", "", true},
+		{"bearer reuse", bearer, "", false},
+		{"invalid characters", "synthetic-edge-assertion\nnewline", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("sh", script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SERVER_NAME=localhost", "GKG_API_KEY=" + bearer,
+				"GKG_EDGE_ASSERTION_KEY=" + tc.value, "GKG_AGENT_STATE=" + tc.state}
+			out, err := cmd.CombinedOutput()
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(string(out), "invalid GKG_EDGE_ASSERTION_KEY")) {
+				t.Fatalf("edge assertion validation did not match expected result: %v", err)
+			}
+			if tc.value != "" && strings.Contains(string(out), tc.value) {
+				t.Fatal("validator exposed assertion key")
+			}
+		})
 	}
 }

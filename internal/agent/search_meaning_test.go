@@ -117,8 +117,8 @@ func TestAgentSearchMeaningExcludesTitlesAndKeepsPassage(t *testing.T) {
 	if h := out.Hits[2]; h.ExcerptCut == nil || !*h.ExcerptCut || h.TextTruncated == nil || *h.TextTruncated {
 		t.Errorf("want excerpt_cut=true and text_truncated=false for the agent's 160-rune cut, got %+v", h)
 	}
-	if h := out.Hits[5]; h.Kind != "chunk" || h.ID != "t4-passage" || st.chunkRead != 1 {
-		t.Fatalf("want one lookup and a reserved passage, got %+v in %d reads", h, st.chunkRead)
+	if h := out.Hits[5]; h.Kind != "chunk" || h.ID != "t4-passage" || st.chunkRead.Load() != 1 {
+		t.Fatalf("want one lookup and a reserved passage, got %+v in %d reads", h, st.chunkRead.Load())
 	}
 	if n := emb.calls.Load(); n != 1 {
 		t.Fatalf("EmbedQuery calls = %d, want 1", n)
@@ -245,7 +245,7 @@ func TestAgentSearchMeaningSkipsPunctuationOnlyQuery(t *testing.T) {
 				if n := emb.calls.Load(); n != 0 {
 					t.Errorf("EmbedQuery calls = %d, want 0", n)
 				}
-				if st.textSearchCalled {
+				if st.textSearchCalled.Load() {
 					t.Error("SearchProductTexts called for punctuation-only query")
 				}
 				if want := `{"hits":[]}`; string(raw) != want {
@@ -325,7 +325,7 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 				if found := slices.ContainsFunc(out.Hits, func(h meaningSearchWireHit) bool { return h.Kind == "entity" && h.ID == vectorEntityID }); found != tc.wantVectorEntity {
 					t.Errorf("vector-only entity present = %t, want %t", found, tc.wantVectorEntity)
 				}
-				if tc.wantGraphBudget == 0 && st.textSearchCalled {
+				if tc.wantGraphBudget == 0 && st.textSearchCalled.Load() {
 					t.Error("SearchProductTexts called after the embedding wait timed out")
 				}
 				if graphBudget != tc.wantGraphBudget*time.Millisecond {

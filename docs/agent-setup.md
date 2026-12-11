@@ -53,6 +53,11 @@ valid integers 1–32). For structured answers over HTTP, set
 valid integers 1–10) to cap product cards. Callers can lower that limit with
 `max_products`. See [structured answers](../USAGE.md#structured-answers).
 
+Each ask writes one `agent ask` log record and one `agent tool call` record
+per tool call, keyed by the `X-Gkg-Ask-Id` response header. `GKG_AGENT_LOG`
+selects `calls` (default), `full` (adds tool results) or `off`. See
+[agent request logs](../USAGE.md#agent-request-logs).
+
 Inside `ask`, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product
 hits in mixed searches (default 3, valid integers 1–20, at most half the
 requested result limit). With `GKG_PRODUCT_TEXT_SEARCH=on`, the agent is also

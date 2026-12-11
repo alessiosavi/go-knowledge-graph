@@ -629,10 +629,18 @@ Each ask is independent (no chat memory) and bounded:
 `GKG_AGENT_MAX_STEPS` model turns that request tools (default 6, hard cap
 30) and `GKG_AGENT_TIMEOUT_S` (default 60). Each turn can execute up to
 `GKG_AGENT_MAX_CALLS_PER_STEP` calls (`agent.max_calls_per_step`, default 16,
-valid integers 1–32), including the JSON plan fallback. Model-facing tool
-results are capped at 32 KiB each. The cumulative transcript budget is
-`GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB). Reaching either the step or
-context budget triggers one final turn
+valid integers 1–32), including the JSON plan fallback. Up to
+`GKG_AGENT_PARALLEL_TOOLS` calls run concurrently per turn
+(`agent.parallel_tools`, default 4, valid integers 1–16). Results are applied
+in request order. Set the limit to 1 for serial execution.
+Model-facing tool results are capped at 32 KiB each. With parallel tools,
+admission checks the cumulative transcript against
+`GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB) once per model turn, before
+the turn's calls start: one turn can add up to
+`GKG_AGENT_MAX_CALLS_PER_STEP` × 32 KiB (default 16 × 32 KiB = 512 KiB) past
+the budget. Serial execution (`GKG_AGENT_PARALLEL_TOOLS=1`) checks again
+before each call, so only the final result can cross it. Reaching either the
+step or context budget triggers one final turn
 without tools, using the gathered results within the same timeout. If that
 turn fails or is empty, the response carries a bounded notice and the full
 evidence. `steps` counts tool turns only. These byte limits cover tool
@@ -744,6 +752,194 @@ scoped graph reads. Resolved cards and passages omitted by the caps contribute
 to neither count. Unknown citation tokens still count in `dropped.not_returned`.
 Graph read failures return `502 hydration_error`. The agent timeout covers validation reads, model
 turns and graph reads. An expired deadline returns `504 agent_timeout`.
+
+### Agent Responses
+
+`POST /v1/agent/responses` requires `GKG_AGENT_ENABLED=true` and
+`GKG_AGENT_ANSWER_ENABLED=true`. Use the same bearer or edge Basic login as
+for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
+The edge forwards the authenticated login and attests it with
+`GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
+from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
+The key is required on the edge when conversation state is enabled. A request
+with `X-Gkg-Caller` and an absent or invalid assertion gets
+`403 {"error":"caller_unattested"}` when it would store, continue, fetch, or
+delete a conversation. Such callers can still use stateless POST with
+`store: false` and no `previous_response_id`. Direct requests without
+`X-Gkg-Caller` use the `direct` principal, which is distinct from an attested
+login named `direct`.
+
+The simulated `not_stored` fixture uses this request.
+
+```json
+{"input":"Find lamps","domain":"catalog","store":false,"user":"visitor-1"}
+```
+
+```json
+{
+  "contract": "gkg-answer/2",
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "created_at": 1765382400,
+  "status": "completed",
+  "domain": "catalog",
+  "conversation_id": "conv_000000000000000000000000",
+  "output_text": "Try a lamp.",
+  "products": [],
+  "warnings": [],
+  "stored": false
+}
+```
+
+`input` is a nonblank string of up to 8,000 characters. `domain` is a required
+existing slug. `context` accepts up to 10 store-prefixed `product_ids` and up
+to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
+1,000 characters per turn and 4 KiB total). The context is reference data.
+`user` is an optional caller-scoped deletion key of 1–128 characters from
+`A-Z a-z 0-9 . _ : -`. `generation` accepts the settings from agent status.
+`max_products` is 1–10 and can lower the combined product and alternative cap.
+`max_tool_calls` can lower the total executed-tool cap
+(`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
+
+`instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
+(the default), gkg adds the caller instructions after its answering policy.
+With `"replace"`, the caller supplies the answering policy. Fixed tool,
+marker, read-only and domain rules take precedence in both modes, including
+the final turn after a tool budget is reached.
+
+`products` always contains an array of slim cards with `product_id` and
+`title`. When caller-supplied `context.product_ids` resolve to a returned
+owner, its card also has `requested_product_ids` in input order with duplicates
+removed. Model lookups contribute provenance in `tool_calls`. `warnings`
+is always an array. `status` is `completed`, `incomplete` (truncated), or
+`failed` (no answer or failed budget-final turn). `output_text` may be empty.
+The response ID matches `X-Gkg-Ask-Id` and `created_at` is Unix seconds.
+
+Use `"include":["products.details","passages"]` to select extra fields.
+Selected fields with v1 equivalents use the same format as the structured
+answer route, including empty arrays and explicit nulls.
+
+| Include | Adds |
+| --- | --- |
+| `products.details` | `id`, `store`, `domain`, `brand`, `category`, `subcategory`, `product_type`, `link`, `commerce` to each product |
+| `products.features` | `features`, `features_omitted` to each product |
+| `products.texts` | `texts`, `texts_omitted` to each product |
+| `products.passage_ids` | `passage_ids` to each product |
+| `alternatives` | Full v1 alternative cards |
+| `comparison`, `passages`, `sources` | The corresponding comparison, cited passages, or sources |
+| `as_of`, `dropped`, `trace`, `complete` | The corresponding watermarks, dropped counts, trace, or boolean |
+| `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `steps` (tool-requesting turns), `tool_calls` (executed), `estimated` |
+| `tool_calls` | Executed tools with their arguments and model-facing results, in order |
+| `all` | Every include |
+
+With `GKG_AGENT_STATE=off` (default), `store` defaults to `false`.
+`store: true` returns `400 store_unavailable` and any `previous_response_id`
+returns `400 invalid_request`. Send any needed history as `context.history`.
+
+`GKG_AGENT_STATE=sqlite` stores conversations across restarts. The default
+database is `/var/lib/gkg/agent-state/agent.db` (`GKG_AGENT_STATE_PATH`, or
+`agent.state_path` in YAML). Use a local filesystem with a writable directory.
+Compose mounts the `gkg-agent-state` volume there. Keep that volume across
+container replacements.
+
+`GKG_AGENT_STATE_MAX_MB` (default 2048 MiB) triggers eviction of the least
+recently used conversations by combined database and WAL size. The threshold
+can be exceeded between commits and maintenance. The server checkpoints the
+WAL and reclaims free pages. Reads that pin the WAL may delay reclamation.
+`GKG_AGENT_STATE_MIN_FREE_MB` (default 1024 MiB) stops admission of new
+responses when free disk space drops below that threshold. A response that
+cannot be saved due to disk limits returns `stored: false` and a `not_stored`
+warning. The metric `gkg_agent_state_physical_bytes` reports database plus WAL
+size.
+
+`GKG_AGENT_STATE=memory` stores up to 4,096 live responses and 64 MiB of
+decoded records and rendered payloads. Its responses are lost on restart.
+A create that exceeds either limit returns `stored: false` and `not_stored`.
+Both stateful modes cap the replay cache at 1,024 entries and
+`GKG_AGENT_STATE_HOT_MB` MiB (default 64). Idle conversations expire after
+`GKG_AGENT_STATE_RETENTION` (Go duration, default `720h`, or 30 days).
+A successful GET or continuation, including an unstored continuation, renews
+the idle period when the store can update it. Expiry is checked on access
+and swept hourly.
+
+In both stateful modes, `store` defaults to `true`. The `stored` field appears only
+when false. Pass `previous_response_id` with the same domain to continue a
+stored response. Send only the history delta in `context.history`. Multiple
+creates with the same parent make separate branches in the same
+`conversation_id`. The first turn selects the optional `user` key, which
+continuations inherit. A supplied key on a continuation must match.
+
+Responses estimates input tokens before each model call from the rendered
+request, including tool definitions and results. The estimate starts at three
+bytes per token. For requests of at least 8 KiB, it keeps a per-model median
+of up to 16 reported samples, each limited to 3–4.5 bytes per token. The input
+ceiling is `GKG_AGENT_COMPACT_TOKENS` (default 256,000).
+Set `GKG_AGENT_CONTEXT_WINDOW_TOKENS` to the endpoint's context window when
+known. The input ceiling then also accounts for 1,024 tokens of headroom and
+`GKG_AGENT_MAX_TOKENS` (8,000 tokens when unset). Responses sends the reserved
+output limit on answer and final turns. A window of 0 uses the compaction
+ceiling alone. The YAML keys are `agent.compact_tokens` and
+`agent.context_window_tokens`.
+
+If a model turn would exceed the ceiling, the agent stops tool execution and
+tries a final answer with the conversation and the tool rounds that fit.
+When replay prevents even the tools-less final request from fitting, or exceeds
+the SQLite replay read budget, the agent summarizes it in up to eight
+oldest-first windows. Compaction leaves about 30% of the request deadline for
+the answer. The summary uses up to 8,000 output tokens and carries scoped
+evidence and the latest ordered cards. A saved continuation stores the
+checkpoint on its new branch. Summarizer tokens count toward `usage`, and
+agent logs identify each compaction window. A continuation returns
+`502 compaction_failed` if replay is needed and the compacted final request
+still cannot fit or compaction cannot finish within its limits. A compacted
+continuation whose final answer fails or is empty returns `502 agent_error`
+and stores nothing (no new record, no checkpoint), so the caller can retry
+from the same `previous_response_id`; an uncompacted turn with no answer keeps
+returning `200` with `status: failed`.
+
+- `GET /v1/agent/responses/{id}` returns the stored snapshot. Repeat
+  `include` in the query, for example `?include=products.details&include=passages`.
+  The same includes yield the same body as the create even after graph changes.
+- `DELETE /v1/agent/responses/{id}` deletes every branch of the conversation.
+  The original caller can repeat the deletion while its marker is retained.
+- `DELETE /v1/agent/responses?user=<key>` deletes that caller's conversations
+  across domains and prevents earlier in-flight creates for the key from
+  saving. Both deletions confirm success with `204`.
+
+ID lookups return `404 response_not_found` for missing, expired or out-of-scope
+responses. GET and continuation recheck the stored domain scope. Deletion by
+ID stays available to the original caller after a domain or scope change.
+A create that encounters a deletion fence returns `409 conversation_deleted`.
+Response deletion markers and fences for user deletions that remove a
+stored conversation last 30 days. A user deletion with no stored match
+fences earlier creates for the same caller and user key for
+`GKG_AGENT_TIMEOUT_S` plus five seconds for hydration and commit.
+Creates that start after the fence proceed normally. Text already emitted
+under `GKG_AGENT_LOG` follows log rotation independently of response storage.
+
+Unknown fields, query parameters, or invalid limits return
+`400 invalid_request`, invalid context returns `400 invalid_context`, and
+unknown include names return `400 invalid_include`. Other errors follow the
+structured answer route (`401`, `413`, `501`, `502`, `504`).
+
+#### Conversation backups and restore
+
+Run `gkg agent-state backup --out /path/to/backup.db` to export the configured
+SQLite database. The command creates a private file and refuses to overwrite
+an existing path. Keep exports only as long as needed.
+
+Stop gkg before replacing a live database with a backup. Keep old database
+sidecars with the old database so they cannot be replayed into the restore.
+Before serving traffic again, re-apply known deletions to the restored
+database at `GKG_AGENT_STATE_PATH`.
+
+- `gkg agent-state purge --conversation <conversation_id>` removes one
+  conversation, including all of its responses.
+- `gkg agent-state purge --user <key>` removes that user key across every
+  caller and domain. Use the conversation ID for a caller-specific deletion.
+
+Disk snapshots and exports can retain conversations deleted after capture.
+See [the deployment runbook](docs/deploy-aws.md#conversation-state-backup-and-restore).
 
 ### Judge and agent provider configuration
 
@@ -1617,6 +1813,60 @@ Names go only to `--out`. Stdout contains aggregates.
   [docs/known-limitations.md](docs/known-limitations.md) and the
   quickstart's troubleshooting section.
 
+### Agent request logs
+
+The ask, ask stream, and answer endpoints return `X-Gkg-Ask-Id` when the
+request reaches the agent handler, including errors. The Responses endpoint
+also returns the header on bearer rejections and uses the same ID in the
+success payload's `id` field. For SSE, the ID is available in the response
+headers before the first event. The server's `http` access record includes
+the same `ask_id` and, for Responses, the attested `caller` or `direct`.
+MCP `ask` generates an ID for its agent logs.
+
+The agent emits structured INFO records with `ask_id`, `route` (`ask`,
+`ask_stream`, `answer`, `responses`, or `mcp_ask`), and `duration_ms`.
+
+| `msg` | Additional fields |
+|---|---|
+| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When `/answer` or `/responses` substitutes a budget notice for an oversized result, the log records that notice. |
+| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `error`, `timeout`, `canceled`, or `client_write_error` when SSE delivery fails to write or flush). |
+
+`response_cap` marks calls refused after the Responses request reaches its
+total tool-call limit. They count in the logs and are omitted from the
+response's `tool_calls` field, which contains executed calls.
+
+`GKG_AGENT_LOG=calls` is the default and emits both records. Set it to
+`full` to include result text, or `off` to keep only the ask ID and HTTP
+correlation. Logged text passes through the server's credential redactor:
+configured keys and passwords are masked; a username that comes with a
+password is not.
+Both logging modes that emit agent records include shopper text.
+
+Docker's `json-file` driver defaults to `GKG_LOG_MAX_SIZE=10m` and
+`GKG_LOG_MAX_FILE=3` per container. The box environment generator defaults
+to `50m` and `10`, including when the source settings are empty.
+
+The sizing fixture measures the JSON agent lines and models the extra
+`json-file` framing. The table shows one run. Timestamp and duration
+fields can vary slightly in size. The windows assume a nominal 500 MB per
+container, all of it available to these agent records, and steady traffic
+at the observed GCP rate of about 280 asks per 3.5 days (80/day) or 10×
+that rate (800/day).
+
+| Fixture | Mode | Agent bytes/ask | Modeled Docker bytes/ask | At 80/day | At 800/day |
+|---|---|---:|---:|---:|---:|
+| 10 calls, 2 KiB results | `calls` | 4,227 | 5,713 | ~1,094 days | ~109 days |
+| 10 calls, 2 KiB results | `full` | 24,926 | 26,652 | ~235 days | ~23 days |
+| 30 turns × 16 calls, 32 KiB results | `calls` | 176,759 | 242,165 | ~26 days | ~2.6 days |
+| 30 turns × 16 calls, 32 KiB results | `full` | 15,915,962 | 15,992,888 | ~9.4 hours | ~56 minutes |
+
+Other container logs and container replacement shorten the window. The
+large fixture stresses the logger with a result for every call. Normal
+requests have execution and transcript budgets, and full arguments are
+logged even for refused calls. Argument sizes and JSON escaping can
+increase the bytes per ask beyond these fixtures. To reproduce the sizing,
+run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -count=1 -v`.
+
 ### Domain-scoped reads
 
 `GET /v1/domains` returns `[{id, name, documents, products, products_bound}]` for the UI pickers;
@@ -1848,6 +2098,13 @@ those fields. The legacy top-level `reasoning_effort` supplies
 the domain and its immediate children by default. Pass `--exact-scope` to
 restrict the answer to the root.
 The default ask route uses exact scope.
+
+`--route responses` runs `POST /v1/agent/responses` in process and has the
+same snapshot, scope and attempt persistence rules. Use `input` for the
+frozen question and put overrides in `generation`. The evaluator removes the
+row `id` and forwards the remaining request fields for handler validation.
+For example, `{"id":"manual-17","input":"Which lamp fits?","domain":"catalog","include":["usage"]}`
+is a Responses eval row.
 
 For an answer A/B, use the same provider arm and settings across the two
 retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and

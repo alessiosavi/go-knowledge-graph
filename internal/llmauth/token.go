@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,10 @@ const (
 )
 
 // AuthPermanent indicates that credentials or IAM permissions need operator attention.
-type AuthPermanent struct{ Detail string }
+type AuthPermanent struct {
+	Detail     string
+	HTTPStatus int
+}
 
 func (e *AuthPermanent) Error() string { return PermanentClass + ": " + e.Detail }
 
@@ -61,7 +65,7 @@ func VertexStatus(resp *http.Response, redact func(string) string) error {
 		}
 		detail += ": " + preview
 	}
-	return &AuthPermanent{Detail: detail}
+	return &AuthPermanent{Detail: detail, HTTPStatus: resp.StatusCode}
 }
 
 // PreviewPrefixBytes is the usual provider preview limit before the ellipsis.
@@ -131,8 +135,15 @@ func SecretRedactor(secrets ...string) func(string) string {
 		}
 	}
 	replace := redact.Exact(patterns...)
+	markerIsSecret := slices.Contains(patterns, redact.Marker)
 	return func(s string) string {
+		masked := replace(s)
+		// Exact uses a fixed marker. If the input contains that word, keep
+		// Exact's output to avoid mistaking original text for replacements.
+		if !markerIsSecret && strings.Contains(s, redact.Marker) {
+			return masked
+		}
 		// Keep the marker width used by callers that classify truncated previews.
-		return strings.ReplaceAll(replace(s), redact.Marker, "[redacted]")
+		return strings.ReplaceAll(masked, redact.Marker, "[redacted]")
 	}
 }

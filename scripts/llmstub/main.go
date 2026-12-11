@@ -29,7 +29,7 @@ func completions(w http.ResponseWriter, r *http.Request) {
 	if !request.Stream {
 		if n := len(request.Messages); n > 0 {
 			last := request.Messages[n-1]
-			if last.Role == "user" && last.Content == "edge-check answer timeout" {
+			if last.Role == "user" && delaysCompletion(last.Content) {
 				fmt.Println("edge-check answer timeout: delaying completion")
 				select {
 				case <-r.Context().Done():
@@ -72,6 +72,15 @@ func completions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+const timeoutTrigger = "edge-check answer timeout"
+
+// delaysCompletion matches the timeout trigger as the question in both answer
+// encodings: v1 sends it alone; v2 (Responses) sends one user message whose
+// last line is the question, after the "New question:" line.
+func delaysCompletion(content string) bool {
+	return content == timeoutTrigger || strings.HasSuffix(content, "\n"+timeoutTrigger)
 }
 
 func main() {

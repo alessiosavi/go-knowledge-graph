@@ -20,9 +20,15 @@ awk '
 # Converter URL, mode and key are wired by Compose for the box; a host-run
 # URL (localhost) must never travel, so only operational converter limits do.
 awk -F= '
+  /^GKG_LOG_MAX_(SIZE|FILE)=$/ {next}
+  /^GKG_LOG_MAX_(SIZE|FILE)=/ { rotation[$1]=1; print; next }
   /^(GKG_(AGENT|EMBEDDER|EXTRACTOR|JUDGE|FURLS)_[A-Za-z0-9_]+|GKG_(DOMAIN|FACTS)_[A-Z_]+|GKG_INGEST_STOPLIST_FILE|GKG_CONVERTER_(TIMEOUT_S|SYNC_WAIT_S|DOCUMENT_TIMEOUT_S|OCR_ENGINE|OCR_LANG|IMAGES|MAX_IMAGE_MP|MAX_RESPONSE_MB)|DOCLING_MAX_SYNC_WAIT|EMBED_(QUERY_FURL|PRODUCT_FURL|API_KEY|BATCH_SIZE))=/ && $1!="GKG_AGENT_ENABLED" && $1!="GKG_EMBEDDER_ENABLED" {print}
+  END {
+    if (!rotation["GKG_LOG_MAX_SIZE"]) print "GKG_LOG_MAX_SIZE=50m"
+    if (!rotation["GKG_LOG_MAX_FILE"]) print "GKG_LOG_MAX_FILE=10"
+  }
 ' "$src" >"$tmp"
-for key in MEMGRAPH_PASSWORD GKG_API_KEY; do
+for key in MEMGRAPH_PASSWORD GKG_API_KEY GKG_EDGE_ASSERTION_KEY; do
   line=
   if [ -f "$out" ]; then
     count=$(awk -F= -v key="$key" '$1==key {n++} END {print n+0}' "$out")

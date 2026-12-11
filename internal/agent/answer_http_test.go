@@ -57,7 +57,7 @@ func (s *answerHTTPStore) DomainStores(ctx context.Context, domain string) (bool
 }
 
 func (s *answerHTTPStore) ProductCards(ctx context.Context, domain string, ids []string, maxFeatures int) (graph.ProductCards, error) {
-	if domain != answerTestDomain || maxFeatures != 40 {
+	if domain != answerTestDomain || (maxFeatures != 40 && maxFeatures != 0) {
 		return graph.ProductCards{}, fmt.Errorf("unexpected cards scope %q or feature cap %d", domain, maxFeatures)
 	}
 	s.hydratedProducts = slices.Clone(ids)
