@@ -67,7 +67,7 @@ func TestResponsePromptsInstructionsModes(t *testing.T) {
 				"At most 3 tool calls per turn", "find_products", "list_features", "list_documents",
 				"get_product takes a graph id or store and full product_id", "chunk_ids", "get_chunks",
 				"document_date_source 'caller'", "since/until",
-				"open every potentially fitting hit up to 2", wantResponseMeaningQuery,
+				"open every product hit that may fit, up to 2", wantResponseMeaningQuery,
 				"open the best hit per named line", "say whether the value is checked",
 			} {
 				if !strings.Contains(strings.ToLower(system[:fixedEnd]), strings.ToLower(rule)) {
@@ -164,7 +164,7 @@ func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
 			rules, caller, _ := strings.Cut(system, `<caller_instructions nonce="`)
 			for _, directive := range []string{
 				"get_product", "get_chunks", "find_products", "list_documents", "same step", "separate turns",
-				"open every potentially fitting hit", "continue across turns", "copied word for word as the query",
+				"open every product hit that may fit", "continue on the next turn", "copied word for word as the query",
 			} {
 				if strings.Contains(strings.ToLower(rules), directive) {
 					t.Errorf("budget-final system still directs retrieval: %q", directive)
