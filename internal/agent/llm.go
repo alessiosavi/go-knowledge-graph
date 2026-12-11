@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -610,6 +611,13 @@ func mergeStreamExtra(current, next json.RawMessage) json.RawMessage {
 	return next
 }
 
+// streamCall is one tool call assembled from stream fragments, with the
+// provider index it arrived under.
+type streamCall struct {
+	index int
+	call  *toolCall
+}
+
 // streamRawCap bounds the bytes read from one streamed body, framing
 // included; tests override it. It stays above the assembled cap so normal
 // SSE overhead cannot trip it.
@@ -617,7 +625,8 @@ var streamRawCap = int64(responseCap * 2)
 
 // readSSE consumes one SSE chat-completions stream: content and
 // index-keyed tool-call fragments assemble into the assistant message and
-// [DONE] terminates. A stream that never delivered a data frame reports
+// [DONE] terminates; llmusage.ToolCallSlots decides which call a fragment
+// extends. A stream that never delivered a data frame reports
 // errStreamClosedBeforeEvent; a stream cut after events — including a
 // connection that ends mid-line — reports a classified premature-close
 // error instead of blaming the truncated frame.
@@ -629,8 +638,8 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		reasoning    strings.Builder
 		extra        json.RawMessage
 		finishReason string
-		calls        = map[int]*toolCall{}
-		order        []int
+		calls        []streamCall
+		slots        llmusage.ToolCallSlots
 		frames       int
 		assembled    int
 	)
@@ -656,9 +665,9 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					Content: content.String(), ReasoningContent: reasoning.String(),
 					ExtraContent: validateExtra(extra), FinishReason: finishReason,
 				}
-				slices.Sort(order)
-				for _, i := range order {
-					call := *calls[i]
+				slices.SortStableFunc(calls, func(a, b streamCall) int { return cmp.Compare(a.index, b.index) })
+				for _, sc := range calls {
+					call := *sc.call
 					call.ExtraContent = validateExtra(call.ExtraContent)
 					reply.ToolCalls = append(reply.ToolCalls, call)
 				}
@@ -715,12 +724,11 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 						if assembled > responseCap {
 							return chatReply{}, fmt.Errorf("agent: streamed response exceeds the %d MiB cap", responseCap>>20)
 						}
-						call := calls[frag.Index]
-						if call == nil {
-							call = &toolCall{Type: "function"}
-							calls[frag.Index] = call
-							order = append(order, frag.Index)
+						pos, created := slots.Slot(frag.Index, frag.ID)
+						if created {
+							calls = append(calls, streamCall{index: frag.Index, call: &toolCall{Type: "function"}})
 						}
+						call := calls[pos].call
 						if frag.ID != "" {
 							call.ID = frag.ID
 						}
