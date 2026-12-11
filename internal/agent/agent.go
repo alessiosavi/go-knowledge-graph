@@ -565,7 +565,8 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 // answerResponse renders every successful path without making rendering a
 // prerequisite for answering. The plain answer remains the wire fallback.
 func answerResponse(answer string, evidence []EvidenceItem, steps int) AskResponse {
-	answer = projectPlainAnswer(answer, plainAnswerIDs(evidence))
+	// Drop leading blank lines and trailing whitespace, keeping a leading code indent.
+	answer = strings.TrimRight(strings.TrimLeft(projectPlainAnswer(answer, plainAnswerIDs(evidence)), "\r\n"), " \t\r\n")
 	if strings.TrimSpace(answer) == "" {
 		answer = NoAnswerText
 	}

@@ -54,6 +54,15 @@ func TestPlainAnswerProjection(t *testing.T) {
 	}
 }
 
+func TestAnswerResponseTrimsProjectedAnswer(t *testing.T) {
+	if got := answerResponse("\n\nAnswer.\n  ", nil, 1).Answer; got != "Answer." {
+		t.Fatalf("answer = %q, want trimmed %q", got, "Answer.")
+	}
+	if got := answerResponse(" \n\t", nil, 1).Answer; got != NoAnswerText {
+		t.Fatalf("blank answer = %q, want NoAnswerText", got)
+	}
+}
+
 func TestPlainAnswerProjectionLarge(t *testing.T) {
 	const size = 1 << 20
 	evidence := []EvidenceItem{{Tool: "get_chunks", Arguments: json.RawMessage(`{"ids":["` + plainFixtureID + `"]}`)}}
