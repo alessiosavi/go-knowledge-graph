@@ -219,24 +219,3 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 		t.Fatalf("store starts=%d, starts with canceled context=%d, want %d starts and zero after cancel", got, enteredCanceled.Load(), workers)
 	}
 }
-
-type reviewRawOutcomeStore struct {
-	graphStore
-	read func(context.Context) (graph.QueryResult, error)
-}
-
-func (s reviewRawOutcomeStore) RunReadQuery(ctx context.Context, _ string, _ map[string]any, _ int) (graph.QueryResult, error) {
-	return s.read(ctx)
-}
-
-type reviewRawOutcome struct {
-	once atomic.Bool
-	live *atomic.Int32
-}
-
-func (v *reviewRawOutcome) MarshalJSON() ([]byte, error) {
-	if v.once.CompareAndSwap(false, true) {
-		v.live.Add(-1)
-	}
-	return []byte(`"result"`), nil
-}
