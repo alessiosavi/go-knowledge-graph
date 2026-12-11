@@ -263,10 +263,14 @@ func TestEntitySearchKeepsTextHitWhenEmbeddingExceedsHalfTheRemainingBudget(t *t
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	parentDeadline, _ := ctx.Deadline()
+	// Measure the budget from before the call: search halves time.Until(parent)
+	// and context.WithTimeout then reads the clock again, so a bound measured
+	// from inside the callback can be a few nanoseconds too tight.
+	start := time.Now()
 	emb := queryEmbedFunc(func(embedCtx context.Context, _ string) ([]float64, error) {
 		now := time.Now()
 		deadline, ok := embedCtx.Deadline()
-		if !ok || deadline.After(now.Add(parentDeadline.Sub(now)/2)) {
+		if !ok || deadline.After(now.Add(parentDeadline.Sub(start)/2)) {
 			t.Fatalf("embedding deadline = %v (set: %v), want at most half the remaining request budget", deadline, ok)
 		}
 		<-embedCtx.Done()
