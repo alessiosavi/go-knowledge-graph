@@ -164,7 +164,7 @@ func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
 			rules, caller, _ := strings.Cut(system, `<caller_instructions nonce="`)
 			for _, directive := range []string{
 				"get_product", "get_chunks", "find_products", "list_documents", "same step", "separate turns",
-				"open every potentially fitting hit", "Continue across turns", "with the current request verbatim",
+				"open every potentially fitting hit", "continue across turns", "copied word for word as the query",
 			} {
 				if strings.Contains(strings.ToLower(rules), directive) {
 					t.Errorf("budget-final system still directs retrieval: %q", directive)
