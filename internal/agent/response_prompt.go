@@ -96,7 +96,7 @@ func responseToolRules(cfg config.Config, maxProducts, callLimit int) string {
 	}
 	rules := fmt.Sprintf("- At most %d tool calls per turn. Search Italian and English keywords%s Use since/until for dates in search and list_documents.\n", callLimit, bilingual) +
 		"- Find and open each named or referenced product. Resolve codes with find_products and a code feature from list_features. Codes ignore case and spaces. get_product takes a graph id or store and full product_id.\n" +
-		promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + promptAfterBilingualSearch + promptPassageIDs + "\n" +
+		promptReadProductRule + " " + promptCiteProductAndPassage + "; within the caller's format, report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial)." + promptAfterBilingualSearch + promptPassageIDs + "\n" +
 		"- For use or specs, set with_texts and continue partial pages with chunk neighbours or search.\n" +
 		"- For meaning hits, open with with_texts and matched text_keys before claiming a feature, and say whether the value is checked. Use find_products min/max for numeric limits.\n" +
 		fmt.Sprintf("- "+answerSelectionTrigger+", open every product hit that may fit, up to %d. "+answerTurnCallLimit+" Continue on the next turn until you have opened them or the tool budget runs out.\n", maxProducts, callLimit)
