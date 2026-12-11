@@ -96,6 +96,7 @@ func evalSettingsProjection(cfg config.Config) map[string]any {
 			"search_products":      cfg.Agent.SearchProductSlots(),
 			"answer_max_products":  cfg.Agent.AnswerProductLimit(),
 			"max_calls_per_step":   cfg.Agent.ToolCallLimit(),
+			"parallel_tools":       cfg.Agent.ToolConcurrency(),
 			"system_prompt_sha256": settingsSHA256([]byte(agent.EffectiveSystemPrompt(cfg))),
 		},
 		"gcp": map[string]any{
