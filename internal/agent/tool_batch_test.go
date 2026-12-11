@@ -66,7 +66,9 @@ func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
 				t.Fatalf("want tool replies paired in order, got %+v", results)
 			}
 			sent := len(results[0].Content) + len(results[1].Content)
-			if sent > remaining || transcript.bytes != used+sent {
+			// Every tool message carries content; past the budget each costs at most "{}".
+			if results[0].Content == "" || results[1].Content == "" ||
+				sent > max(remaining, 2*len(emptyToolResult)) || transcript.bytes != used+sent {
 				t.Errorf("sent %d bytes with %d remaining, counted %d new bytes", sent, remaining, transcript.bytes-used)
 			}
 			if !s.contextBudgetReached(transcript) {
@@ -75,8 +77,8 @@ func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
 			if remaining == 1024 && (!strings.Contains(results[0].Content, "Tool result truncated") || results[1].Content != "{}") {
 				t.Error("want truncated evidence followed by a placeholder")
 			}
-			if remaining == 2 && sent != 2 {
-				t.Error("want one two-byte placeholder")
+			if remaining <= 2 && (results[0].Content != emptyToolResult || results[1].Content != emptyToolResult) {
+				t.Error("want two-byte placeholders once the budget is spent")
 			}
 		})
 	}

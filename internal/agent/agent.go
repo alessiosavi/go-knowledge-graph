@@ -621,10 +621,9 @@ func capTranscriptResult[T ~[]byte | ~string](raw T, limit int) string {
 		return string(raw)
 	}
 	const note = "\n[Tool result truncated; narrow the query to retrieve a smaller result.]"
-	if limit < len(emptyToolResult) {
-		return ""
-	}
 	if limit < len(note) {
+		// Tool messages must carry content, so a spent budget still sends "{}"
+		// (counted by the caller); the overshoot is at most these two bytes.
 		return emptyToolResult
 	}
 	end := limit - len(note)
