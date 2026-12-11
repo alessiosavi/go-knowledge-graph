@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"math"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -57,13 +56,17 @@ type SQLite struct {
 }
 
 func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
-	if opts.Path == "" {
-		return nil, errors.New("conversation database path is required")
-	}
-	path, err := filepath.Abs(opts.Path)
+	path, err := ResolveSQLitePath(opts.Path, !opts.ExistingOnly)
 	if err != nil {
 		return nil, err
 	}
+	return path.Open(ctx, opts)
+}
+
+// Open uses the resolved path for the store and all its sidecars. A caller
+// creating a store must hold its state lock until the store closes.
+func (p SQLitePath) Open(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
+	path := p.String()
 	opts.Path = path
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -83,29 +86,18 @@ func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = math.MaxInt64
 	}
-	empty, err := prepareSQLiteFile(path, opts.ExistingOnly)
-	if err != nil {
-		return nil, fmt.Errorf("prepare conversation database: %w", err)
-	}
 	files, err := sqliteMigrations.ReadDir("migrations")
 	if err != nil {
 		return nil, err
 	}
-	// Even closing a read/write connection can checkpoint a WAL. Refuse
-	// unrecognized databases before opening any read/write connection.
-	source, _, err := openSQLiteSource(ctx, path, len(files), empty)
-	if err != nil {
-		return nil, fmt.Errorf("validate conversation database: %w", err)
+	if err := prepareSQLiteFile(ctx, path, opts.ExistingOnly, files); err != nil {
+		return nil, fmt.Errorf("prepare conversation database: %w", err)
 	}
-	if err := source.Close(); err != nil {
-		return nil, err
-	}
-
-	writer, err := openSQLitePool(path, "rw", 1, "foreign_keys(1)", "secure_delete(1)", "wal_autocheckpoint(1000)", "synchronous(FULL)")
+	writer, err := openSQLiteWriter(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := migrateSQLite(ctx, writer, files, empty); err != nil {
+	if err := migrateSQLite(ctx, writer, files, false); err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("initialize conversation database: %w", err)
 	}
@@ -117,28 +109,10 @@ func OpenSQLite(ctx context.Context, opts SQLiteOptions) (*SQLite, error) {
 	return &SQLite{writer: writer, readers: readers, opts: opts}, nil
 }
 
-func prepareSQLiteFile(path string, existingOnly bool) (bool, error) {
-	file, err := os.Lstat(path)
-	if err == nil {
-		if !file.Mode().IsRegular() {
-			return false, fmt.Errorf("%s is not a regular file", path)
-		}
-		return !existingOnly && file.Size() == 0, nil
-	}
-	if existingOnly || !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return false, err
-	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return prepareSQLiteFile(path, true)
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, out.Close()
+func openSQLiteWriter(path string) (*sql.DB, error) {
+	// These settings are local to a connection, including replacements
+	// opened by the pool. WAL and persistent settings change after validation.
+	return openSQLitePool(path, "rw", 1, "foreign_keys(1)", "secure_delete(1)", "wal_autocheckpoint(1000)", "synchronous(FULL)")
 }
 
 func openSQLitePool(path, mode string, connections int, pragmas ...string) (*sql.DB, error) {
@@ -160,12 +134,12 @@ func openSQLitePool(path, mode string, connections int, pragmas ...string) (*sql
 	return db, nil
 }
 
-func openSQLiteSource(ctx context.Context, path string, supported int, empty bool) (*sql.DB, int, error) {
+func openSQLiteSource(ctx context.Context, path string, supported int) (*sql.DB, int, error) {
 	db, err := openSQLitePool(path, "ro", 1)
 	if err != nil {
 		return nil, 0, err
 	}
-	version, err := sqliteSchemaVersion(ctx, db, supported, empty)
+	version, err := sqliteSchemaVersion(ctx, db, supported)
 	if err != nil {
 		_ = db.Close()
 		return nil, 0, err
@@ -173,7 +147,7 @@ func openSQLiteSource(ctx context.Context, path string, supported int, empty boo
 	return db, version, nil
 }
 
-func sqliteSchemaVersion(ctx context.Context, db sqliteQueryer, supported int, allowEmpty bool) (int, error) {
+func sqliteSchemaVersion(ctx context.Context, db sqliteQueryer, supported int) (int, error) {
 	var application, version int
 	if err := db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&application); err != nil {
 		return 0, err
@@ -181,7 +155,11 @@ func sqliteSchemaVersion(ctx context.Context, db sqliteQueryer, supported int, a
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return 0, err
 	}
-	if application != sqliteApplicationID && !(allowEmpty && application == 0 && version == 0) {
+	return validateSQLiteVersion(application, version, supported)
+}
+
+func validateSQLiteVersion(application, version, supported int) (int, error) {
+	if application != sqliteApplicationID {
 		return 0, fmt.Errorf("unexpected SQLite application ID %#x (expected gkg %#x)", application, sqliteApplicationID)
 	}
 	if version > supported {
@@ -193,24 +171,42 @@ func sqliteSchemaVersion(ctx context.Context, db sqliteQueryer, supported int, a
 	return version, nil
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB, files []fs.DirEntry, empty bool) error {
+func migrateSQLite(ctx context.Context, db *sql.DB, files []fs.DirEntry, fresh bool) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	version, err := sqliteSchemaVersion(ctx, conn, len(files), empty)
-	if err != nil {
-		return err
-	}
-	if version == 0 {
-		if err := initializeSQLiteHeader(ctx, conn, empty); err != nil {
+	var version int
+	if fresh {
+		// The empty temporary file belongs to this process. Set auto_vacuum
+		// before the first write, then stamp the application ID.
+		if _, err := conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA application_id="+strconv.Itoa(sqliteApplicationID)); err != nil {
 			return err
+		}
+	} else {
+		// A writable connection can recover a hot rollback journal before
+		// returning the committed identity and schema version.
+		version, err = sqliteSchemaVersion(ctx, conn, len(files))
+		if err != nil {
+			return err
+		}
+		if version == 0 {
+			if err := prepareSQLiteV0(ctx, conn); err != nil {
+				return err
+			}
 		}
 	}
 
+	var journal string
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil {
+		return err
+	}
+	if journal != "wal" {
+		return fmt.Errorf("could not enable WAL, journal mode is %q", journal)
+	}
 	err = sqliteTransaction(ctx, conn, func(tx *sql.Tx) error {
-		version, err := sqliteSchemaVersion(ctx, tx, len(files), false)
+		version, err := sqliteSchemaVersion(ctx, tx, len(files))
 		if err != nil {
 			return err
 		}
@@ -235,37 +231,22 @@ func migrateSQLite(ctx context.Context, db *sql.DB, files []fs.DirEntry, empty b
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !fresh {
 		return err
 	}
-	var journal string
-	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil {
-		return err
-	}
-	if journal != "wal" {
-		return fmt.Errorf("could not enable WAL, journal mode is %q", journal)
-	}
-	return nil
+	// The initial database must be complete in the main file before it
+	// moves to its configured name.
+	return sqliteCheckpoint(ctx, conn)
 }
 
-func initializeSQLiteHeader(ctx context.Context, conn *sql.Conn, empty bool) error {
+func prepareSQLiteV0(ctx context.Context, conn *sql.Conn) error {
 	var hasSchema bool
 	if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema)").Scan(&hasSchema); err != nil {
 		return err
 	}
 	if hasSchema {
 		// An existing, identified v0 store can still run the numbered migrations.
-		if empty {
-			return errors.New("uninitialized SQLite database already has a schema")
-		}
 		return nil
-	}
-	if empty {
-		// Stamp first, so an interruption leaves an identified database that
-		// can finish initialization on retry.
-		if _, err := conn.ExecContext(ctx, "PRAGMA application_id = "+strconv.Itoa(sqliteApplicationID)); err != nil {
-			return err
-		}
 	}
 	var autoVacuum int
 	if err := conn.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&autoVacuum); err != nil {
@@ -277,8 +258,8 @@ func initializeSQLiteHeader(ctx context.Context, conn *sql.Conn, empty bool) err
 	if _, err := conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
 		return err
 	}
-	// SQLite has a header page after stamping, so apply the setting to
-	// the otherwise empty database before the first migration.
+	// Older initializers may have stamped the file before setting
+	// incremental auto-vacuum. Apply it before enabling WAL.
 	_, err := conn.ExecContext(ctx, "VACUUM")
 	return err
 }

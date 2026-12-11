@@ -23,7 +23,7 @@ import (
 
 func sqliteAgentStateOptions(cfg config.AgentConfig) conversation.SQLiteOptions {
 	return conversation.SQLiteOptions{
-		Path: cfg.StatePath, Retention: cfg.StateRetention, CreateWindow: agent.ResponseCreateWindow(cfg),
+		Retention: cfg.StateRetention, CreateWindow: agent.ResponseCreateWindow(cfg),
 		MaxBytes: int64(cfg.StateMaxMB) << 20, MinFreeBytes: int64(cfg.StateMinFreeMB) << 20,
 		ReplayMaxBytes: int64(cfg.StateHotMB) << 20,
 	}
@@ -39,12 +39,15 @@ func startAgentState(ctx context.Context, cfg config.AgentConfig, metrics *obs.M
 			Retention: cfg.StateRetention, CreateWindow: agent.ResponseCreateWindow(cfg),
 		})
 	case config.AgentStateSQLite:
-		var err error
-		lock, err = lockAgentState(cfg.StatePath, true)
+		path, err := conversation.ResolveSQLitePath(cfg.StatePath, true)
 		if err != nil {
 			return nil, nil, err
 		}
-		durable, err = conversation.OpenSQLite(ctx, sqliteAgentStateOptions(cfg))
+		lock, err = lockAgentState(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		durable, err = path.Open(ctx, sqliteAgentStateOptions(cfg))
 		if err != nil {
 			_ = lock.Close()
 			return nil, nil, err
@@ -151,14 +154,18 @@ func operateAgentState(ctx context.Context, stdout io.Writer, user, id, out stri
 		fmt.Fprintln(stdout, "Agent state backup created.")
 		return nil
 	}
-	lock, err := lockAgentState(cfg.Agent.StatePath, false)
+	path, err := conversation.ResolveSQLitePath(cfg.Agent.StatePath, false)
+	if err != nil {
+		return err
+	}
+	lock, err := lockAgentState(path)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	opts := sqliteAgentStateOptions(cfg.Agent)
 	opts.ExistingOnly = true
-	store, err := conversation.OpenSQLite(ctx, opts)
+	store, err := path.Open(ctx, opts)
 	if err != nil {
 		return err
 	}

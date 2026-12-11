@@ -14,18 +14,22 @@ import (
 // link in the destination directory makes publication atomic without
 // replacing an existing path, including an empty file.
 func BackupSQLite(ctx context.Context, source, out string) error {
-	source, err := filepath.Abs(source)
+	sourcePath, err := ResolveSQLitePath(source, false)
 	if err != nil {
 		return err
 	}
-	if _, err := prepareSQLiteFile(source, true); err != nil {
+	source = sourcePath.String()
+	if _, err := sqliteFileInfo(source); err != nil {
 		return fmt.Errorf("open conversation database for backup: %w", err)
 	}
 	files, err := sqliteMigrations.ReadDir("migrations")
 	if err != nil {
 		return err
 	}
-	db, version, err := openSQLiteSource(ctx, source, len(files), false)
+	if _, err := screenSQLiteFile(source, len(files)); err != nil {
+		return err
+	}
+	db, version, err := openSQLiteSource(ctx, source, len(files))
 	if err != nil {
 		return err
 	}
@@ -50,6 +54,13 @@ func BackupSQLite(ctx context.Context, source, out string) error {
 	defer temp.Close()
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", temp.Name()); err != nil {
 		return err
+	}
+	exportVersion, err := readSQLiteHeaderVersion(temp.Name(), len(files))
+	if err != nil {
+		return fmt.Errorf("validate conversation backup: %w", err)
+	}
+	if exportVersion == 0 {
+		return errors.New("conversation backup schema is not initialized")
 	}
 	if err := temp.Sync(); err != nil {
 		return err

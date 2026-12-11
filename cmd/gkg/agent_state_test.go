@@ -177,6 +177,57 @@ func TestAgentStatePurgeRefusesServingDatabase(t *testing.T) {
 	}
 }
 
+func TestAgentStatePathAliasesUseServingLockAndDatabase(t *testing.T) {
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "nested", "sub")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nested, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.AgentConfig{
+		State: config.AgentStateSQLite, StateHotMB: 1,
+		StatePath: dir + "/alias/../agent.db",
+	}
+	state, stop, err := startAgentState(t.Context(), cfg, obs.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	access := conversation.Access{Principal: conversation.Principal{Name: "caller"}, Domain: "shop"}
+	conv := conversation.Conversation{ID: "existing", Access: access, User: "visitor"}
+	first := conversation.ResponseRecord{ID: "first", ConversationID: conv.ID, Access: access, User: conv.User}
+	if err := state.Create(t.Context(), conv, first); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GKG_AGENT_STATE_PATH", filepath.Join(dir, "agent.db"))
+	var out, stderr bytes.Buffer
+	if code := run([]string{"agent-state", "purge", "--user", conv.User}, &out, &stderr); code != 1 || !strings.Contains(stderr.String(), "stop gkg serve") {
+		t.Fatalf("live purge via equivalent path = %d, stdout=%q, stderr=%q", code, &out, &stderr)
+	}
+	if _, err := state.Get(t.Context(), access, first.ID); err != nil {
+		t.Fatalf("rejected purge removed existing rows: %v", err)
+	}
+	parentLink := filepath.Join(t.TempDir(), "parent")
+	if err := os.Symlink(dir, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GKG_AGENT_STATE_PATH", filepath.Join(parentLink, "agent.db"))
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	if code := run([]string{"agent-state", "backup", "--out", dest}, &out, &stderr); code != 0 {
+		t.Fatalf("live backup via directory symlink = %d, stderr=%q", code, &stderr)
+	}
+	restored, err := conversation.OpenSQLite(t.Context(), conversation.SQLiteOptions{Path: dest, ExistingOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, err := restored.Get(t.Context(), access, first.ID); err != nil {
+		t.Fatalf("backup through alias lost the serving row: %v", err)
+	}
+}
+
 func TestAgentStateRejectsForeignBackup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "foreign.db")
