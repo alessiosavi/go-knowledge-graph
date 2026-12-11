@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,13 +15,21 @@ import (
 // plainAnswerIDs takes IDs from the evidence for this ask. Plain Ask has no
 // separate ID-bearing request fields. Free text such as a query, title, SKU
 // or feature key does not establish an internal identifier.
+var plainGraphID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 func plainAnswerIDs(evidence []EvidenceItem) map[string]bool {
 	ids := make(map[string]bool)
 	for _, item := range evidence {
 		switch item.Tool {
-		// get_entity takes an entity key as well as an id; its graph id comes from the result.
 		case "get_product", "get_chunks", "status":
 			collectPlainIDs(item.Arguments, ids)
+		case "get_entity":
+			// The id argument may be an entity key (ordinary words); only a
+			// graph-id-shaped selector is an internal identifier.
+			var args struct{ ID string }
+			if json.Unmarshal(item.Arguments, &args) == nil && plainGraphID.MatchString(args.ID) {
+				ids[args.ID] = true
+			}
 		}
 		if item.Tool != "list_features" {
 			collectPlainIDs(item.Result, ids)

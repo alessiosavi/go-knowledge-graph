@@ -230,3 +230,10 @@ func TestToolLabelTruncatesLongQuery(t *testing.T) {
 		t.Fatalf("label not truncated rune-safely: %d runes", utf8.RuneCountInString(label))
 	}
 }
+
+func TestPlainAnswerRemovesGraphIDPassedToGetEntity(t *testing.T) {
+	evidence := []EvidenceItem{{Tool: "get_entity", Arguments: json.RawMessage(`{"id":"` + plainFixtureID + `"}`), Result: json.RawMessage(`{"error":"entity not found"}`)}}
+	if got := projectPlainAnswer("See (`"+plainFixtureID+"`).", plainAnswerIDs(evidence)); strings.Contains(got, plainFixtureID) {
+		t.Fatalf("projection kept the graph id: %q", got)
+	}
+}
