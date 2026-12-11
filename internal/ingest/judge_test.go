@@ -128,16 +128,6 @@ func (s *stubJudge) VerifyFact(_ context.Context, in ingest.FactInput) (ingest.V
 	return ingest.Verdict{Status: "confirmed", Confidence: 0.9}, nil
 }
 
-func judgeEnv(t *testing.T, mode string, j ingest.FactJudge) (pipelineEnv, *stubJudge) {
-	t.Helper()
-	env := newPipelineEnv(t)
-	env.cfg.Judge.Mode = mode
-	env.p = ingest.NewPipeline(env.cfg, env.st, env.mock, env.ix, textLoader)
-	stub, _ := j.(*stubJudge)
-	env.p.SetJudge(j)
-	return env, stub
-}
-
 func TestRefutedFactMovedToAudit(t *testing.T) {
 	stub := &stubJudge{}
 	env := newPipelineEnv(t)

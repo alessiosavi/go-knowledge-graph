@@ -29,11 +29,3 @@ func TextQueryTerms(q string) string {
 	}
 	return strings.Join(words, " ")
 }
-
-// textQuery returns the sanitized query, or false when no searchable word
-// is left; callers then return no rows without querying (an empty Tantivy
-// query is a syntax error).
-func textQuery(q string) (string, bool) {
-	terms := TextQueryTerms(q)
-	return terms, terms != ""
-}
