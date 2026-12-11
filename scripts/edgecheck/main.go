@@ -599,7 +599,7 @@ func (p *probe) streamDuring(reload func()) {
 		question = "edge-check held renewal " + question
 	}
 	write(file, encode(map[string]any{"question": question}))
-	cmd, _, headers := p.command("POST", "/v1/agent/ask/stream", "auth.curl", 30, "-N", "-H", "Content-Type: application/json", "--data-binary", "@"+file)
+	cmd, _, headers := p.command("POST", "/v1/agent/ask", "auth.curl", 30, "-N", "-H", "Content-Type: application/json", "-H", "Accept: text/event-stream", "--data-binary", "@"+file)
 	// Replace the output file with stdout so arrivals are measured as read.
 	for i := range cmd.Args {
 		if cmd.Args[i] == "-o" {
@@ -624,16 +624,17 @@ func (p *probe) streamDuring(reload func()) {
 	expect(firstEvent != "", "TLS Basic stream sent a first frame")
 	firstLatency := first.Sub(started)
 	fmt.Printf("TLS Basic stream request to first frame: %s\n", firstLatency)
-	expect(firstLatency <= 5*time.Second, "TLS Basic stream first frame within 5s")
+	expect(firstLatency <= 2*time.Second, "TLS Basic stream first frame within 2s")
 	if firstEvent == "error" {
 		panic("ask stream error")
 	}
 	expect(firstEvent != "done", "TLS Basic stream first frame before completion")
 
 	type completion struct {
-		done   time.Time
-		deltas int
-		err    error
+		firstDelta time.Time
+		done       time.Time
+		deltas     int
+		err        error
 	}
 	// Keep reading while renewal runs so its duration cannot inflate the
 	// time measured between the first frame and completion.
@@ -648,6 +649,9 @@ func (p *probe) streamDuring(reload func()) {
 			}
 			switch event {
 			case "delta":
+				if result.deltas == 0 {
+					result.firstDelta = time.Now()
+				}
 				result.deltas++
 			case "done":
 				result.done = time.Now()
@@ -668,7 +672,9 @@ func (p *probe) streamDuring(reload func()) {
 	must(cmd.Wait())
 	expect(result.done.Sub(first) >= 500*time.Millisecond, "TLS Basic stream first frame before completion")
 	expect(firstEvent != "delta" && result.deltas == 1, "stream sent one delta after the first frame")
-	expect(parseHeaders(headers).Get("X-Accel-Buffering") == "no", "stream buffering disabled")
+	fmt.Printf("TLS Basic stream request to first delta: %s\n", result.firstDelta.Sub(started))
+	contentType, _, _ := strings.Cut(parseHeaders(headers).Get("Content-Type"), ";")
+	expect(contentType == "text/event-stream", "TLS Basic stream negotiated text/event-stream")
 	if reload != nil {
 		expect(reloaded.Before(result.done) && reloaded.Sub(first) < 12*time.Second, "reload and concurrent requests completed while ask stream was held")
 		expect(result.done.Sub(first) >= 12*time.Second, "held ask stream completed across renewal reload")
@@ -677,7 +683,7 @@ func (p *probe) streamDuring(reload func()) {
 
 func nextAskStreamEvent(scan *bufio.Scanner) string {
 	var name string
-	var hasData bool
+	var hasData, comment bool
 	for scan.Scan() {
 		line := scan.Text()
 		switch {
@@ -685,7 +691,12 @@ func nextAskStreamEvent(scan *bufio.Scanner) string {
 			if name != "" && hasData {
 				return name
 			}
-			name, hasData = "", false
+			if comment && name == "" && !hasData {
+				return "comment"
+			}
+			name, hasData, comment = "", false, false
+		case strings.HasPrefix(line, ":"):
+			comment = true
 		case strings.HasPrefix(line, "event:"):
 			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):

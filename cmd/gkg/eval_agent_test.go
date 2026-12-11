@@ -171,6 +171,25 @@ const agentEvalStreamTool = `{"choices":[{"index":0,"delta":{"tool_calls":[{"ind
 const agentEvalStreamAnswer = `{"choices":[{"index":0,"delta":{"content":"native answer"}}]}`
 const agentEvalLargeArgs = `{"query":"RETURN range(1, 18000) AS payload"}`
 
+func TestEvalAgentNegotiatedStream(t *testing.T) {
+	provider, _ := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, req agentEvalWireRequest) {
+		if !req.Stream {
+			t.Error("streaming eval sent a non-streaming provider request")
+		}
+		agentEvalStream(w, agentEvalStreamAnswer)
+	})
+	cfg := config.Config{Agent: config.AgentConfig{
+		Enabled: true, Stream: true, BaseURL: provider.URL, Model: "agent-test",
+	}}
+	server := agent.NewEvalServer(cfg, nil, nil)
+	q := evalAgentQuestion{id: "negotiated", ask: agent.AskRequest{Question: "Offline question"}}
+	var counts evalAgentSSE
+	answer, _, err := askEvalAgentStream(t.Context(), server, q, &counts)
+	if err != nil || answer.Answer != "native answer" || counts.Delta != 1 || counts.Done != 1 || counts.Error != 0 {
+		t.Fatalf("eval stream = %q, counts %+v, error %v", answer.Answer, counts, err)
+	}
+}
+
 func agentEvalRows(t *testing.T, f agentEvalFixture, n int) []map[string]any {
 	t.Helper()
 	rows := readJudgeEvalRows(t, f.out)

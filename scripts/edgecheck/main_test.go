@@ -143,15 +143,17 @@ func TestProbeStream(t *testing.T) {
 	}{
 		{name: "status first", opening: status, tail: delta + done},
 		{name: "tool first", opening: tool, tail: delta + done},
-		{name: "comment only", opening: ": ping\n\n", tail: status + delta + done, failure: "TLS Basic stream first frame before completion"},
+		{name: "opening comment", opening: ": connected\n\n", tail: status + delta + done},
 		{name: "incomplete opening", opening: "event: status\n", tail: "data: {}\n\n" + delta + done, failure: "TLS Basic stream first frame before completion"},
 		{name: "delta first", opening: delta, tail: done, failure: "stream sent one delta after the first frame"},
 		{name: "duplicate delta", opening: status, tail: delta + delta + done, failure: "stream sent one delta after the first frame"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/agent/ask" || r.Header.Get("Accept") != "text/event-stream" {
+					t.Errorf("stream request = %s %s Accept: %q", r.Method, r.URL.Path, r.Header.Get("Accept"))
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("X-Accel-Buffering", "no")
 				fmt.Fprint(w, tc.opening)
 				w.(http.Flusher).Flush()
 				time.Sleep(750 * time.Millisecond)

@@ -94,11 +94,11 @@ func normalizeAskQuestion(req AskRequest, caps generationCapabilities) (AskReque
 }
 
 // AskHandler serves POST /v1/agent/ask: one question, one bounded
-// read-only agent run, one JSON answer with its evidence. Mount it behind
+// read-only agent run, and an answer with evidence as JSON or SSE. Mount it behind
 // the REST bearer policy (like /mcp). While the agent is disabled the
 // endpoint answers 501.
 func (s *Server) AskHandler() http.Handler {
-	return s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, r *http.Request) error {
+	jsonHandler := s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, r *http.Request) error {
 		if !s.cfg.Agent.Enabled {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return errAskRejected
@@ -123,6 +123,23 @@ func (s *Server) AskHandler() http.Handler {
 		}
 		return writeJSON(w, http.StatusOK, resp)
 	})
+	streamHandler := s.streamHandler(obs.AgentRouteAsk, true)
+	reject := s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, _ *http.Request) error {
+		writeError(w, http.StatusNotAcceptable, "not_acceptable", "supported response types are application/json and text/event-stream")
+		return errAskRejected
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept")
+		w.Header().Set("Cache-Control", "no-store, no-transform")
+		switch askRepresentation(r.Header.Values("Accept")) {
+		case askJSON:
+			jsonHandler.ServeHTTP(w, r)
+		case askSSE:
+			streamHandler.ServeHTTP(w, r)
+		default:
+			reject.ServeHTTP(w, r)
+		}
+	})
 }
 
 func writeAskError(w http.ResponseWriter, err error) {
@@ -140,13 +157,14 @@ func writeAskError(w http.ResponseWriter, err error) {
 // calls streamed: the agent must be enabled, streaming on, and streaming
 // not memoized unsupported for this process.
 func (s *Server) StatusHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		unsupported, _ := s.llm.streamState()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"enabled":    s.cfg.Agent.Enabled,
-			"answer":     s.answerEnabled(),
-			"generation": s.generationCapabilities(),
-			"stream":     s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
+			"enabled":           s.cfg.Agent.Enabled,
+			"answer":            s.answerEnabled(),
+			"generation":        s.generationCapabilities(),
+			"stream":            s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
+			"deprecated_routes": s.deprecatedRoutes.status(r.Context()),
 		})
 	})
 }

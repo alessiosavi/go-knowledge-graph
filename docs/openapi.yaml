@@ -1170,6 +1170,13 @@ paths:
         Runs the enabled agent within its step, context and time budgets.
         GKG_AGENT_MAX_CALLS_PER_STEP sets the tool-call limit per model
         turn, including the JSON plan fallback (default 16, range 1–32).
+        JSON is the default and wins ties in Accept quality. Send
+        Accept: text/event-stream to receive SSE in place of the deprecated
+        /v1/agent/ask/stream route. After preflight, an opening comment is
+        flushed immediately, followed by status and any tool progress.
+        Success ends with one delta and the authoritative done payload.
+        HTTP errors are returned before SSE starts. After it starts, errors
+        arrive as terminal error events. Heartbeats are sent every 15 seconds.
         Returns an answer, optional server-rendered answer_html and raw tool
         evidence. A step/context budget reached without a final answer still
         returns 200 with the evidence gathered. A disabled agent returns 501
@@ -1208,14 +1215,69 @@ paths:
         $ref: "#/components/requestBodies/AskQuestion"
       responses:
         "200":
-          description: Answer and tool evidence
+          description: Answer and tool evidence as JSON or Server-Sent Events.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
+            Vary:
+              schema: { type: string, enum: [Accept] }
+            Cache-Control:
+              schema: { type: string, enum: ["no-store, no-transform"] }
+            X-Accel-Buffering:
+              description: Sent on the SSE representation.
+              schema: { type: string, enum: ["no"] }
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentAnswer"
+            text/event-stream: &agentAskStream
+              schema: { type: string }
+              x-sse-events:
+                status:
+                  type: object
+                  required: [label]
+                  properties:
+                    label: { type: string, enum: [Working] }
+                tool:
+                  type: object
+                  required: [name, arguments, label]
+                  properties:
+                    name: { type: string }
+                    arguments:
+                      description: Raw JSON arguments, of any JSON type; invalid JSON is represented as a string. May be null.
+                    label:
+                      type: string
+                      description: Human-readable tool progress. Budget-refused calls use Skipped (limit reached).
+                delta:
+                  type: object
+                  required: [text]
+                  properties:
+                    text: { type: string, description: Complete projected answer text }
+                done:
+                  $ref: "#/components/schemas/AgentAnswer"
+                error:
+                  type: object
+                  required: [error, detail]
+                  properties:
+                    error:
+                      type: string
+                      enum: [agent_error, agent_timeout, auth_permanent, auth_transient]
+                    detail: { type: string }
+              example: |
+                event: status
+                data: {"label":"Working"}
+
+                : ping
+
+                event: tool
+                data: {"name":"search","arguments":{"query":"Ada"},"label":"Searching the catalogue: Ada"}
+
+                event: delta
+                data: {"text":"Ada"}
+
+                event: done
+                data: {"answer":"Ada","answer_html":"<p>Ada</p>\n","evidence":[],"steps":1}
+
         "400":
           description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request).
           headers:
@@ -1227,6 +1289,15 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "406":
+          description: Neither application/json nor text/event-stream is acceptable.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "413":
           $ref: "#/components/responses/BodyTooLarge"
         "501":
@@ -1523,8 +1594,11 @@ paths:
     post:
       tags: [agent]
       operationId: streamAgent
+      deprecated: true
       summary: Ask the agent with Server-Sent Events
       description: |
+        Send Accept: text/event-stream to POST /v1/agent/ask for new callers.
+        This route sends Deprecation and a successor-version Link header.
         Same question and limits as /v1/agent/ask. Disabled-agent and request
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
@@ -1548,59 +1622,18 @@ paths:
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
+            Deprecation:
+              schema: { type: string, enum: ["true"] }
+            Link:
+              schema:
+                type: string
+                example: '</v1/agent/ask>; rel="successor-version"'
             Cache-Control:
               schema: { type: string, enum: [no-cache] }
             X-Accel-Buffering:
               schema: { type: string, enum: ["no"] }
           content:
-            text/event-stream:
-              schema: { type: string }
-              x-sse-events:
-                status:
-                  type: object
-                  required: [label]
-                  properties:
-                    label: { type: string, enum: [Working] }
-                tool:
-                  type: object
-                  required: [name, arguments, label]
-                  properties:
-                    name: { type: string }
-                    arguments:
-                      description: Raw JSON arguments, of any JSON type; invalid JSON is represented as a string. May be null.
-                    label:
-                      type: string
-                      description: Human-readable tool progress. Budget-refused calls use Skipped (limit reached).
-                delta:
-                  type: object
-                  required: [text]
-                  properties:
-                    text: { type: string, description: Complete projected answer text }
-                done:
-                  $ref: "#/components/schemas/AgentAnswer"
-                error:
-                  type: object
-                  required: [error, detail]
-                  properties:
-                    error:
-                      type: string
-                      enum: [agent_error, agent_timeout, auth_permanent, auth_transient]
-                    detail: { type: string }
-              example: |
-                event: status
-                data: {"label":"Working"}
-
-                : ping
-
-                event: tool
-                data: {"name":"search","arguments":{"query":"Ada"},"label":"Searching the catalogue: Ada"}
-
-                event: delta
-                data: {"text":"Ada"}
-
-                event: done
-                data: {"answer":"Ada","answer_html":"<p>Ada</p>\n","evidence":[],"steps":1}
-
+            text/event-stream: *agentAskStream
         "400":
           description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request), before SSE starts.
           headers:
@@ -1651,6 +1684,8 @@ paths:
         as well as the agent. stream is true only
         when the agent is enabled, provider streaming is configured, and the
         process has not memoized provider streaming as unsupported.
+        deprecated_routes reports persisted counts and last call times for
+        legacy routes that have received traffic.
       responses:
         "200":
           description: Agent, streaming and generation capabilities for the configured model
@@ -3391,11 +3426,20 @@ components:
           items: { type: string }
     AgentStatus:
       type: object
-      required: [enabled, answer, stream, generation]
+      required: [enabled, answer, stream, generation, deprecated_routes]
       properties:
         enabled: { type: boolean }
         answer: { type: boolean, description: Both the agent and structured answers are enabled. }
         stream: { type: boolean }
+        deprecated_routes:
+          type: object
+          description: Best-effort persisted route usage, batched at most once per minute per route.
+          additionalProperties:
+            type: object
+            required: [last_call_at, count]
+            properties:
+              last_call_at: { type: string, format: date-time }
+              count: { type: integer, format: int64, minimum: 1 }
         generation:
           type: object
           required: [top_k, reasoning_efforts]

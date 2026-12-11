@@ -21,7 +21,18 @@ var streamPing = 15 * time.Second
 // the SSE writer.
 const streamEventsBuf = 64
 
-// StreamHandler serves POST /v1/agent/ask/stream: one question, one bounded
+// StreamHandler serves the deprecated POST /v1/agent/ask/stream route.
+func (s *Server) StreamHandler() http.Handler {
+	stream := s.streamHandler(obs.AgentRouteAskStream, false)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.deprecatedRoutes.record(deprecatedStreamRoute)
+		w.Header().Set("Deprecation", "true")
+		w.Header().Add("Link", `</v1/agent/ask>; rel="successor-version"`)
+		stream.ServeHTTP(w, r)
+	})
+}
+
+// streamHandler serves one question and one bounded
 // read-only agent run, rendered as Server-Sent Events — `status` after
 // preflight, `tool` when a call is about to execute, a single final `delta`
 // with the projected answer, `done` with the full AskResponse, and a
@@ -31,9 +42,9 @@ const streamEventsBuf = 64
 // events and heartbeats through one select loop, stopping on
 // request-context cancellation. Mount it behind the REST bearer policy like
 // the MCP endpoint; a disabled agent answers 501 before any SSE byte.
-func (s *Server) StreamHandler() http.Handler {
+func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r, log := s.startHTTPAsk(w, r, obs.AgentRouteAskStream)
+		r, log := s.startHTTPAsk(w, r, route)
 		askErr := errAskRejected
 		finishLog := func(err error) {
 			log.Finish(r.Context(), err)
@@ -70,8 +81,10 @@ func (s *Server) StreamHandler() http.Handler {
 			return
 		}
 
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Content-Type", askSSE)
+		if !negotiated {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
@@ -84,7 +97,11 @@ func (s *Server) StreamHandler() http.Handler {
 			}
 			return nil
 		}
-		if askErr = flush(nil); askErr != nil {
+		var openingErr error
+		if negotiated {
+			_, openingErr = io.WriteString(w, ": connected\n\n")
+		}
+		if askErr = flush(openingErr); askErr != nil {
 			return
 		}
 		writeEvent := func(name string, payload any) error {

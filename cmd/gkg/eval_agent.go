@@ -102,6 +102,7 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|answer|responses] [--snapshot ID] [--provider-arm DS|GM]")
 		fmt.Fprintln(stderr, "The default route is ask. The answer and responses routes require --snapshot.")
+		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask, the successor to /v1/agent/ask/stream.")
 		fs.PrintDefaults()
 	}
 	var opt evalAgentOptions
@@ -683,7 +684,7 @@ func askEvalAgentStream(ctx context.Context, server *agent.Server, q evalAgentQu
 	if err != nil {
 		return agent.AskResponse{}, agent.EvalObservation{}, err
 	}
-	handler := server.StreamHandler()
+	handler := server.AskHandler()
 	observed := make(chan agent.EvalObservation, 1)
 	// Use a real loopback HTTP connection while keeping httptest (which
 	// imports testing) out of the gkg binary.
@@ -691,9 +692,15 @@ func askEvalAgentStream(ctx context.Context, server *agent.Server, q evalAgentQu
 	if err != nil {
 		return agent.AskResponse{}, agent.EvalObservation{}, err
 	}
-	path := "/" + rand.Text()
+	const path = "/v1/agent/ask"
+	// Authenticate the ephemeral loopback listener before running a metered ask.
+	authorization := "Bearer " + rand.Text()
 	mux := http.NewServeMux()
 	mux.Handle("POST "+path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != authorization {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 		var observation agent.EvalObservation
 		askCtx := withEvalAgentRequest(r.Context(), q.id, &observation)
 		handler.ServeHTTP(w, r.WithContext(askCtx))
@@ -709,13 +716,19 @@ func askEvalAgentStream(ctx context.Context, server *agent.Server, q evalAgentQu
 	var answer agent.AskResponse
 	if err == nil {
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", authorization)
 		var resp *http.Response
 		resp, err = client.Do(req)
 		if err == nil {
-			if resp.StatusCode == http.StatusOK {
-				answer, err = readEvalAgentSSE(resp.Body, counts)
-			} else {
+			contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+			switch {
+			case resp.StatusCode != http.StatusOK:
 				err = fmt.Errorf("agent stream handler returned HTTP %d", resp.StatusCode)
+			case contentType != "text/event-stream":
+				err = fmt.Errorf("agent stream handler returned Content-Type %q", contentType)
+			default:
+				answer, err = readEvalAgentSSE(resp.Body, counts)
 			}
 			_ = resp.Body.Close()
 		}

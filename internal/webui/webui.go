@@ -5,7 +5,9 @@
 package webui
 
 import (
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io/fs"
 	"net/http"
 )
@@ -25,5 +27,17 @@ func Handler() http.Handler {
 		// The subtree is a compile-time constant: unreachable.
 		panic(err)
 	}
-	return http.FileServer(http.FS(sub))
+	app, err := fs.ReadFile(sub, "app.js")
+	if err != nil {
+		panic(err)
+	}
+	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(app))
+	files := http.FileServer(http.FS(sub))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "app.js" || r.URL.Path == "/app.js" {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", tag)
+		}
+		files.ServeHTTP(w, r)
+	})
 }

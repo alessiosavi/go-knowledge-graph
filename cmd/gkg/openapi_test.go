@@ -36,7 +36,8 @@ func TestOpenAPIAgentAuthErrors(t *testing.T) {
 	var spec struct {
 		Paths map[string]struct {
 			Post struct {
-				Responses map[string]struct{ Content map[string]media }
+				Deprecated bool
+				Responses  map[string]struct{ Content map[string]media }
 			}
 		}
 	}
@@ -45,7 +46,17 @@ func TestOpenAPIAgentAuthErrors(t *testing.T) {
 	}
 	ask := spec.Paths["/v1/agent/ask"].Post.Responses
 	stream := spec.Paths["/v1/agent/ask/stream"].Post.Responses
+	if !spec.Paths["/v1/agent/ask/stream"].Post.Deprecated {
+		t.Error("legacy stream operation is missing deprecated: true")
+	}
+	if _, ok := ask["406"]; !ok {
+		t.Error("ask operation is missing 406")
+	}
 	eventKinds := stream["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
+	negotiatedKinds := ask["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
+	if !slices.Equal(negotiatedKinds, eventKinds) {
+		t.Errorf("negotiated SSE errors %q differ from legacy SSE errors %q", negotiatedKinds, eventKinds)
+	}
 	for _, kind := range []string{llmauth.PermanentClass, llmauth.TransientClass} {
 		for path, examples := range map[string]media{
 			"ask":    ask["502"].Content["application/json"],
