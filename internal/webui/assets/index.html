@@ -132,7 +132,7 @@
             </select>
           </div>
           <form id="ask-form" autocomplete="off">
-            <details id="ask-settings" hidden>
+            <details id="ask-settings" class="ask-settings" hidden>
               <summary>Generation settings</summary>
               <div class="generation-fields">
                 <label>Temperature
@@ -152,6 +152,29 @@
                 </label>
               </div>
             </details>
+            <details id="ask-answer-settings" class="ask-settings" hidden>
+              <summary>Answer settings</summary>
+              <div class="answer-settings-fields">
+                <label>System prompt
+                  <textarea id="ask-instructions" rows="4" disabled></textarea>
+                </label>
+                <div class="generation-fields">
+                  <label>Mode
+                    <select id="ask-instructions-mode" aria-describedby="ask-instructions-note" disabled>
+                      <option value="append">Append</option>
+                      <option value="replace">Replace</option>
+                    </select>
+                  </label>
+                  <label>Max products
+                    <input id="ask-max-products" type="number" min="1" max="10" step="1" placeholder="Server default" disabled />
+                  </label>
+                  <label>Max tool calls
+                    <input id="ask-max-tool-calls" type="number" min="1" step="1" placeholder="Server default" disabled />
+                  </label>
+                </div>
+                <small id="ask-instructions-note">Replace swaps only the caller part of the prompt. gkg keeps its tool, product and citation rules.</small>
+              </div>
+            </details>
             <div class="row">
               <input
                 id="ask-input"
@@ -167,6 +190,7 @@
           <p id="ask-context-note" class="muted" aria-live="polite"></p>
           <p id="ask-status" class="muted" aria-live="polite"></p>
           <div id="ask-answer"></div>
+          <div id="ask-failure-data"></div>
           <a id="ask-download" download="gkg-answer.md" hidden>Download Markdown</a>
           <ul id="ask-evidence" class="list"></ul>
         </section>

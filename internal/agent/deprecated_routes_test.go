@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -219,5 +220,104 @@ func TestDeprecatedRouteRecording(t *testing.T) {
 		reopened := NewServer(config.Config{}, nil, nil)
 		reopened.deprecatedRoutes = newDeprecatedRouteRecorder(store, clock)
 		status(reopened.StatusHandler(), stream, graph.DeprecatedRouteUsage{LastCallAt: lastStreamCall, Count: 4})
+	})
+}
+
+type slowRouteUsageStore struct {
+	routeUsageStore
+	wrote chan struct{}
+}
+
+func (s *slowRouteUsageStore) AddDeprecatedRouteCalls(ctx context.Context, route string, batch graph.DeprecatedRouteUsage) error {
+	time.Sleep(500 * time.Millisecond)
+	defer close(s.wrote)
+	return s.routeUsageStore.AddDeprecatedRouteCalls(ctx, route, batch)
+}
+
+func TestDeprecatedAnswerRecordDoesNotDelayResponse(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
+	store := &slowRouteUsageStore{
+		routeUsageStore: routeUsageStore{usage: map[string]graph.DeprecatedRouteUsage{}, attempts: map[string]int{}},
+		wrote:           make(chan struct{}),
+	}
+	s.deprecatedRoutes = newDeprecatedRouteRecorder(store, time.Now)
+	started := time.Now()
+	if w := postAnswer(t, s, "{}"); w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+		t.Fatalf("ServeHTTP waited %s for the usage write", elapsed)
+	}
+	select {
+	case <-store.wrote:
+	case <-time.After(5 * time.Second):
+		t.Fatal("usage write never landed")
+	}
+	if got := store.attemptCount(deprecatedAnswerRoute); got != 1 {
+		t.Fatalf("write attempts = %d", got)
+	}
+}
+
+type blockedRouteUsageStore struct {
+	routeUsageStore
+	entered atomic.Int32
+	release chan struct{}
+}
+
+func (s *blockedRouteUsageStore) AddDeprecatedRouteCalls(ctx context.Context, route string, batch graph.DeprecatedRouteUsage) error {
+	if route == deprecatedAnswerRoute {
+		s.entered.Add(1)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.routeUsageStore.AddDeprecatedRouteCalls(ctx, route, batch)
+}
+
+func TestDeprecatedAnswerBatchesCallsWhileWriteIsInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockedRouteUsageStore{
+			routeUsageStore: routeUsageStore{usage: map[string]graph.DeprecatedRouteUsage{}, attempts: map[string]int{}},
+			release:         make(chan struct{}),
+		}
+		server := NewServer(config.Config{}, nil, nil)
+		server.deprecatedRoutes = newDeprecatedRouteRecorder(store, time.Now)
+		handler := server.AnswerHandler()
+		hitAnswer := func() {
+			t.Helper()
+			if rr := doReq(t, handler, http.MethodPost, deprecatedAnswerRoute, `{}`, nil); rr.Code != http.StatusNotImplemented {
+				t.Errorf("answer status = %d, want disabled-agent 501", rr.Code)
+			}
+		}
+		const replies = 32
+		for range replies {
+			hitAnswer()
+		}
+		synctest.Wait()
+		inFlight := store.entered.Load()
+		if rr := doReq(t, server.StreamHandler(), http.MethodPost, deprecatedStreamRoute, `{}`, nil); rr.Code != http.StatusNotImplemented {
+			t.Errorf("stream status = %d, want disabled-agent 501", rr.Code)
+		}
+		close(store.release)
+		synctest.Wait()
+		if inFlight != 1 {
+			t.Fatalf("%d sequential /answer replies started %d concurrent writes, want 1", replies, inFlight)
+		}
+		if got := store.attemptCount(deprecatedStreamRoute); got != 1 {
+			t.Errorf("stream write attempts during the blocked answer write = %d, want 1", got)
+		}
+		time.Sleep(time.Minute)
+		hitAnswer()
+		synctest.Wait()
+		usage, err := store.DeprecatedRoutes(t.Context(), []string{deprecatedAnswerRoute})
+		want := graph.DeprecatedRouteUsage{Count: replies + 1, LastCallAt: time.Now().UTC()}
+		if got := usage[deprecatedAnswerRoute]; err != nil || got != want {
+			t.Errorf("usage at the next eligible call = %+v, %v, want %+v", got, err, want)
+		}
+		if got := store.attemptCount(deprecatedAnswerRoute); got != 2 {
+			t.Errorf("answer write attempts = %d, want 2", got)
+		}
 	})
 }

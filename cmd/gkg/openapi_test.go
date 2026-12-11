@@ -26,6 +26,48 @@ func TestOpenAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestOpenAPILegacyAgentDeprecationHeaders(t *testing.T) {
+	type response struct {
+		Ref     string `yaml:"$ref"`
+		Headers map[string]yaml.Node
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				Deprecated bool
+				Responses  map[string]response
+			}
+		}
+		Components struct{ Responses map[string]response }
+	}
+	if err := yaml.Unmarshal(docs.OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
+		post := spec.Paths[path].Post
+		if !post.Deprecated {
+			t.Errorf("%s is missing deprecated: true", path)
+		}
+		auth, ok := post.Responses["401"]
+		if !ok {
+			t.Errorf("%s omits its 401 response", path)
+		}
+		for _, header := range []string{"Deprecation", "Link"} {
+			if _, ok := post.Responses["200"].Headers[header]; !ok {
+				t.Errorf("%s 200 omits %s", path, header)
+			}
+			if _, local := auth.Headers[header]; local {
+				t.Errorf("%s 401 lists %s", path, header)
+			}
+			if name, ok := strings.CutPrefix(auth.Ref, "#/components/responses/"); ok {
+				if _, shared := spec.Components.Responses[name].Headers[header]; shared {
+					t.Errorf("%s 401 references a response with %s", path, header)
+				}
+			}
+		}
+	}
+}
+
 func TestOpenAPIAgentAuthErrors(t *testing.T) {
 	type media struct {
 		Examples map[string]struct{ Value struct{ Error string } }
@@ -259,6 +301,19 @@ func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 				}
 				if rr.Code != want {
 					t.Errorf("authorized=%v code=%d, want %d", authorized, rr.Code, want)
+				}
+				var deprecation, link string
+				if authorized {
+					switch tc.path {
+					case "/v1/agent/answer":
+						deprecation, link = "true", `</v1/agent/responses>; rel="successor-version"`
+					case "/v1/agent/ask/stream":
+						deprecation, link = "true", `</v1/agent/ask>; rel="successor-version"`
+					}
+				}
+				headers := rr.Result().Header
+				if headers.Get("Deprecation") != deprecation || headers.Get("Link") != link {
+					t.Errorf("authorized=%v deprecation headers = %v, want Deprecation=%q Link=%q", authorized, headers, deprecation, link)
 				}
 			}
 		})

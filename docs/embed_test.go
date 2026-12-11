@@ -64,3 +64,34 @@ func TestOpenAPIStatusDomainDescription(t *testing.T) {
 		t.Fatalf("Status.domain = %#v, want type string and description %q", domain, want)
 	}
 }
+
+func TestOpenAPILegacyAnswerDeprecation(t *testing.T) {
+	type header struct {
+		Ref string `yaml:"$ref"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				Deprecated  bool
+				Description string
+				Responses   map[string]struct {
+					Headers map[string]header
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal(OpenAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	answer := spec.Paths["/v1/agent/answer"].Post
+	if !answer.Deprecated || !strings.Contains(answer.Description, "POST /v1/agent/responses") {
+		t.Fatal("POST /v1/agent/answer must be deprecated and name its successor")
+	}
+	// A 401 comes from the route-agnostic auth layer, before the handler sets the headers.
+	for _, status := range []string{"200", "400", "413", "501", "502", "504"} {
+		h := answer.Responses[status].Headers
+		if h["Deprecation"].Ref != "#/components/headers/AnswerDeprecation" || h["Link"].Ref != "#/components/headers/AnswerSuccessor" {
+			t.Errorf("POST /v1/agent/answer %s deprecation headers = %v", status, h)
+		}
+	}
+}

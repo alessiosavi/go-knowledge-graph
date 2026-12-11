@@ -86,11 +86,6 @@ func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts
 	return system, answerFinalPrompt(rules, maxProducts)
 }
 
-// EvalAnswerPrompts returns the prompts for the configured limits before request-specific scope is inserted.
-func EvalAnswerPrompts(cfg config.Config) (system, final string) {
-	return configuredAnswerPrompts(context.Background(), cfg, cfg.Agent.AnswerProductLimit(), cfg.Agent.ToolCallLimit())
-}
-
 func answerFinalPrompt(evidenceRules string, maxProducts int) string {
 	return finalPromptOpening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
 		evidenceRules + answerFinalPromptSuffix

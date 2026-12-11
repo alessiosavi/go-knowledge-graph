@@ -1334,8 +1334,12 @@ paths:
     post:
       tags: [agent]
       operationId: answerAgent
+      deprecated: true
       summary: Get a structured answer for a domain
       description: |
+        Deprecated since 2026-12-11. Use POST /v1/agent/responses.
+        After authentication, replies from the /v1/agent/answer handler carry
+        Deprecation and a successor-version Link header.
         Runs the read-only agent for an existing domain. A parent domain
         includes its subdomains for typed graph reads. The summary is
         unverified model text. Cards and passages contain graph facts and
@@ -1351,9 +1355,13 @@ paths:
       responses:
         "200":
           description: Structured answer, possibly incomplete
-          headers:
+          headers: &legacyAnswerHeaders
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
+            Deprecation:
+              $ref: "#/components/headers/AnswerDeprecation"
+            Link:
+              $ref: "#/components/headers/AnswerSuccessor"
           content:
             application/json:
               schema:
@@ -1364,9 +1372,7 @@ paths:
             An invalid question, domain, generation setting, or max_products returns invalid_request.
             Invalid conversation context returns invalid_context. Domain error
             details are domain_required, invalid_domain, and unknown_domain.
-          headers:
-            X-Gkg-Ask-Id:
-              $ref: "#/components/headers/AskId"
+          headers: *legacyAnswerHeaders
           content:
             application/json:
               schema:
@@ -1374,23 +1380,29 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "413":
-          $ref: "#/components/responses/BodyTooLarge"
+          description: JSON body exceeds 1 MiB (error body_too_large).
+          headers: *legacyAnswerHeaders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "501":
-          $ref: "#/components/responses/AgentDisabled"
+          description: Structured answers are disabled.
+          headers: *legacyAnswerHeaders
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
           description: Provider or agent failure (agent_error), credential failure (auth_permanent or auth_transient), or graph read failure (hydration_error).
-          headers:
-            X-Gkg-Ask-Id:
-              $ref: "#/components/headers/AskId"
+          headers: *legacyAnswerHeaders
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "504":
           description: Agent deadline exceeded or request cancelled (agent_timeout).
-          headers:
-            X-Gkg-Ask-Id:
-              $ref: "#/components/headers/AskId"
+          headers: *legacyAnswerHeaders
           content:
             application/json:
               schema:
@@ -1598,7 +1610,8 @@ paths:
       summary: Ask the agent with Server-Sent Events
       description: |
         Send Accept: text/event-stream to POST /v1/agent/ask for new callers.
-        This route sends Deprecation and a successor-version Link header.
+        After authentication, replies from the /v1/agent/ask/stream handler carry
+        Deprecation and a successor-version Link header.
         Same question and limits as /v1/agent/ask. Disabled-agent and request
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
@@ -1680,7 +1693,7 @@ paths:
       description: |
         Always registered, including when the agent is disabled. Returns 200
         with enabled=false, answer=false and stream=false when disabled. answer
-        is true when structured answers (POST /v1/agent/answer) are enabled
+        is true when structured answers (POST /v1/agent/responses) are enabled
         as well as the agent. stream is true only
         when the agent is enabled, provider streaming is configured, and the
         process has not memoized provider streaming as unsupported.
@@ -1827,6 +1840,14 @@ components:
       required: true
       schema: { type: string, pattern: '^ask_[0-9a-f]{24}$' }
   headers:
+    AnswerDeprecation:
+      description: The legacy structured answer route is deprecated.
+      schema: { type: string, enum: ["true"] }
+    AnswerSuccessor:
+      description: Successor to the legacy structured answer route.
+      schema:
+        type: string
+        enum: ['</v1/agent/responses>; rel="successor-version"']
     AskId:
       description: |
         Correlation ID of this ask (`ask_` + 24 hex). gkg sets it when a request

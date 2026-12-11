@@ -36,14 +36,13 @@ type evalAgentOptions struct {
 }
 
 const (
-	evalAskRoute       = "ask"
-	evalAnswerRoute    = "answer"
-	evalResponsesRoute = "responses"
+	evalAskRoute          = "ask"
+	evalResponsesRoute    = "responses"
+	evalResponsesContract = "gkg-answer/2"
 )
 
 type evalAgentQuestion struct {
 	id     string
-	route  string
 	ask    agent.AskRequest
 	sse    bool
 	answer []byte
@@ -100,8 +99,9 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("eval-agent", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|answer|responses] [--snapshot ID] [--provider-arm DS|GM]")
-		fmt.Fprintln(stderr, "The default route is ask. The answer and responses routes require --snapshot.")
+		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|responses] [--snapshot ID] [--provider-arm DS|GM]")
+		fmt.Fprintln(stderr, "The default route is ask. The structured responses route requires --snapshot.")
+		fmt.Fprintln(stderr, "The structured arm runs POST /v1/agent/responses, the successor to POST /v1/agent/answer, deprecated since 2026-12-11.")
 		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask, the successor to /v1/agent/ask/stream.")
 		fmt.Fprintln(stderr, "/v1/agent/ask/stream has been deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive days without recorded calls on every gkg box.")
 		fs.PrintDefaults()
@@ -123,11 +123,15 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.runID, "run-id", "", "run ID for ledger accounting")
 	fs.StringVar(&opt.allotment, "allotment", "", "run allotment in USD")
 	fs.StringVar(&opt.only, "only", "", "comma-separated ask IDs")
-	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask, answer or responses)")
+	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask or responses)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if opt.route == "answer" {
+		fmt.Fprintln(stderr, "gkg eval-agent: --route answer was retired; use --route responses")
 		return 2
 	}
 	if fs.NArg() != 0 || opt.questions == "" || opt.out == "" || opt.arm == "" || opt.route == "" ||
@@ -159,9 +163,9 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	switch opt.route {
 	case "":
 		opt.route = evalAskRoute
-	case evalAskRoute, evalAnswerRoute, evalResponsesRoute:
+	case evalAskRoute, evalResponsesRoute:
 	default:
-		return fail(errors.New("route must be ask, answer or responses"))
+		return fail(errors.New("route must be ask or responses"))
 	}
 	if opt.family != "A" && opt.family != "S" {
 		return fail(errors.New("family must be A or S"))
@@ -193,7 +197,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		return fail(errors.New("--snapshot is required for structured answer routes, named arms and read overrides"))
 	}
 	if opt.validRows != "" && !structured {
-		return fail(errors.New("--valid-rows requires --route answer or --route responses"))
+		return fail(errors.New("--valid-rows requires --route responses"))
 	}
 	if opt.validSubset != "" && opt.validRows == "" {
 		return fail(errors.New("--valid-subset requires --valid-rows"))
@@ -326,11 +330,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		var answerErr error
 		var stopAfterAppend bool
 		if structured {
-			handler := server.AnswerHandler()
-			if opt.route == evalResponsesRoute {
-				handler = server.ResponsesHandler()
-			}
-			answer, err := evalAgentAnswerRow(ctx, handler, transport, q, metadata)
+			answer, err := evalAgentAnswerRow(ctx, server.ResponsesHandler(), transport, q, metadata)
 			row, answerErr = answer, err
 		} else {
 			row, stopAfterAppend = evalAgentAskRow(ctx, server, transport, q, metadata)
@@ -411,13 +411,9 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 	started := time.Now()
 	var observation agent.EvalObservation
 	ctx = withEvalAgentRequest(ctx, q.id, &observation)
-	route, path, contract := evalAnswerRoute, "/v1/agent/answer", "gkg-answer/1"
-	if q.route == evalResponsesRoute {
-		route, path, contract = evalResponsesRoute, api.ResponsesPath, "gkg-answer/2"
-	}
-	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: route,
+	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
 		VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(q.answer))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.ResponsesPath, bytes.NewReader(q.answer))
 	if err != nil {
 		row.ErrorClass = "request"
 		return row, err
@@ -439,7 +435,6 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 	var response struct {
 		Contract string   `json:"contract"`
 		Error    string   `json:"error"`
-		Complete *bool    `json:"complete"`
 		Status   string   `json:"status"`
 		Warnings []string `json:"warnings"`
 	}
@@ -447,7 +442,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 		row.ErrorClass, row.ResponseText = "decode", w.String()
 	} else {
 		row.Response = w.Bytes()
-		if w.status < 400 && (response.Contract != contract || route == evalResponsesRoute &&
+		if w.status < 400 && (response.Contract != evalResponsesContract ||
 			response.Status != "completed" && response.Status != "incomplete" && response.Status != "failed") {
 			row.ErrorClass = "decode"
 		}
@@ -469,8 +464,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 		if row.ErrorClass == "" {
 			row.ErrorClass = "http"
 		}
-	} else if w.status == http.StatusOK && (response.Complete != nil && !*response.Complete ||
-		response.Status == "incomplete" || response.Status == "failed") {
+	} else if w.status == http.StatusOK && (response.Status == "incomplete" || response.Status == "failed") {
 		row.ErrorClass = "incomplete"
 		for _, outcome := range []string{"final_turn_failed", "no_answer", "truncated"} {
 			if slices.Contains(response.Warnings, outcome) {
@@ -512,11 +506,9 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	ids := make(map[string]bool)
 	selectID := func(id string) bool { return len(onlyIDs) == 0 || selected[id] }
 	err = scanEvalJSONL(f, func(raw []byte) error {
-		if opt.route == evalAnswerRoute || opt.route == evalResponsesRoute {
+		if opt.route == evalResponsesRoute {
 			var row struct {
-				ID              string           `json:"id"`
-				Generation      *json.RawMessage `json:"generation"`
-				ReasoningEffort *json.RawMessage `json:"reasoning_effort"`
+				ID string `json:"id"`
 			}
 			if err := json.Unmarshal(raw, &row); err != nil {
 				return err
@@ -527,19 +519,11 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 			ids[row.ID] = true
 			if selectID(row.ID) {
 				// The production handler owns request decoding and validation.
-				payload := bytes.TrimSuffix(raw, []byte("\n"))
-				if opt.route == evalResponsesRoute {
-					var err error
-					payload, err = evalResponsesPayload(payload)
-					if err != nil {
-						return err
-					}
-				} else if row.Generation == nil && row.ReasoningEffort != nil {
-					// The legacy alias supplies generation for missing or null values.
-					end := bytes.LastIndexByte(payload, '}')
-					payload = slices.Concat(payload[:end], []byte(`,"generation":{"reasoning_effort":`), *row.ReasoningEffort, []byte("}"), payload[end:])
+				payload, err := evalResponsesPayload(raw)
+				if err != nil {
+					return err
 				}
-				questions = append(questions, evalAgentQuestion{id: row.ID, route: opt.route, answer: payload})
+				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload})
 			}
 			return nil
 		}

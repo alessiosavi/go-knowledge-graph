@@ -268,11 +268,16 @@ func (p *probe) answer(wafText string, agentTimeout time.Duration) {
 		}
 		return encode(request)
 	}
+	checkDeprecation := func(name string, r response) {
+		expect(r.headers.Get("Deprecation") == "true" && r.headers.Get("Link") == `</v1/agent/responses>; rel="successor-version"`,
+			fmt.Sprintf("%s deprecation headers (HTTP %d)", name, r.code))
+	}
 	checkAnswer := func(name string, r response) {
 		var answer map[string]any
 		ok := r.code == http.StatusOK && json.Unmarshal(r.body, &answer) == nil &&
 			answer["contract"] == "gkg-answer/1" && answer["complete"] == true && answer["summary"] == offlineStubSummary
 		expect(ok, fmt.Sprintf("%s (HTTP %d, contract gkg-answer/1, complete=true, stub summary)", name, r.code))
+		checkDeprecation(name, r)
 	}
 	checkAnswer("answer-auth-ok", p.request(http.MethodPost, path, "auth.curl", body(wafText, turn{"user", wafText})))
 
@@ -289,6 +294,7 @@ func (p *probe) answer(wafText string, agentTimeout time.Duration) {
 		panic(fmt.Sprintf("answer-timeout (HTTP %d after %s, agent deadline %s)", r.code, elapsed.Round(time.Millisecond), agentTimeout))
 	}
 	expect(r.code == http.StatusGatewayTimeout && object(r.body)["error"] == "agent_timeout", fmt.Sprintf("answer-timeout (HTTP %d, agent_timeout, deadline wait observed)", r.code))
+	checkDeprecation("answer-timeout", r)
 
 	checkAnswer("answer-history-sixth-turn", p.request(http.MethodPost, path, "auth.curl", body(question,
 		turn{"user", "What is in the catalog?"}, turn{"assistant", "There is a document."},
@@ -307,6 +313,7 @@ func (p *probe) answer(wafText string, agentTimeout time.Duration) {
 	var rejection map[string]any
 	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
 	expect(ok, fmt.Sprintf("answer-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
+	checkDeprecation("answer-context-product-ids", r)
 	p.check("answer fixture DELETE", "DELETE", documentPath, nil, http.StatusOK)
 }
 
