@@ -52,6 +52,10 @@ func BackupSQLite(ctx context.Context, source, out string) error {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
+	// SQLite accepts an INTO target that does not exist or is an empty file
+	// (https://sqlite.org/lang_vacuum.html#vacuuminto); CreateTemp reserves a
+	// unique empty 0600 file in the destination directory, and VACUUM INTO
+	// writes into that same inode, so temp.Sync below syncs the export.
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", temp.Name()); err != nil {
 		return err
 	}
