@@ -164,7 +164,7 @@ func TestResponsesCallerProductJourneys(t *testing.T) {
 				if !tc.named {
 					rules = append(rules, "mark every fitting product you opened")
 					if !final {
-						rules = append(rules, "open every potentially fitting hit up to 10 or until the tool budget runs out")
+						rules = append(rules, "open every product hit that may fit, up to 10.")
 					}
 				} else if !final {
 					rules = append(rules, "Find and open each named or referenced product")
@@ -209,7 +209,7 @@ func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	cfg := enabledCfg("http://mock.invalid")
 	cfg.Agent.AnswerNamedProducts = true
 	cfg.ProductText.Search = true
-	cfg.Agent.CompactTokens = 4566 // 13,698 bytes at the cold estimate.
+	cfg.Agent.CompactTokens = 4831 // 14,493 bytes at the cold estimate.
 	store := answerJourneyProductDetailsStore()
 	store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
 		return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
