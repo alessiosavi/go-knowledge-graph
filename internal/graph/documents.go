@@ -1050,9 +1050,12 @@ func parseTime(s string) time.Time {
 	return t
 }
 
+// ChunkDocumentTitleCap bounds titles read with a chunk neighbourhood.
+const ChunkDocumentTitleCap = 512
+
 // ChunkNeighbourhood returns the requested chunk followed separately by its
 // same-document neighbours within n sequence positions, ordered by sequence.
-// Populates ID, DocID, Seq, Text, Domain and the owning document's date and origin.
+// Populates ID, DocID, Seq, Text, Domain and the owning document's title, date and date origin.
 // A missing center returns ErrNotFound.
 func (s *Store) ChunkNeighbourhood(ctx context.Context, id string, n int) (center Chunk, around []Chunk, err error) {
 	recs, err := s.runRead(ctx, `
@@ -1061,8 +1064,11 @@ OPTIONAL MATCH (d:Document {id: c.doc_id})
 OPTIONAL MATCH (d)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE ch.seq >= c.seq - $n AND ch.seq <= c.seq + $n AND ch.id <> c.id
 RETURN c.id AS center_id, c.doc_id AS center_doc_id, c.seq AS center_seq, c.text AS center_text, c.domain AS center_domain,
-       ch.id AS id, ch.doc_id AS doc_id, ch.seq AS seq, ch.text AS text, ch.domain AS domain, `+documentDateColumns("d")+`
-ORDER BY ch.seq`, map[string]any{"id": id, "n": n})
+       ch.id AS id, ch.doc_id AS doc_id, ch.seq AS seq, ch.text AS text, ch.domain AS domain,
+       CASE WHEN coalesce(d.domain, '') = coalesce(c.domain, '')
+            THEN substring(coalesce(d.title, ''), 0, $titleLimit) ELSE '' END AS document_title,
+       `+documentDateColumns("d")+`
+ORDER BY ch.seq`, map[string]any{"id": id, "n": n, "titleLimit": ChunkDocumentTitleCap})
 	if err != nil {
 		return Chunk{}, nil, fmt.Errorf("graph: chunk neighbourhood %s: %w", id, err)
 	}
@@ -1073,6 +1079,7 @@ ORDER BY ch.seq`, map[string]any{"id": id, "n": n})
 		ID: getString(recs[0], "center_id"), DocID: getString(recs[0], "center_doc_id"),
 		Seq: getInt(recs[0], "center_seq"), Text: getString(recs[0], "center_text"), Domain: getString(recs[0], "center_domain"),
 	}
+	center.DocumentTitle = getString(recs[0], "document_title")
 	center.DocumentDate, center.DocumentDateSource = recordDocumentDate(recs[0])
 	around = []Chunk{}
 	for _, r := range recs {
@@ -1080,7 +1087,7 @@ ORDER BY ch.seq`, map[string]any{"id": id, "n": n})
 			around = append(around, Chunk{
 				ID: getString(r, "id"), DocID: getString(r, "doc_id"),
 				Seq: getInt(r, "seq"), Text: getString(r, "text"), Domain: getString(r, "domain"),
-				DocumentDate: center.DocumentDate, DocumentDateSource: center.DocumentDateSource,
+				DocumentTitle: center.DocumentTitle, DocumentDate: center.DocumentDate, DocumentDateSource: center.DocumentDateSource,
 			})
 		}
 	}

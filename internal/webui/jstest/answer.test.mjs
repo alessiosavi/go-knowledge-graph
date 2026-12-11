@@ -174,6 +174,9 @@ test("text ask shows tool labels, keeps diagnostics collapsed, and downloads the
       await setImmediate();
       assert.equal(deepText(list), label);
       assert.equal(tags(list, "pre").length, 0);
+      frame("delta", { text: answer });
+      await setImmediate();
+      assert.equal(deepText(get(p, "ask-answer")), "");
       frame("done", response);
       controller.close();
       await setImmediate();
@@ -189,10 +192,40 @@ test("text ask shows tool labels, keeps diagnostics collapsed, and downloads the
       .every((node) => !deepText(node).includes(id))));
     assert.ok(raw.every((node) => !node.open && deepText(node.children[0]) === "Raw data"));
     assert.ok(tags(list, "pre").every((node) => raw.includes(node.parentNode)));
+    raw[0].open = true;
+    raw[0].dispatch("toggle");
     assert.match(deepText(raw[0]), /"arguments".*"result"/s);
     assert.match(deepText(raw[0]), /dentalica\.com:4611686018427388053/);
     assert.equal(await resolveObjectURL(get(p, "ask-download").href).text(), answer);
   }
+});
+
+test("raw evidence shows a bounded preview and serializes the payload on open", async () => {
+  const p = await page(undefined, { ...status, stream: false }, domains);
+  const large = "<strong>Example</strong>" + "A".repeat(256 * 1024);
+  let serialized = 0;
+  const result = { rows: [[large]], toJSON() {
+    serialized++;
+    return { rows: this.rows };
+  } };
+  const response = { answer: "The query returned a row.", evidence: [
+    { tool: "cypher", label: "<em>Querying the graph</em>", arguments: { query: "RETURN example" }, result },
+  ] };
+  p.replies.set("/v1/agent/ask", () => ({ ok: true, json: async () => response }));
+  await ask(p);
+  const evidence = get(p, "ask-evidence");
+  const raw = tags(evidence, "details")[0];
+  assert.equal(evidence.children[0].children[0].textContent, "<em>Querying the graph</em>");
+  assert.ok(deepText(raw).length < 2048);
+  assert.equal(serialized, 0);
+  raw.open = true;
+  raw.dispatch("toggle");
+  assert.equal(serialized, 1);
+  assert.equal(JSON.parse(raw.children[1].textContent).result.rows[0][0], large);
+  assert.equal(p.innerHTMLWrites.length, 0);
+  raw.open = false;
+  raw.dispatch("toggle");
+  assert.ok(deepText(raw).length < 2048);
 });
 
 test("leaving structured mode restores All domains for text and re-entering auto-selects again", async () => {

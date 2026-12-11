@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
@@ -109,7 +110,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				outcome.label = toolLabel(call.Tool, call.Arguments, call.Refused != "")
 			}
 			if emit != nil {
-				emitErr = emit(streamEvent{Kind: "tool", Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), firstInStep: call.Call == 1})
+				emitErr = emit(streamEvent{Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), firstInStep: call.Call == 1})
 				if emitErr != nil {
 					stoppedAt = call.Call - 1
 					batch = batch[:i]
@@ -201,7 +202,7 @@ func toolLabel(tool, arguments string, refused bool) string {
 	case "search":
 		var args struct{ Query string }
 		if json.Unmarshal([]byte(arguments), &args) == nil {
-			if query := projectPlainAnswer(args.Query); query != "" {
+			if query := strings.TrimSpace(args.Query); query != "" {
 				return "Searching the catalogue: " + query
 			}
 		}

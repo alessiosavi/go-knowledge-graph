@@ -23,14 +23,13 @@ const streamEventsBuf = 64
 
 // StreamHandler serves POST /v1/agent/ask/stream: one question, one bounded
 // read-only agent run, rendered as Server-Sent Events — `tool` when a call
-// is about to execute, `delta` fragments of the answer, `done` with the
-// full AskResponse (the authoritative payload), `error` classified — plus a
+// is about to execute, a single final `delta` with the projected answer,
+// `done` with the full AskResponse, and a classified `error` — plus a
 // periodic `: ping` heartbeat. The ask runs in one goroutine feeding an
 // event channel; this handler owns the response writer and serializes
 // events and heartbeats through one select loop, stopping on
 // request-context cancellation. Mount it behind the REST bearer policy like
-// the MCP endpoint; a disabled agent answers 501 before any SSE byte. With
-// streaming off the endpoint stays SSE but emits tool and done events only.
+// the MCP endpoint; a disabled agent answers 501 before any SSE byte.
 func (s *Server) StreamHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, log := s.startHTTPAsk(w, r, obs.AgentRouteAskStream)
@@ -114,7 +113,7 @@ func (s *Server) StreamHandler() http.Handler {
 					return ctx.Err()
 				}
 			}
-			resp, err := s.runWithEvents(ctx, req, askEvents{tool: emit, delta: emit})
+			resp, err := s.runWithEvents(ctx, req, askEvents{tool: emit, stream: true})
 			select {
 			case done <- askResult{resp: resp, err: err}:
 				// The handler owns the terminal log after receiving the result.
@@ -140,7 +139,7 @@ func (s *Server) StreamHandler() http.Handler {
 					return
 				}
 			case ev := <-events:
-				if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
+				if askErr = writeEvent("tool", ev); askErr != nil {
 					return
 				}
 			case res := <-done:
@@ -150,7 +149,7 @@ func (s *Server) StreamHandler() http.Handler {
 				for {
 					select {
 					case ev := <-events:
-						if askErr = writeEvent(ev.Kind, eventPayload(ev)); askErr != nil {
+						if askErr = writeEvent("tool", ev); askErr != nil {
 							return
 						}
 					default:
@@ -161,7 +160,10 @@ func (s *Server) StreamHandler() http.Handler {
 								askErr = res.err
 							}
 						} else {
-							askErr = writeEvent("done", res.resp)
+							askErr = writeEvent("delta", map[string]string{"text": res.resp.Answer})
+							if askErr == nil {
+								askErr = writeEvent("done", res.resp)
+							}
 							if askErr == nil {
 								// A client gone before the terminal frame did not receive it.
 								askErr = r.Context().Err()
@@ -173,14 +175,6 @@ func (s *Server) StreamHandler() http.Handler {
 			}
 		}
 	})
-}
-
-// eventPayload shapes one streamEvent for its SSE frame.
-func eventPayload(ev streamEvent) any {
-	if ev.Kind == "tool" {
-		return map[string]any{"name": ev.Tool, "arguments": ev.Arguments, "label": ev.Label}
-	}
-	return map[string]any{"text": ev.Text}
 }
 
 // classifyStreamError maps an ask failure onto the SSE error event,

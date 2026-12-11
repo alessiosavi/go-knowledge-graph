@@ -708,6 +708,26 @@
     }
   }
 
+  function rawEvidence(item) {
+    function preview(value) {
+      if (typeof value === "string") return value.length > 200 ? value.slice(0, 200) + "…" : value;
+      if (Array.isArray(value)) return `${value.length} items`;
+      if (!value || typeof value !== "object") return String(value ?? "—");
+      const keys = Object.keys(value);
+      const shown = keys.slice(0, 6).map((key) => key.length > 60 ? key.slice(0, 60) + "…" : key);
+      return shown.join(", ") + (keys.length > shown.length ? ", …" : "");
+    }
+    const raw = el("details");
+    const payload = { arguments: item.arguments, result: item.result };
+    const short = `Arguments\n${preview(payload.arguments)}\nResult\n${preview(payload.result)}`;
+    const body = el("pre", null, short);
+    raw.append(el("summary", null, "Raw data"), body);
+    raw.addEventListener("toggle", () => {
+      body.textContent = raw.open ? JSON.stringify(payload, null, 2) : short;
+    });
+    return raw;
+  }
+
   function renderAnswer(res) {
     // The server projects this Markdown before rendering the HTML or sending either field.
     setAnswerDownload(res.answer);
@@ -725,12 +745,7 @@
     const evidence = res.evidence || [];
     for (const item of evidence) {
       const li = toolEventRow(item);
-      const raw = el("details");
-      raw.append(el("summary", null, "Raw data"), el("pre", null, JSON.stringify({
-        arguments: item.arguments,
-        result: item.result,
-      }, null, 2)));
-      li.append(...evidenceDetails(item), raw);
+      li.append(...evidenceDetails(item), rawEvidence(item));
       list.append(li);
     }
     if (evidence.length) {
@@ -808,9 +823,7 @@
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const answer = $("ask-answer");
     const evidence = $("ask-evidence");
-    let answerNode = null;
     let buffer = "";
     let done = null;
     for (;;) {
@@ -831,13 +844,7 @@
         buffer = buffer.slice(idx + 2);
         const ev = parseSSEFrame(frame);
         if (!ev || done) continue;
-        if (ev.name === "delta") {
-          if (!answerNode) {
-            answerNode = el("p", "answer");
-            answer.replaceChildren(answerNode);
-          }
-          answerNode.textContent += (ev.data && ev.data.text) || "";
-        } else if (ev.name === "tool") {
+        if (ev.name === "tool") {
           evidence.append(toolEventRow(ev.data));
         } else if (ev.name === "done") {
           done = ev.data;

@@ -39,7 +39,9 @@ Send a required `question` and optionally a `domain` slug. The response text
 contains the reader-facing Markdown. `structuredContent` contains `answer`
 and `steps` (tool-requesting model turns). Set `include_evidence: true` to
 add evidence to `structuredContent` within a 32 KiB JSON budget. A `truncated`
-flag marks a shortened evidence list or item.
+flag marks a shortened evidence list or item. Clients that previously parsed
+JSON from `content[0].text` must read `structuredContent`. Use `content[0].text`
+for the projected Markdown.
 Shortened results can be JSON string previews. An answer that exhausts the
 budget is returned in full with `truncated: true` and no evidence. A client
 that sends a progress token receives one tool-name update per step. Progress

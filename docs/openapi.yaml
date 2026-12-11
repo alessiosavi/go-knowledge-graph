@@ -1187,8 +1187,9 @@ paths:
         under the byte budget. Continuation uses the same filters and effective
         limit. The agent's get_product defaults with_mentions to true and
         returns exact identifier matches in passages from done documents.
-        The agent's get_chunks defaults with_products to true and includes
-        products linked to each chunk's done document as well as exact
+        Plain Ask's get_chunks includes the owning document title in document_title
+        when available, capped at 512 UTF-8 bytes. It defaults with_products to
+        true and includes products linked to each chunk's done document and exact
         identifier matches. Document-linked products appear first. Both
         sources count toward products_total after deduplication and before
         products_limit. Each document contributes up to 50 URL owners across
@@ -1529,14 +1530,14 @@ paths:
         acquisition can return JSON errors before SSE headers are sent. Once the response
         starts, HTTP status stays 200, including agent/provider errors.
         Each named event has a JSON data payload. `tool` has name, arguments and
-        a human-readable label. `delta` has projected answer text, `done` has the authoritative full AgentAnswer (including
-        answer_html when present), and `error` has error and detail. A terminal
+        a human-readable label. On success, one `delta` carries the complete
+        projected answer text immediately before `done`, which has the authoritative
+        full AgentAnswer (including answer_html when present). `error` has error and detail. A terminal
         error is `agent_timeout` for deadline expiry, `auth_permanent` or
         `auth_transient` for a GCP auth failure, or `agent_error` for other failures.
         The stream sends `: ping` comment heartbeats every 15 seconds and stops
-        on disconnect. With provider streaming off it remains SSE and sends tool
-        and done events only, plus heartbeats or a terminal error. Clients should
-        replace accumulated delta text with the authoritative done answer.
+        on disconnect. The event sequence is the same when provider streaming is off.
+        Clients should use the authoritative done answer.
         Domain scope is enforced exactly as on the JSON ask endpoint.
       requestBody:
         $ref: "#/components/requestBodies/AskQuestion"

@@ -135,8 +135,11 @@ test("ask renders product and search evidence titles with graph IDs under Raw da
   await p.fire("ask-form", "submit");
   const [products, search] = p.elements.get("ask-evidence").children;
   assert.equal(products.children[1].textContent, "Blue Widget");
-  assert.equal(products.children[2].tag, "details");
-  assert.match(products.children[2].children[1].textContent, /p-1/);
+  const raw = products.children[2];
+  assert.equal(raw.tag, "details");
+  raw.open = true;
+  raw.dispatch("toggle");
+  assert.match(raw.children[1].textContent, /p-1/);
   assert.equal(search.children[1].children[0].tag, "a");
   assert.equal(search.children[1].children[0].textContent, "Widget Maker");
 });
@@ -154,6 +157,10 @@ test("ask summarizes product and feature results and retains their raw data", as
   const [product, features] = p.elements.get("ask-evidence").children;
   assert.equal(product.children[1].textContent, "Blue Widget");
   assert.equal(features.children[1].textContent, "1 feature");
+  for (const row of [product, features]) {
+    row.children[2].open = true;
+    row.children[2].dispatch("toggle");
+  }
   assert.deepEqual(JSON.parse(product.children[2].children[1].textContent).result, detail);
   assert.deepEqual(JSON.parse(features.children[2].children[1].textContent).result, listing);
 });
@@ -181,7 +188,7 @@ for (const stream of [false, true]) {
       let finish;
       const body = new ReadableStream({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode(frame("delta", { text: "partial" })));
+          controller.enqueue(new TextEncoder().encode(frame("delta", { text: markdown })));
           finish = () => {
             controller.enqueue(new TextEncoder().encode(frame("done", complete)));
             controller.close();
@@ -191,7 +198,7 @@ for (const stream of [false, true]) {
       p.replies.set(path, () => ({ ok: true, body }));
       await p.fire("ask-form", "submit");
       assert.ok(download.hidden);
-      assert.equal(get("ask-answer").children[0].textContent, "partial");
+      assert.equal(get("ask-answer").children.length, 0);
       finish();
       await setImmediate();
     } else {

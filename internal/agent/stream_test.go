@@ -59,7 +59,7 @@ func postStream(t *testing.T, h http.Handler, question string) *httptest.Respons
 
 // TestStreamHandlerFramingAndDone drives one full ask through the stream
 // handler: a streamed tool-call turn, the executed tool event, streamed
-// answer deltas, and the authoritative done payload.
+// one final answer delta, and the authoritative done payload.
 func TestStreamHandlerFramingAndDone(t *testing.T) {
 	fx := newAgentFixture(t)
 	stub := newLLMStub(t)
@@ -125,8 +125,8 @@ func TestStreamHandlerFramingAndDone(t *testing.T) {
 	if toolPayload.Name != "search" || !strings.Contains(string(toolPayload.Arguments), fx.token) {
 		t.Errorf("tool event = %s, want the search call with the fixture query", toolEvent.data)
 	}
-	if strings.Join(deltas, "") != "done answer" {
-		t.Errorf("deltas = %q, want the streamed answer fragments", deltas)
+	if len(deltas) != 1 || deltas[0] != "done answer" {
+		t.Errorf("deltas = %q, want one final delta", deltas)
 	}
 	if doneEvent == nil {
 		t.Fatalf("no done event in %+v", events)
@@ -334,24 +334,16 @@ func TestStreamHandlerStreamFlagOff(t *testing.T) {
 
 	rr := postStream(t, s.StreamHandler(), "q "+fx.token)
 	events := parseSSE(t, rr.Body.String())
-	var doneEvent *sseEvent
-	for i := range events {
-		if events[i].name == "delta" {
-			t.Errorf("delta event with streaming off: %+v", events[i])
-		}
-		if events[i].name == "tool" {
-			// Tool events stay regardless of provider streaming.
-		}
-		if events[i].name == "done" {
-			doneEvent = &events[i]
-		}
+	if len(events) != 3 || events[0].name != "tool" || events[1].name != "delta" || events[2].name != "done" {
+		t.Fatalf("events = %+v, want tool, delta, done with provider streaming off", events)
 	}
-	if doneEvent == nil {
-		t.Fatalf("no done event in %+v", events)
+	var delta struct{ Text string }
+	if err := json.Unmarshal([]byte(events[1].data), &delta); err != nil || delta.Text != "plain answer" {
+		t.Fatalf("delta = %+v, err = %v, want plain answer", delta, err)
 	}
 	var resp AskResponse
-	if err := json.Unmarshal([]byte(doneEvent.data), &resp); err != nil {
-		t.Fatalf("done payload %q: %v", doneEvent.data, err)
+	if err := json.Unmarshal([]byte(events[2].data), &resp); err != nil {
+		t.Fatalf("done payload %q: %v", events[2].data, err)
 	}
 	if resp.Answer != "plain answer" {
 		t.Errorf("done answer = %q, want the non-streamed reply", resp.Answer)
@@ -364,7 +356,6 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 		final        []string
 		wantAnswer   string
 		wantHTML     string
-		wantDeltas   string
 		wantRequests int
 	}{
 		{
@@ -372,7 +363,6 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 			final:        []string{sseContent("## Budget answer\n\n"), sseContent("**Gathered evidence.**"), sseFinish("stop"), sseDone},
 			wantAnswer:   "## Budget answer\n\n**Gathered evidence.**",
 			wantHTML:     "<h2>Budget answer</h2>\n<p><strong>Gathered evidence.</strong></p>\n",
-			wantDeltas:   "## Budget answer\n\n**Gathered evidence.**",
 			wantRequests: 3,
 		},
 		{
@@ -427,8 +417,8 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 					t.Errorf("unexpected error event: %s", ev.data)
 				}
 			}
-			if strings.Join(deltas, "") != tc.wantDeltas {
-				t.Errorf("deltas = %q, want %q", deltas, tc.wantDeltas)
+			if len(deltas) != 1 || deltas[0] != tc.wantAnswer {
+				t.Errorf("deltas = %q, want one delta with %q", deltas, tc.wantAnswer)
 			}
 			last := events[len(events)-1]
 			if last.name != "done" || doneCount != 1 {

@@ -463,15 +463,17 @@ Prefer `ask` for natural-language questions. Pass `question` and optionally
 `domain` to get the Markdown answer as text and `answer` and `steps` in
 `structuredContent`. Each call uses the server's LLM budget and the agent
 timeout. Request `include_evidence: true` to add evidence within a 32 KiB
-budget for `structuredContent`.
+budget for `structuredContent`. Clients that previously parsed JSON from
+`content[0].text` must read `structuredContent`. Use `content[0].text` for the
+projected Markdown.
 `truncated: true` means evidence was shortened or omitted. An answer that
 exhausts the budget is returned in full with no evidence.
 Use `search`, `get_entity`, `get_chunks`, and `traverse` for targeted lookups.
 
-`get_chunks` includes `document_date` and `document_date_source` for each
-returned center or neighbour with an owning document, including center-only
-reads. It returns up to 4 KiB of text per chunk. The 24 KiB response budget may
-omit chunks, including neighbours, whose IDs are listed in
+`get_chunks` includes `document_title`, `document_date`, and `document_date_source`
+when available for each returned center or neighbour with an owning document.
+The title is capped at 512 UTF-8 bytes. A chunk carries up to 4 KiB of text.
+The 24 KiB response budget may omit chunks, including neighbours, whose IDs are listed in
 `meta.omitted_for_budget`.
 
 `get_chunks` accepts `with_products: true` to list products linked to each
@@ -603,11 +605,11 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 
 **Streaming** (default on) extends the same answer with live progress: the
 panel consumes `POST /v1/agent/ask/stream`, an SSE surface emitting `tool`
-events when a read-only call is about to run, `delta` fragments of the
-reader-facing answer, and one authoritative `done` event with
-the same `{"answer","answer_html","evidence","steps"}` payload (`error` events are
-classified). It disables proxy buffering (`X-Accel-Buffering: no`) and
-sends a `: ping` heartbeat every ~15s. With GCP auth, the stream obtains its first
+events when a read-only call is about to run. On success a single `delta`
+carries the complete reader-facing answer immediately before the authoritative
+`done` event with the same `{"answer","answer_html","evidence","steps"}` payload
+(`error` events are classified). The stream disables proxy buffering
+(`X-Accel-Buffering: no`) and sends a `: ping` heartbeat every ~15s. With GCP auth, the stream obtains its first
 token before sending SSE headers. Token acquisition failure at that point returns
 JSON with HTTP 502. Once streaming starts, authentication failures arrive as
 `error` events. JSON asks return HTTP 502 for authentication failures. Both
@@ -625,12 +627,10 @@ curl -N -s localhost:8080/v1/agent/ask/stream -H 'Content-Type: application/json
 `GET /v1/agent/status` reports the capability as
 `{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]}}`
 for that deployment. An empty `reasoning_efforts` list disables that control. With `GKG_AGENT_STREAM=false` the stream
-endpoint still answers — SSE framing, tool and done events only, no deltas —
-and the panel uses the JSON endpoint; a provider that does not actually
-stream is detected automatically (with default generation settings the
-agent falls back to non-streamed answers for the process lifetime; an ask
-with explicit generation settings negotiates its own fallback and does not
-change what later asks remember).
+endpoint still sends the same SSE events and the panel uses the JSON endpoint.
+The agent detects providers that cannot stream. With default generation settings
+it remembers the fallback to non-streamed answers for the process lifetime.
+An ask with explicit generation settings negotiates its own fallback for that ask.
 
 Each ask is independent (no chat memory) and bounded:
 `GKG_AGENT_MAX_STEPS` model turns that request tools (default 6, hard cap

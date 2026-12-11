@@ -158,7 +158,7 @@ func TestHTTPMCPAskRunsAgent(t *testing.T) {
 				{"id":"three","type":"function","function":{"name":"get_chunks","arguments":"{\"ids\":[\"ada-c0\"]}"}}
 			]}}]}`)
 		case 3:
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"**Ada Lovelace.** [[0123456789abcdef0123456789abcdef]]"}}]}`)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"**Ada Lovelace.** [[ada-c0]]"}}]}`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}

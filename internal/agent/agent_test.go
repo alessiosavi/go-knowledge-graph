@@ -550,7 +550,7 @@ func TestContentOnlyHybrid(t *testing.T) {
 	}
 	found := false
 	for _, ev := range events {
-		if ev.Kind == "tool" && ev.Tool == "search" {
+		if ev.Tool == "search" {
 			found = true
 		}
 	}
@@ -661,13 +661,7 @@ func TestToolsRejectedStreamingStaysOn(t *testing.T) {
 	stub.withStream(sseContent("Final "), sseContent("answer."), sseFinish("stop"), sseDone)
 	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.Stream = true })
 
-	var deltas []string
-	resp, err := s.run(context.Background(), "q "+fx.token, func(ev streamEvent) error {
-		if ev.Kind == "delta" {
-			deltas = append(deltas, ev.Text)
-		}
-		return nil
-	})
+	resp, err := s.run(context.Background(), "q "+fx.token, noopEmit)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -682,9 +676,6 @@ func TestToolsRejectedStreamingStaysOn(t *testing.T) {
 	}
 	if _, ok := stub.requests[3]["tools"]; ok {
 		t.Error("final request must not send tools")
-	}
-	if strings.Join(deltas, "") != resp.Answer {
-		t.Errorf("deltas = %q, want %q", deltas, resp.Answer)
 	}
 	if unsupported, _ := s.llm.streamState(); unsupported {
 		t.Error("streamUnsupported = true, want false after both requests rejected tools")
@@ -828,18 +819,14 @@ func TestPlanFinalCallStreams(t *testing.T) {
 	stub.withStream(sseContent("Final "), sseContent("answer."), sseFinish("stop"), sseDone)
 	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.Stream = true })
 
-	var deltas []string
 	toolSeen := false
 	emit := func(ev streamEvent) error {
-		if ev.Kind == "delta" {
-			deltas = append(deltas, ev.Text)
-		}
-		if ev.Kind == "tool" && ev.Tool == "search" {
+		if ev.Tool == "search" {
 			toolSeen = true
 		}
 		return nil
 	}
-	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q " + fx.token}, askEvents{tool: emit, delta: emit})
+	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q " + fx.token}, askEvents{tool: emit, stream: true})
 	if err != nil {
 		t.Fatalf("askWithPlan: %v", err)
 	}
@@ -848,9 +835,6 @@ func TestPlanFinalCallStreams(t *testing.T) {
 	}
 	if resp.Answer != "Final answer." {
 		t.Errorf("Answer = %q, want the streamed assembly", resp.Answer)
-	}
-	if strings.Join(deltas, "") != resp.Answer {
-		t.Errorf("deltas = %q, want %q", deltas, resp.Answer)
 	}
 	if len(stub.requests) != 2 || stub.requests[1]["stream"] != true {
 		t.Errorf("requests = %v, want [plan(plain), final(stream)]", streamFlags(stub))
@@ -878,7 +862,7 @@ func (s *Server) ask(ctx context.Context, question string) (AskResponse, error) 
 }
 
 func (s *Server) run(ctx context.Context, question string, emit func(streamEvent) error) (AskResponse, error) {
-	return s.runWithEvents(ctx, AskRequest{Question: question}, askEvents{tool: emit, delta: emit})
+	return s.runWithEvents(ctx, AskRequest{Question: question}, askEvents{tool: emit, stream: emit != nil})
 }
 
 // A bare product code must route to find_products on an identifier feature,
