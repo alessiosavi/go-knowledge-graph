@@ -622,8 +622,11 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 		}
 		if response := answer.responses; err != nil && response != nil &&
 			response.conversation != nil && response.conversation.parent != nil {
-			if errors.Is(err, errResponseTokenBudget) && response.conversation.checkpoint != nil {
-				return AskResponse{}, errCompactionFailed
+			if response.conversation.checkpoint != nil {
+				if errors.Is(err, errResponseTokenBudget) {
+					return AskResponse{}, errCompactionFailed
+				}
+				return AskResponse{}, err
 			}
 			if response.providerCalls == 0 {
 				return AskResponse{}, err

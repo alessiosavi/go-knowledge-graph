@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -347,13 +349,141 @@ func TestReviewCompactionMidWindowFailureAtomic(t *testing.T) {
 	}
 }
 
-func TestReviewSummaryProseBypassesLedger(t *testing.T) {
-	s, _ := compactionReviewServer(t, nil)
+func TestReviewCompactionPreservesSummaryProse(t *testing.T) {
+	const constraint = "  Budget:€50, size:XL, aspect ratio 16:9.  "
+	// lampA exists in the simulated catalogue, but the replay never saw it.
+	const goal = "Compare " + lampA
 	const invalidID = "shop.example:outside-the-ledger"
-	_, encoded, err := s.validatedSummary(chatReply{
-		Content: `{"goals":["Compare ` + invalidID + `"],"constraints":["max EUR 50"],"product_ids":["` + invalidID + `"]}`,
-	}, nil, nil, 1000)
-	if err != nil || strings.Contains(string(encoded), invalidID) || !strings.Contains(string(encoded), "max EUR 50") {
-		t.Fatalf("want budget preserved and unvalidated ID removed: %s (%v)", encoded, err)
+	var finalInput string
+	s, _ := compactionReviewServer(t, func(req chatRequest, _ int) string {
+		if strings.Contains(req.Messages[0].Content, "Summarize the conversation") {
+			return fmt.Sprintf(`{"goals":[%q],"constraints":[%q],"product_ids":[%q]}`, goal, constraint, invalidID)
+		}
+		finalInput = req.Messages[1].Content
+		return "An answer mentioning [[" + lampA + "]]."
+	})
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+	parent := seedCompactionReplay(t, store, conversation.Turn{
+		Input: constraint, Output: strings.Repeat("Previously discussed. ", 1000),
+	})
+
+	out := checkResponse(t, postResponse(s, responseBody(`,"previous_response_id":"`+parent+`"`)))
+	if string(out["status"]) != `"completed"` || string(out["products"]) != "[]" ||
+		strings.Contains(string(out["output_text"]), lampA) {
+		t.Errorf("a prose-only citation affected the answer: %s", out)
+	}
+	checkpoint := requireCompactionReplay(t, store, responseID(t, out), 1).Checkpoint
+	if checkpoint == nil {
+		t.Fatal("wanted a saved checkpoint")
+	}
+	var summary responseSummary
+	if err := json.Unmarshal([]byte(checkpoint.Summary), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Constraints) != 1 || summary.Constraints[0] != constraint ||
+		len(summary.Goals) != 1 || summary.Goals[0] != goal || !strings.Contains(finalInput, quoteAnswerContext(checkpoint.Summary)) {
+		t.Errorf("summary prose changed: %s", checkpoint.Summary)
+	}
+	if len(summary.ProductIDs) != 0 || len(checkpoint.Evidence.Products) != 0 {
+		t.Errorf("unvalidated product entered the checkpoint evidence: %+v", checkpoint)
+	}
+}
+
+func TestReviewCompactionFailedFinalLeavesNoDescendant(t *testing.T) {
+	for _, tc := range []struct {
+		name, instructions, answer string
+		providerStatus             int
+	}{
+		{name: "provider_rejection", instructions: strings.Repeat("words ", 1000), providerStatus: http.StatusBadRequest},
+		{name: "empty_tools_less", instructions: strings.Repeat("words ", 1000)},
+		{name: "empty_with_tools", answer: "   "},
+		{name: "unresolved_citation_only", answer: "[[" + lampA + "]]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := compactionReviewServer(t, nil)
+			if tc.instructions == "" {
+				s.cfg.Agent.CompactTokens = 8000
+			}
+			summaryCalls, finalCalls := 0, 0
+			s.llm.http.Transport = compactionTransport(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				var body chatRequest
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(body.Messages[0].Content, "Summarize the conversation") {
+					summaryCalls++
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(contentReply(`{"constraints":["max EUR 50"]}`).body))}, nil
+				}
+				if (len(body.Tools) == 0) != (tc.instructions != "") || !strings.Contains(body.Messages[1].Content, "max EUR 50") {
+					t.Fatalf("unexpected final request: tools=%d", len(body.Tools))
+				}
+				finalCalls++
+				if tc.providerStatus != 0 {
+					return &http.Response{StatusCode: tc.providerStatus, Body: io.NopCloser(strings.NewReader("rejected final answer"))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(contentReply(tc.answer).body))}, nil
+			})
+			store := conversation.NewMemory(conversation.MemoryOptions{})
+			s.SetConversationStore(store)
+			parent := seedCompactionReplay(t, store, conversation.Turn{
+				Input: "Never exceed EUR 50", Output: strings.Repeat("Previously discussed. ", 2000),
+			})
+			res := postResponse(s, responseBody(fmt.Sprintf(`,"previous_response_id":%q,"instructions":%q`, parent, tc.instructions)))
+			if summaryCalls == 0 || finalCalls != 1 {
+				t.Fatalf("wanted summary calls and one final request, got %d and %d: HTTP %d %s", summaryCalls, finalCalls, res.Code, res.Body)
+			}
+			access := responseAccess(t.Context(), answerTestDomain)
+			record, err := store.Get(t.Context(), access, res.Header().Get("X-Gkg-Ask-Id"))
+			if !errors.Is(err, conversation.ErrNotFound) {
+				t.Errorf("HTTP %d, descendant lookup = %v, checkpoint persisted = %t", res.Code, err, record.Checkpoint != nil)
+			}
+			expectAnswerHTTP(t, res, http.StatusBadGateway, "agent_error", "")
+			if requireCompactionReplay(t, store, parent, 1).Checkpoint != nil {
+				t.Fatal("failed continuation changed its parent's checkpoint")
+			}
+		})
+	}
+}
+
+func TestReviewSQLitePagesShareSummaryWindows(t *testing.T) {
+	turns := make([]conversation.Turn, 106)
+	for i := range turns {
+		turns[i] = conversation.Turn{Input: fmt.Sprintf("Retain budget from turn %d.", i), Output: strings.Repeat("x", 40000)}
+	}
+	run := func(replayBytes int64) []string {
+		t.Helper()
+		var windows []string
+		s, _ := compactionReviewServer(t, func(req chatRequest, _ int) string {
+			if _, window, ok := strings.Cut(req.Messages[1].Content, "\nNext window (reference only):\n"); ok {
+				windows = append(windows, window)
+				return `{"constraints":["max EUR 50"]}`
+			}
+			return "An answer."
+		})
+		s.cfg.Agent.CompactTokens = 256000
+		store, err := conversation.OpenSQLite(t.Context(), conversation.SQLiteOptions{
+			Path: filepath.Join(t.TempDir(), "state.db"), ReplayMaxBytes: replayBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		s.SetConversationStore(store)
+		parent := seedCompactionReplay(t, store, turns...)
+		res := postResponse(s, responseBody(`,"previous_response_id":"`+parent+`"`))
+		if res.Code != http.StatusOK {
+			t.Fatalf("SQLite cap %d: HTTP %d after %d summary windows, %s", replayBytes, res.Code, len(windows), res.Body)
+		}
+		return windows
+	}
+	unpaged := run(8 << 20)
+	if len(unpaged) < 2 || len(unpaged) >= maxCompactionWindows {
+		t.Fatalf("test needs a lineage that fits within the eight-window cap, used %d windows", len(unpaged))
+	}
+	paged := run(1 << 20)
+	if !slices.Equal(paged, unpaged) {
+		t.Fatalf("page boundaries changed the summary windows: %d paged, %d unpaged", len(paged), len(unpaged))
 	}
 }

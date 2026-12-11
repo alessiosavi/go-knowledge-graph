@@ -110,6 +110,9 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 		return writeJSON(w, http.StatusOK, projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
 			result.requested, result.resolved, includes, run))
 	}
+	if c.checkpoint != nil && responseStatus(result.answer) == "failed" {
+		return s.writeAnswerRunError(w, ctx, errors.New("compacted continuation returned no answer"))
+	}
 	if c.save {
 		out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, allResponseIncludes, run)
 		out.Stored, out.PreviousID = nil, req.previousID

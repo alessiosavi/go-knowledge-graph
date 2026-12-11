@@ -209,7 +209,7 @@ func TestResponsesCompactionJourneys(t *testing.T) {
 			compacted := requireCompactionReplay(t, store, id, 1)
 			cp := compacted.Checkpoint
 			if cp == nil || !slices.Equal(cp.Cards, []string{lampA, lampB}) || !strings.Contains(cp.Summary, "Weighs 180 g") ||
-				strings.Contains(cp.Summary, "unknown-") || strings.Contains(cp.Summary, "made-up-mark") ||
+				strings.Contains(cp.Summary, "unknown-") || !strings.Contains(cp.Summary, "Warm lighting [[made-up-mark]]") ||
 				strings.Contains(cp.Summary, "Unsupported assertion") {
 				t.Fatalf("invalid checkpoint: %+v", cp)
 			}
@@ -308,6 +308,7 @@ func TestResponsesCompactionRechecksFullRequest(t *testing.T) {
 	if requireCompactionReplay(t, store, root, 1).Checkpoint != nil {
 		t.Fatal("a failed compaction modified the parent")
 	}
+	assertNoCompactionDescendant(t, store, out)
 }
 
 func TestResponsesPreflightStopsRequestedTools(t *testing.T) {

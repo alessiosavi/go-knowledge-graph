@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -115,6 +114,8 @@ type responseCompaction struct {
 func (s *Server) compactResponsePages(ctx context.Context, answer *answerLoopState, ref responsePromptReference, state *responseCompaction) error {
 	c := answer.responses.conversation
 	replay, next := *c.parent, c.nextReplayPage
+	var pending string
+	var turnEnds []int
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -126,12 +127,24 @@ func (s *Server) compactResponsePages(ctx context.Context, answer *answerLoopSta
 			}
 		}
 		state.addEvidence(ref, replay)
-		source, turnEnds := summaryReplayText(ref, replay, state.products, state.passages)
-		if err := s.summarizeResponseReplay(ctx, source, turnEnds, state); err != nil {
+		source, ends := summaryReplayText(ref, replay, state.products, state.passages)
+		for _, end := range ends {
+			turnEnds = append(turnEnds, len(pending)+end)
+		}
+		pending += source
+		lastPage := next == (conversation.ReplayCursor{})
+		consumed, err := s.summarizeResponseReplay(ctx, pending, turnEnds, state, lastPage)
+		if err != nil || lastPage {
 			return err
 		}
-		if next == (conversation.ReplayCursor{}) {
-			return nil
+		if consumed > 0 {
+			// Keep only the unsummarized tail while loading the next page.
+			pending = strings.Clone(pending[consumed:])
+			start, _ := slices.BinarySearch(turnEnds, consumed+1)
+			turnEnds = turnEnds[start:]
+			for i := range turnEnds {
+				turnEnds[i] -= consumed
+			}
 		}
 		page, err := s.conversations.ReplayPage(ctx, c.access, c.previousID, next)
 		if errors.Is(err, conversation.ErrReplayLimit) {
@@ -237,19 +250,23 @@ func summaryReplayText(ref responsePromptReference, parent conversation.Replay, 
 	return content.String(), turnEnds
 }
 
-func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, turnEnds []int, state *responseCompaction) error {
+func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, turnEnds []int, state *responseCompaction, lastPage bool) (int, error) {
 	// Leave room for both the running summary and the next window.
 	maxTokens := min(maxCheckpointTokens, s.responseOutputReserve(), s.responseInputLimit()/4)
-	for offset := 0; offset < len(replay); {
+	offset := 0
+	for offset < len(replay) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return offset, err
 		}
 		if state.windows == maxCompactionWindows {
-			return errors.New("summarizer window limit reached")
+			return offset, errors.New("summarizer window limit reached")
 		}
 		req, end, err := s.responseSummaryWindow(replay, offset, turnEnds, string(state.encoded), maxTokens)
 		if err != nil {
-			return err
+			return offset, err
+		}
+		if end == len(replay) && !lastPage {
+			break
 		}
 		started := time.Now()
 		reply, err := s.runTurn(ctx, req, nil)
@@ -262,11 +279,11 @@ func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, tur
 		state.windows++
 		obs.AgentAsk(ctx).CompactionWindow(ctx, state.windows, time.Since(started), string(state.encoded), err)
 		if err != nil {
-			return err
+			return offset, err
 		}
 		offset = end
 	}
-	return nil
+	return offset, nil
 }
 
 func (s *Server) responseSummaryWindow(replay string, offset int, turnEnds []int, previous string, maxTokens int) (chatRequest, int, error) {
@@ -327,22 +344,19 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	if !bytes.HasPrefix(raw, []byte("{")) || jsonv2.Unmarshal(raw, &summary, jsonv2.RejectUnknownMembers(true)) != nil {
 		return responseSummary{}, nil, errors.New("summarizer did not return a summary object")
 	}
-	summary.Goals = cleanSummaryItems(summary.Goals)
-	summary.Constraints = cleanSummaryItems(summary.Constraints)
-	summary.Preferences = cleanSummaryItems(summary.Preferences)
-	summary.OpenQuestions = cleanSummaryItems(summary.OpenQuestions)
-	summary.Language = summaryProse(summary.Language)
 	summary.ProductIDs = retainSummaryIDs(summary.ProductIDs, products)
 	for i, fact := range summary.Facts {
-		fact.Text = summaryProse(fact.Text)
 		fact.ProductIDs = retainSummaryIDs(fact.ProductIDs, products)
 		fact.ChunkIDs = retainSummaryIDs(fact.ChunkIDs, passages)
 		summary.Facts[i] = fact
 	}
 	summary.Facts = slices.DeleteFunc(summary.Facts, func(fact summaryFact) bool {
-		return fact.Text == "" || len(fact.ProductIDs)+len(fact.ChunkIDs) == 0
+		return !hasSummaryProse(fact.Text) || len(fact.ProductIDs)+len(fact.ChunkIDs) == 0
 	})
-	if len(summary.Goals)+len(summary.Constraints)+len(summary.Preferences)+len(summary.Facts)+len(summary.ProductIDs) == 0 {
+	if len(summary.Facts)+len(summary.ProductIDs) == 0 &&
+		!slices.ContainsFunc(summary.Goals, hasSummaryProse) &&
+		!slices.ContainsFunc(summary.Constraints, hasSummaryProse) &&
+		!slices.ContainsFunc(summary.Preferences, hasSummaryProse) {
 		return responseSummary{}, nil, errors.New("summarizer returned no substantive content")
 	}
 	encoded, err := json.Marshal(summary)
@@ -355,24 +369,8 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	return summary, encoded, nil
 }
 
-// Source product IDs have a store prefix and a colon. The regular
-// answer cleanup already handles citation marks and graph/chunk hashes.
-var summaryProductID = regexp.MustCompile(`(?i)\b[a-z0-9][a-z0-9.-]{0,62}:[^\s\p{Z}]+`)
-
-func summaryProse(text string) string {
-	text = cleanSummary(text, resolveMarks(text, nil, 0).Spans)
-	text = strings.TrimSpace(summaryProductID.ReplaceAllString(text, ""))
-	if !strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-		return ""
-	}
-	return text
-}
-
-func cleanSummaryItems(items []string) []string {
-	for i, text := range items {
-		items[i] = summaryProse(text)
-	}
-	return slices.DeleteFunc(items, func(text string) bool { return text == "" })
+func hasSummaryProse(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
 }
 
 func retainSummaryIDs[T any](ids []string, allowed map[string]T) []string {
