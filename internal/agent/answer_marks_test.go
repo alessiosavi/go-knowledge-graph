@@ -232,6 +232,25 @@ func TestParseMarksRuledOutProductGetsNoCard(t *testing.T) {
 	checkMarks(t, "Pick A [[a]], skip B.", seen, []string{"shop.example:a"}, nil, 0, "Pick A, skip B.")
 }
 
+func TestResponseMarksGrammar(t *testing.T) {
+	const graphID = "0123456789abcdef0123456789abcdef"
+	const chunkID = "fedcba9876543210fedcba9876543210-c2"
+	seen := newSeenIndex()
+	seen.addProduct(graphID, "shop.example:a")
+	seen.addProduct("arbitrary", "shop.example:b")
+	seen.addExcerpt(chunkID, Excerpt{Tool: "search", Text: "Passage"})
+	input := "Keep [[arbitrary]], [[other text]] and [[unclosed. Pick A[[" + graphID + "]]. Cite [[" + chunkID + "]]. Skip [[shop.example:unseen]]."
+	marks := resolveResponseMarks(input, seen, config.MaxAnswerProducts)
+	if !slices.Equal(marks.Products, []string{"shop.example:a"}) ||
+		!slices.Equal(marks.Chunks, []string{chunkID}) || marks.NotReturned != 1 {
+		t.Errorf("marks = %+v, want one product, one chunk and one unseen marker", marks)
+	}
+	const want = "Keep [[arbitrary]], [[other text]] and [[unclosed. Pick A. Cite. Skip."
+	if got := marks.summary(input); got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
 func TestResolveAlternativeMarks(t *testing.T) {
 	seen := newSeenIndex()
 	seen.addProduct("graph1", "shop.example:1")

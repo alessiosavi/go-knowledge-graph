@@ -104,8 +104,8 @@ func compactionProvider(t *testing.T, answer string) (*Server, func() []chatRequ
 			}
 			reply = fmt.Sprintf(`{"goals":["Warm lighting [[made-up-mark]]"],"language":"en",
 				"preferences":[%q],"product_ids":[%q,"unknown-product"],
-				"facts":[{"text":"Weighs 180 g","product_ids":[%q],"chunk_ids":["chunk-b","unknown-chunk"]},
-				{"text":"Unsupported assertion","chunk_ids":["unknown-chunk"]}]}`, strings.Join(labels, ", "), lampB, lampB)
+				"facts":[{"text":"Weighs 180 g","product_ids":[%q],"chunk_ids":[%q,"unknown-chunk"]},
+				{"text":"Unsupported assertion","chunk_ids":["unknown-chunk"]}]}`, strings.Join(labels, ", "), lampB, lampB, responseChunkB)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":%d,"completion_tokens":100}}`, reply, input)
@@ -115,7 +115,7 @@ func compactionProvider(t *testing.T, answer string) (*Server, func() []chatRequ
 	cfg.Agent.AnswerEnabled = true
 	cfg.Agent.CompactTokens = 4000
 	s := NewServer(cfg, nil, nil)
-	s.store = &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{compactionAlias: lampB}}
+	s.store = &responseAliasStore{answerHTTPStore: answerJourneyStoreWithChunks(responseChunkA, responseChunkB), aliases: map[string]string{compactionAlias: lampB}}
 	s.llm.backoff = nil
 	return s, func() []chatRequest {
 		provider.Close()
@@ -165,18 +165,18 @@ func TestResponsesCompactionJourneys(t *testing.T) {
 					ContextProductIDs: []string{compactionAlias},
 					Evidence: conversation.Evidence{
 						Products:      []conversation.ProductRef{{ID: lampA}, {ID: lampB, Aliases: []string{compactionAlias}}},
-						Passages:      []conversation.PassageRef{{ID: "chunk-b", DocumentID: "doc-b"}},
-						CitedPassages: []string{"chunk-b"},
+						Passages:      []conversation.PassageRef{{ID: responseChunkB, DocumentID: "doc-b"}},
+						CitedPassages: []string{responseChunkB},
 					},
 				})
-			const answer = "The second one [[" + lampB + "]] weighs 180 g [[chunk-b]]."
+			const answer = "The second one [[" + lampB + "]] weighs 180 g [[" + responseChunkB + "]]."
 			s, captured := compactionProvider(t, answer)
 			s.cfg.Agent.Log = config.AgentLogCalls
 			s.SetConversationStore(conversation.NewCache(store, 64, 1<<20))
 			out := compactedResponse(t, s, parent)
 			id := responseID(t, out)
 			if !strings.Contains(string(out["products"]), lampB) || !strings.Contains(string(out["products"]), compactionAlias) ||
-				!strings.Contains(string(out["passages"]), "chunk-b") || out["stored"] != nil {
+				!strings.Contains(string(out["passages"]), responseChunkB) || out["stored"] != nil {
 				t.Fatalf("compacted continuation lost scoped evidence: %v", out)
 			}
 			requests := captured()
@@ -225,7 +225,7 @@ func TestResponsesCompactionJourneys(t *testing.T) {
 				after, capturedAfter := compactionProvider(t, answer)
 				after.SetConversationStore(conversation.NewCache(store, 64, 1<<20))
 				again := compactedResponse(t, after, id)
-				if !strings.Contains(string(again["products"]), lampB) || !strings.Contains(string(again["passages"]), "chunk-b") || len(capturedAfter()) != 1 {
+				if !strings.Contains(string(again["products"]), lampB) || !strings.Contains(string(again["passages"]), responseChunkB) || len(capturedAfter()) != 1 {
 					t.Fatal("restart did not continue from the checkpoint and tail")
 				}
 			}

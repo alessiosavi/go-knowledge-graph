@@ -1,12 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 const (
@@ -18,11 +23,38 @@ type markResult struct {
 	Products, Alternatives, Chunks []string
 	NotReturned                    int
 	Spans                          [][2]int
+	json                           bool
 }
 
-// resolveMarks resolves only exact IDs from tool results. An unterminated group
-// stops at the next group opener or the first token that cannot be resolved.
 func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
+	return scanMarks(text, seen, maxProducts, false)
+}
+
+var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markResult {
+	isJSON := json.Valid([]byte(text))
+	if isJSON {
+		// Keep byte offsets while limiting markers to string values. A bracket
+		// pair in JSON syntax can look like a marker, including arrays of numbers.
+		values := bytes.Repeat([]byte{'\n'}, len(text))
+		for _, match := range jsonStringLiteral.FindAllStringIndex(text, -1) {
+			start, end := match[0], match[1]
+			if strings.HasPrefix(strings.TrimLeft(text[end:], " \t\r\n"), ":") {
+				continue // Object key.
+			}
+			copy(values[start+1:end-1], text[start+1:end-1])
+		}
+		text = string(values)
+	}
+	result := scanMarks(text, seen, maxProducts, true)
+	result.json = isJSON
+	return result
+}
+
+// scanMarks resolves only exact IDs from tool results. An unterminated group
+// stops at the next group opener or the first token that cannot be resolved.
+func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markResult {
 	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
@@ -83,12 +115,16 @@ func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 				} else if nextOpen < 0 || nextOpen > closeAt {
 					// A group closes at its own "]]"; a later group's close leaves it unterminated.
 					end := pos + closeAt
-					for token := range strings.FieldsFuncSeq(content[pos:end], markSeparator) {
+					tokens := strings.FieldsFuncSeq(content[pos:end], markSeparator)
+					pos = end + 2
+					if strict && !validResponseMarkerGroup(tokens) {
+						continue
+					}
+					for token := range tokens {
 						if !cite(token, alternative) {
 							result.NotReturned++
 						}
 					}
-					pos = end + 2
 					result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
 					continue
 				}
@@ -96,10 +132,11 @@ func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 
 			if candidates == nil {
 				candidates = slices.DeleteFunc(seen.KnownIDs(), func(id string) bool {
-					return id == "" || strings.ContainsFunc(id, markSeparator)
+					return id == "" || strings.ContainsFunc(id, markSeparator) || strict && !validResponseMarkerID(id)
 				})
 				slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 			}
+			resolved := false
 			for pos < len(content) && !strings.HasPrefix(content[pos:], "[[") {
 				next, size := utf8.DecodeRuneInString(content[pos:])
 				if markSeparator(next) {
@@ -111,9 +148,12 @@ func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 					break
 				}
 				cite(id, alternative)
+				resolved = true
 				pos += len(id)
 			}
-			result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
+			if !strict || resolved {
+				result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
+			}
 		}
 		offset += lineEnd + 1
 	}
@@ -124,6 +164,28 @@ func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 	result.Products = result.Products[:min(len(result.Products), maxProducts)]
 	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
 	return result
+}
+
+func validResponseMarkerGroup(tokens iter.Seq[string]) bool {
+	found := false
+	for token := range tokens {
+		if !validResponseMarkerID(token) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func validResponseMarkerID(id string) bool {
+	if strings.ContainsFunc(id, unicode.IsControl) {
+		return false
+	}
+	if strings.Contains(id, ":") {
+		_, err := productobs.ProductStoreFromID(id)
+		return err == nil
+	}
+	return responseGraphMarkerID.MatchString(id)
 }
 
 func markSeparator(r rune) bool {
@@ -155,7 +217,20 @@ func leadingSeenID(text string, candidates []string) string {
 	return ""
 }
 
-var standaloneAnswerID = regexp.MustCompile(`[[:xdigit:]]{32}(?:-c[0-9]+)?`)
+const answerGraphMarkerPattern = `[[:xdigit:]]{32}(?:-c[0-9]+)?`
+
+var (
+	standaloneAnswerID    = regexp.MustCompile(answerGraphMarkerPattern)
+	responseGraphMarkerID = regexp.MustCompile(`^` + answerGraphMarkerPattern + `$`)
+)
+
+func (m markResult) summary(text string) string {
+	if m.json {
+		out, _ := cutSummarySpans(text, m.Spans)
+		return out
+	}
+	return cleanSummary(text, m.Spans)
+}
 
 func cleanSummary(text string, spans [][2]int) string {
 	text, gaps := cutSummarySpans(text, spans)
