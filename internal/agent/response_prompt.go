@@ -96,11 +96,11 @@ func responseToolRules(cfg config.Config, maxProducts, callLimit int) string {
 	}
 	rules := fmt.Sprintf("- At most %d tool calls per turn. Search Italian and English keywords%s Use since/until for dates in search and list_documents.\n", callLimit, bilingual) +
 		"- Find and open each named or referenced product. Resolve codes with find_products and a code feature from list_features. Codes ignore case and spaces. get_product takes a graph id or store and full product_id.\n" +
-		"- Open product records and read their passages (get_chunks on page chunk_ids, mentions or search). For use or specs, set with_texts and continue partial pages with chunk neighbours or search. Cite both and report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial).\n" +
+		"- Open product records and read their pages' passages with get_chunks on the page chunk_ids; search snippets and mentions do not replace reading the page. For use or specs, set with_texts and continue partial pages with chunk neighbours or search. Cite both and report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial).\n" +
 		"- For meaning hits, open with with_texts and matched text_keys before claiming a feature, and say whether the value is checked. Use find_products min/max for numeric limits.\n" +
 		fmt.Sprintf("- For general recommendations, open every potentially fitting hit up to %d or until the tool budget runs out. Continue across turns as needed.\n", maxProducts)
 	if cfg.ProductText.Search {
-		rules += "- For descriptions, first search kind=product, limit 10, with the current request verbatim. Then search keywords and read all product page chunks with neighbours 2.\n"
+		rules += fmt.Sprintf(describedProductRule, "the current request") + "\n"
 	}
 	if cfg.Agent.AnswerNamedProducts {
 		rules += "- For catalogue matches, open the best hit per named line and offer others if there are more. For range requests treat matches as search hits.\n"

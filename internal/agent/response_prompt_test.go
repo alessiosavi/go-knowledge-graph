@@ -42,7 +42,7 @@ func responsePromptFixture(t *testing.T) (context.Context, config.Config, respon
 }
 
 const wantResponseQuestionRule = `The current request starts after the first exact line "New question:".`
-const wantResponseMeaningQuery = "first search kind=product, limit 10, with the current request verbatim"
+const wantResponseMeaningQuery = "make your first call search with kind=product, limit 10, and the current request copied word for word as the query"
 
 func TestResponsePromptsInstructionsModes(t *testing.T) {
 	for _, mode := range []instructionsMode{instructionsAppend, instructionsReplace, ""} {
@@ -164,7 +164,7 @@ func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
 			rules, caller, _ := strings.Cut(system, `<caller_instructions nonce="`)
 			for _, directive := range []string{
 				"get_product", "get_chunks", "find_products", "list_documents", "same step", "separate turns",
-				"open every potentially fitting hit", "Continue across turns", "with the current request verbatim",
+				"open every potentially fitting hit", "continue across turns", "copied word for word as the query",
 			} {
 				if strings.Contains(strings.ToLower(rules), directive) {
 					t.Errorf("budget-final system still directs retrieval: %q", directive)
