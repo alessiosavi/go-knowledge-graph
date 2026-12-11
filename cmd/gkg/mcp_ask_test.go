@@ -22,7 +22,7 @@ import (
 
 func callHTTPAsk(t *testing.T, cfg config.Config, opts *mcpgo.ClientOptions, token string) *mcpgo.CallToolResult {
 	t.Helper()
-	server := httptest.NewServer(newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler())
+	server := httptest.NewServer(newAPIServer(nil, cfg, nil, nil, nil, nil).Handler())
 	t.Cleanup(server.Close)
 	return callHTTPAskOn(t, server, map[string]any{"question": "Who is Ada?", "domain": "history"}, opts, token)
 }
@@ -77,7 +77,7 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Agent.Enabled = true
 	cfg.Agent.BaseURL = provider.URL
-	server := httptest.NewServer(newAPIServer(t.Context(), cfg, f.Store, nil, nil, nil).Handler())
+	server := httptest.NewServer(newAPIServer(nil, cfg, f.Store, nil, nil, nil).Handler())
 	t.Cleanup(server.Close)
 	res := callHTTPAskOn(t, server, map[string]any{
 		"question": "What do the sources say?", "domain": f.Parent, "include_evidence": true,

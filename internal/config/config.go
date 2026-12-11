@@ -204,6 +204,7 @@ const (
 const (
 	AgentStateOff    = "off"
 	AgentStateMemory = "memory"
+	AgentStateSQLite = "sqlite"
 )
 
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
@@ -223,6 +224,9 @@ type AgentConfig struct {
 	APIKey            string        `yaml:"api_key"`
 	Model             string        `yaml:"model"`
 	State             string        `yaml:"state"`
+	StatePath         string        `yaml:"state_path"`
+	StateMaxMB        int           `yaml:"state_max_mb"`
+	StateMinFreeMB    int           `yaml:"state_min_free_mb"`
 	StateHotMB        int           `yaml:"state_hot_mb"`
 	StateRetention    time.Duration `yaml:"state_retention"`
 	Log               string        `yaml:"log"`
@@ -397,6 +401,9 @@ func defaults() Config {
 			BaseURL:           DefaultAgentBaseURL,
 			Model:             DefaultAgentModel,
 			State:             AgentStateOff,
+			StatePath:         "/var/lib/gkg/agent-state/agent.db",
+			StateMaxMB:        2048,
+			StateMinFreeMB:    1024,
 			StateHotMB:        64,
 			StateRetention:    720 * time.Hour,
 			Log:               AgentLogCalls,
@@ -464,14 +471,21 @@ func Load(path string) (Config, error) {
 		return Config{}, errors.New("config: GKG_AGENT_SEARCH_PRODUCTS must be between 1 and 20")
 	}
 	switch cfg.Agent.State {
-	case AgentStateOff, AgentStateMemory:
-	case "sqlite":
-		return Config{}, errors.New("config: GKG_AGENT_STATE=sqlite is unavailable in this release")
+	case AgentStateOff, AgentStateMemory, AgentStateSQLite:
 	default:
 		return Config{}, errors.New("config: GKG_AGENT_STATE must be off, memory or sqlite")
 	}
 	if cfg.Agent.StateHotMB <= 0 || cfg.Agent.StateHotMB > int(^uint(0)>>1)>>20 {
 		return Config{}, errors.New("config: GKG_AGENT_STATE_HOT_MB must be a positive number of MiB")
+	}
+	if strings.TrimSpace(cfg.Agent.StatePath) == "" {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_PATH must be a nonempty file path")
+	}
+	if cfg.Agent.StateMaxMB <= 0 || int64(cfg.Agent.StateMaxMB) > math.MaxInt64>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_MAX_MB must be a positive number of MiB")
+	}
+	if cfg.Agent.StateMinFreeMB <= 0 || int64(cfg.Agent.StateMinFreeMB) > math.MaxInt64>>20 {
+		return Config{}, errors.New("config: GKG_AGENT_STATE_MIN_FREE_MB must be a positive number of MiB")
 	}
 	if cfg.Agent.StateRetention <= 0 {
 		return Config{}, errors.New("config: GKG_AGENT_STATE_RETENTION must be a positive duration")

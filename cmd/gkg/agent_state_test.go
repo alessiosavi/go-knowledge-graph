@@ -1,0 +1,128 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+)
+
+func TestAgentStateBackupAndRestorePurges(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "agent.db")
+	t.Setenv("GKG_AGENT_STATE_PATH", path)
+	db, err := conversation.OpenSQLite(ctx, conversation.SQLiteOptions{Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	makeRecord := func(id, caller, user string) conversation.ResponseRecord {
+		t.Helper()
+		access := conversation.Access{Principal: conversation.Principal{Source: "edge", Name: caller}, Domain: "catalog"}
+		conv := conversation.Conversation{ID: "conv_" + id, Access: access, User: user}
+		rec := conversation.ResponseRecord{ID: "ask_" + id, ConversationID: conv.ID, Access: access, User: user}
+		if err := db.Create(ctx, conv, rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	left := makeRecord("left", "tenant-a", "visitor")
+	right := makeRecord("right", "tenant-b", "visitor")
+	kept := makeRecord("kept", "tenant-a", "different")
+
+	checkCommand := func(want int, args ...string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		if code := run(append([]string{"agent-state"}, args...), &out, &stderr); code != want {
+			t.Fatalf("agent-state %v exit %d, want %d (%s)", args, code, want, stderr.String())
+		}
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	existing := filepath.Join(t.TempDir(), "existing.db")
+	if err := os.WriteFile(existing, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkCommand(1, "backup", "--out", existing)
+	if info, err := os.Stat(existing); err != nil || info.Size() != 0 {
+		t.Fatalf("backup changed existing empty file: %v, %v", info, err)
+	}
+	checkCommand(0, "backup", "--out", backup)
+	checkCommand(1, "backup", "--out", backup)
+	checkCommand(2, "purge", "--user", "visitor", "--conversation", left.ConversationID)
+	checkCommand(0, "purge", "--conversation", left.ConversationID)
+	checkCommand(0, "purge", "--conversation", left.ConversationID)
+	if _, err := db.Get(ctx, left.Access, left.ID); !errors.Is(err, conversation.ErrNotFound) {
+		t.Fatalf("purged conversation = %v", err)
+	}
+	if _, err := db.Get(ctx, right.Access, right.ID); err != nil {
+		t.Fatalf("unrelated conversation = %v", err)
+	}
+
+	t.Setenv("GKG_AGENT_STATE_PATH", backup)
+	restored, err := conversation.OpenSQLite(ctx, conversation.SQLiteOptions{Path: backup, ExistingOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, err := restored.Get(ctx, left.Access, left.ID); err != nil {
+		t.Fatalf("backup did not contain original conversation: %v", err)
+	}
+	checkCommand(0, "purge", "--user", "visitor")
+	for _, gone := range []conversation.ResponseRecord{left, right} {
+		if _, err := restored.Get(ctx, gone.Access, gone.ID); !errors.Is(err, conversation.ErrNotFound) {
+			t.Fatalf("restored deletion for %s = %v", gone.ID, err)
+		}
+	}
+	if _, err := restored.Get(ctx, kept.Access, kept.ID); err != nil {
+		t.Fatalf("different user was purged: %v", err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing.db")
+	t.Setenv("GKG_AGENT_STATE_PATH", missing)
+	checkCommand(1, "purge", "--user", "visitor")
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("purge created the missing database: %v", err)
+	}
+}
+
+func TestStartAgentStatePublishesSQLitePhysicalBytes(t *testing.T) {
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agent.State = config.AgentStateSQLite
+	cfg.Agent.StatePath = filepath.Join(t.TempDir(), "agent.db")
+	metrics := obs.New()
+	state, stop, err := startAgentState(t.Context(), cfg.Agent, metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	store, ok := state.(*conversation.Cache)
+	if !ok {
+		t.Fatalf("serving store = %T, want replay cache", state)
+	}
+	db := store.ConversationStore.(*conversation.SQLite)
+	want, err := db.PhysicalBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered, err := metrics.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range gathered {
+		if m.GetName() == "gkg_agent_state_physical_bytes" {
+			if got := m.Metric[0].GetGauge().GetValue(); got != float64(want) || got <= 0 {
+				t.Fatalf("physical-size metric = %v, want %d", got, want)
+			}
+			return
+		}
+	}
+	t.Fatal("SQLite physical-size metric missing")
+}

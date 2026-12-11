@@ -78,6 +78,18 @@ func TestComposeDefaultStackRunsModelServices(t *testing.T) {
 	if !found {
 		t.Error("writable gkg-data mount missing")
 	}
+	if _, ok := model.Volumes["gkg-agent-state"]; !ok {
+		t.Error("gkg-agent-state volume missing")
+	}
+	found = false
+	for _, v := range gkg.Volumes {
+		if v.Type == "volume" && strings.HasSuffix(v.Source, "gkg-agent-state") && v.Target == "/var/lib/gkg/agent-state" && !v.ReadOnly {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("writable gkg-agent-state mount missing")
+	}
 }
 
 func TestGKGVolumeOwnership(t *testing.T) {
@@ -86,7 +98,7 @@ func TestGKGVolumeOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerfile := string(data)
-	ownership := strings.Index(dockerfile, "mkdir -p /var/lib/gkg/ingest-spool && chown -R gkg:gkg /var/lib/gkg")
+	ownership := strings.Index(dockerfile, "mkdir -p /var/lib/gkg/ingest-spool /var/lib/gkg/agent-state && chown -R gkg:gkg /var/lib/gkg")
 	if ownership < 0 || ownership > strings.Index(dockerfile, "USER gkg") {
 		t.Error("data volume must inherit gkg ownership before switching user")
 	}

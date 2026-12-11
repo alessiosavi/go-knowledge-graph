@@ -313,7 +313,7 @@ func TestResponsesStateOptOutForgetsLeaveWriteCapacity(t *testing.T) {
 
 func TestResponsesStateStoresAfterNoMatchForgetFlood(t *testing.T) {
 	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("First stored turn."))
-	window := s.ResponseCreateWindow()
+	window := responseCreateWindow(s.timeout)
 	// Advance the store clock without running an HTTP request with an old start time.
 	now := time.Now().Add(-window)
 	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
@@ -336,14 +336,14 @@ func TestResponsesStateForgetDeadlineIncludesBodyRead(t *testing.T) {
 	s.timeout = time.Second
 	synctest.Test(t, func(t *testing.T) {
 		s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
-			CreateWindow: s.ResponseCreateWindow(),
+			CreateWindow: responseCreateWindow(s.timeout),
 		}))
 		h := responseStateHTTP(s)
 		r := httptest.NewRequest(http.MethodPost, responseTestPath, &responseBodyBeforeRead{
 			Reader: strings.NewReader(responseBody(`,"user":"slow"`)),
 			beforeRead: func() {
 				expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user=slow", "", nil), 204, "", "")
-				time.Sleep(s.ResponseCreateWindow() + time.Second)
+				time.Sleep(responseCreateWindow(s.timeout) + time.Second)
 			},
 		})
 		w := httptest.NewRecorder()

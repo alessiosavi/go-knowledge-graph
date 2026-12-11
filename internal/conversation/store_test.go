@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -10,30 +11,64 @@ import (
 	"time"
 )
 
+// Faults are injected at the port boundary for every adapter. SQLite
+// statement failures are exercised separately inside its transactions.
+type contractStore struct {
+	ConversationStore
+	failure      *atomic.Pointer[error]
+	beforeAppend func()
+}
+
+func (s contractStore) Head(ctx context.Context, access Access, id string) (Head, error) {
+	if err := s.failure.Load(); err != nil {
+		return Head{}, *err
+	}
+	return s.ConversationStore.Head(ctx, access, id)
+}
+
+func (s contractStore) Replay(ctx context.Context, access Access, id string) (Replay, error) {
+	if err := s.failure.Load(); err != nil {
+		return Replay{}, *err
+	}
+	return s.ConversationStore.Replay(ctx, access, id)
+}
+
+func (s contractStore) Append(ctx context.Context, rec ResponseRecord) error {
+	s.beforeAppend()
+	return s.ConversationStore.Append(ctx, rec)
+}
+
 func TestConversationStoreContract(t *testing.T) {
-	for _, cached := range []bool{false, true} {
-		name := "memory"
-		if cached {
-			name = "cached"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		sqlite, cached bool
+	}{
+		{name: "memory"},
+		{name: "cached", cached: true},
+		{name: "sqlite", sqlite: true},
+		{name: "sqlite-cached", sqlite: true, cached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			now := time.Now()
+			clock := func() time.Time { return now }
 			var fail atomic.Pointer[error]
 			var deleteBeforeAppend func()
-			memory := NewMemory(MemoryOptions{Now: func() time.Time { return now }, Retention: time.Hour,
-				Before: func(ctx context.Context, op Operation) error {
-					if err := fail.Load(); err != nil {
-						return *err
-					}
-					if op == OpAppend && deleteBeforeAppend != nil {
+			var adapter ConversationStore
+			if tc.sqlite {
+				adapter = openTestSQLite(t, filepath.Join(t.TempDir(), "state.db"), SQLiteOptions{Now: clock, Retention: time.Hour})
+			} else {
+				adapter = NewMemory(MemoryOptions{Now: clock, Retention: time.Hour})
+			}
+			var store ConversationStore = contractStore{
+				ConversationStore: adapter, failure: &fail,
+				beforeAppend: func() {
+					if deleteBeforeAppend != nil {
 						deleteBeforeAppend()
 					}
-					return nil
 				},
-			})
-			var store ConversationStore = memory
-			if cached {
+			}
+			if tc.cached {
 				store = NewCache(store, 10, 64<<10)
 			}
 			check := func(got, want error) {

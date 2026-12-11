@@ -101,6 +101,7 @@ services:
       - ../labels:/labels:ro
       - ./box-data:/etc/gkg/data:ro
       - gkg-data:/var/lib/gkg
+      - gkg-agent-state:/var/lib/gkg/agent-state
 
   # Local, fully-offline extraction: GLiNEREL sidecar with the
   # weights baked into the image (runtime HF_HUB_OFFLINE=1).
@@ -288,6 +289,7 @@ services:
       - edge-certs:/etc/nginx/edge-certs
 
 volumes:
+  gkg-agent-state:
   gkg-data:
   memgraph-data:
   edge-certs:

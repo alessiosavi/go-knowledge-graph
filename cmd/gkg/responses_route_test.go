@@ -13,7 +13,7 @@ import (
 func TestResponsesRouteBearerAndEnablePolicy(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Server.APIKey = "fixture-key"
-	h := newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler()
+	h := newAPIServer(nil, cfg, nil, nil, nil, nil).Handler()
 	for _, tc := range []struct {
 		name, auth, code string
 		status           int
@@ -39,7 +39,7 @@ func TestResponsesRouteBearerAndEnablePolicy(t *testing.T) {
 func TestResponsesStateRoutePolicy(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Server.APIKey = "fixture-key"
-	h := newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler()
+	h := newAPIServer(nil, cfg, nil, nil, nil, nil).Handler()
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/agent/responses/ask_0123456789abcdef01234567"},
 		{http.MethodDelete, "/v1/agent/responses/ask_0123456789abcdef01234567"},

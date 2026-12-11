@@ -828,19 +828,33 @@ With `GKG_AGENT_STATE=off` (default), `store` defaults to `false`.
 `store: true` returns `400 store_unavailable` and any `previous_response_id`
 returns `400 invalid_request`. Send any needed history as `context.history`.
 
-`GKG_AGENT_STATE=memory` enables process-local state. Restart loses all
-responses. Memory mode provides up to 4,096 live responses and 64 MiB of
-decoded record and rendered payload storage. A create that exceeds either
-limit returns `stored: false` and a `not_stored`
-warning. The replay cache is capped at 1,024 entries and
+`GKG_AGENT_STATE=sqlite` stores conversations across restarts. The default
+database is `/var/lib/gkg/agent-state/agent.db` (`GKG_AGENT_STATE_PATH`, or
+`agent.state_path` in YAML). Use a local filesystem with a writable directory.
+Compose mounts the `gkg-agent-state` volume there. Keep that volume across
+container replacements.
+
+`GKG_AGENT_STATE_MAX_MB` (default 2048 MiB) triggers eviction of the least
+recently used conversations by combined database and WAL size. The threshold
+can be exceeded between commits and maintenance. The server checkpoints the
+WAL and reclaims free pages. Reads that pin the WAL may delay reclamation.
+`GKG_AGENT_STATE_MIN_FREE_MB` (default 1024 MiB) stops admission of new
+responses when free disk space drops below that threshold. A response that
+cannot be saved due to disk limits returns `stored: false` and a `not_stored`
+warning. The metric `gkg_agent_state_physical_bytes` reports database plus WAL
+size.
+
+`GKG_AGENT_STATE=memory` stores up to 4,096 live responses and 64 MiB of
+decoded records and rendered payloads. Its responses are lost on restart.
+A create that exceeds either limit returns `stored: false` and `not_stored`.
+Both stateful modes cap the replay cache at 1,024 entries and
 `GKG_AGENT_STATE_HOT_MB` MiB (default 64). Idle conversations expire after
 `GKG_AGENT_STATE_RETENTION` (Go duration, default `720h`, or 30 days).
 A successful GET or continuation, including an unstored continuation, renews
-the idle period. Expiry is checked on
-access and swept hourly. The server rejects
-`GKG_AGENT_STATE=sqlite` at startup in this release.
+the idle period when the store can update it. Expiry is checked on access
+and swept hourly.
 
-In memory mode, `store` defaults to `true`. The `stored` field appears only
+In both stateful modes, `store` defaults to `true`. The `stored` field appears only
 when false. Pass `previous_response_id` with the same domain to continue a
 stored response. Send only the history delta in `context.history`. Multiple
 creates with the same parent make separate branches in the same
@@ -871,6 +885,25 @@ Unknown fields, query parameters, or invalid limits return
 `400 invalid_request`, invalid context returns `400 invalid_context`, and
 unknown include names return `400 invalid_include`. Other errors follow the
 structured answer route (`401`, `413`, `501`, `502`, `504`).
+
+#### Conversation backups and restore
+
+Run `gkg agent-state backup --out /path/to/backup.db` to export the configured
+SQLite database. The command creates a private file and refuses to overwrite
+an existing path. Keep exports only as long as needed.
+
+Stop gkg before replacing a live database with a backup. Keep old database
+sidecars with the old database so they cannot be replayed into the restore.
+Before serving traffic again, re-apply known deletions to the restored
+database at `GKG_AGENT_STATE_PATH`.
+
+- `gkg agent-state purge --conversation <conversation_id>` removes one
+  conversation, including all of its responses.
+- `gkg agent-state purge --user <key>` removes that user key across every
+  caller and domain. Use the conversation ID for a caller-specific deletion.
+
+Disk snapshots and exports can retain conversations deleted after capture.
+See [the deployment runbook](docs/deploy-aws.md#conversation-state-backup-and-restore).
 
 ### Judge and agent provider configuration
 
