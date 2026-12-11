@@ -93,7 +93,7 @@ func (b *observedBody) buffer(data []byte) {
 
 type tool struct {
 	Index int             `json:"index"`
-	ID    string          `json:"id"`
+	ID    json.RawMessage `json:"id"` // raw: a malformed id must not cost the frame's usage
 	Extra json.RawMessage `json:"extra_content"`
 }
 
@@ -230,7 +230,9 @@ func (o *responseObservation) parse(raw []byte, sse bool) {
 					sc = &streamChoice{}
 					o.streamTools[ch.Index] = sc
 				}
-				pos, created := sc.slots.Slot(t.Index, t.ID)
+				var id string
+				_ = json.Unmarshal(t.ID, &id) // a non-string id counts as absent
+				pos, created := sc.slots.Slot(t.Index, id)
 				if created {
 					sc.extras = append(sc.extras, nil)
 				}

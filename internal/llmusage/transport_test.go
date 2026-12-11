@@ -227,13 +227,33 @@ func TestTransportSSECountsParallelToolCallsWithoutIndex(t *testing.T) {
 	tr := testTransport(t, openRun(t, run), srv, ItemIDKey)
 	resp, err := testSend(t, tr, srv.URL, "item", `{"stream":true}`)
 	testBody(t, resp, err)
-	// The next request echoes only the first signature: not every signature came back.
-	resp, err = testSend(t, tr, srv.URL, "item", `{"stream":true,"messages":[{"role":"assistant","tool_calls":[{"extra_content":{"signature":"one"}}]}]}`)
+	// Echoing both signatures, in either order, counts as echoed; echoing one does not.
+	resp, err = testSend(t, tr, srv.URL, "item", `{"stream":true,"messages":[{"role":"assistant","tool_calls":[{"extra_content":{"signature":"two"}},{"extra_content":{"signature":"one"}}]}]}`)
+	testBody(t, resp, err)
+	resp, err = testSend(t, tr, srv.URL, "item", `{"stream":true,"messages":[{"role":"assistant","tool_calls":[{"extra_content":{"signature":"two"}}]}]}`)
 	testBody(t, resp, err)
 	c := tr.TakeCalls("item")
-	if len(c) != 2 || c[0].ToolCalls != 3 || !c[0].SignatureIn ||
-		c[1].SignatureEchoed == nil || *c[1].SignatureEchoed {
-		t.Fatalf("calls = %+v, want 3 tool calls and a partial echo reported as not echoed", c)
+	if len(c) != 3 || c[0].ToolCalls != 3 || !c[0].SignatureIn ||
+		c[1].SignatureEchoed == nil || !*c[1].SignatureEchoed ||
+		c[2].SignatureEchoed == nil || *c[2].SignatureEchoed {
+		t.Fatalf("calls = %+v, want 3 tool calls, both signatures echoed, then a partial echo reported as not echoed", c)
+	}
+}
+
+func TestTransportNonStringToolIDKeepsUsage(t *testing.T) {
+	run := testRun(t, 2)
+	const frames = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":42}]}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" +
+		"data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, frames)
+	}))
+	defer srv.Close()
+	tr := testTransport(t, openRun(t, run), srv, ItemIDKey)
+	resp, err := testSend(t, tr, srv.URL, "item", `{"stream":true}`)
+	testBody(t, resp, err)
+	if c := tr.TakeCalls("item"); len(c) != 1 || c[0].ToolCalls != 1 || c[0].Usage == nil || c[0].Usage.Total != 12 {
+		t.Fatalf("calls = %+v, want one tool call and the measured usage", c)
 	}
 }
 
