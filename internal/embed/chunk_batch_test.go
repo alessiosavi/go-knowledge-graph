@@ -1,9 +1,8 @@
 package embed
 
 import (
-	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,47 +24,48 @@ func TestFurlsChunkBatchClassifiesEntriesAndBoundsRequests(t *testing.T) {
 	limits := f.ChunkBatchLimits()
 	full := strings.Repeat("x", limits.InputBytes)
 	for _, invalid := range [][]string{{full + "x"}, {full, full, full, full, full}, make([]string, 33)} {
-		if _, err := f.EmbedChunkBatch(t.Context(), invalid, nil); err == nil {
+		if _, err := f.EmbedChunkBatch(t.Context(), invalid); err == nil {
 			t.Fatal("oversized request reached adapter")
 		}
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("oversized requests made %d calls", requests.Load())
 	}
-	results, err := f.EmbedChunkBatch(t.Context(), []string{"ok", "outage", "bad", "limit"}, nil)
+	results, err := f.EmbedChunkBatch(t.Context(), []string{"ok", "outage", "bad", "limit"})
 	if err != nil || requests.Load() != 1 || len(results) != 4 ||
 		len(results[0].Vector) != 2 || !results[1].Transient || !results[2].Permanent || !results[3].Transient {
 		t.Fatalf("results = %+v, calls = %d, error = %v", results, requests.Load(), err)
 	}
 }
 
-func TestChunkBatchReportsHandoffBeforeResponse(t *testing.T) {
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		<-release
-		_, _ = io.WriteString(w, `{"results":[{"embedding":[1]}]}`)
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	f := &Furls{productClient: server.Client(), productURL: server.URL, dim: 1}
-	handedOff := make(chan struct{}, 1)
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.EmbedChunkBatch(ctx, []string{"fixture only"}, func() {
-			handedOff <- struct{}{}
+func TestFurlsChunkHTTPRejectionUsesStructuredEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		structured bool
+	}{
+		{name: "unknown", body: `{"error":"validation failed"}`},
+		{name: "unmatched", body: `{"results":[{"id":"other","error_code":"INVALID_INPUT"}]}`},
+		{name: "structured", body: fmt.Sprintf(`{"results":[{"id":%q,"error_code":"INPUT_TOO_LONG"}]}`, furlsTestEntryID("bad")), structured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "75")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			f := NewFurls(furlsConfig(server.URL))
+			results, err := f.EmbedChunkBatch(t.Context(), []string{"bad", "unknown"})
+			if tc.structured {
+				if err != nil || len(results) != 2 || !results[0].Permanent || !results[1].Transient {
+					t.Fatalf("structured results = %+v, %v", results, err)
+				}
+				return
+			}
+			var status HTTPError
+			if !errors.Is(err, ErrInputRejected) || !errors.As(err, &status) || status.RetryAfter != 75*time.Second || len(results) != 0 {
+				t.Fatalf("ambiguous response results = %+v, error = %+v", results, err)
+			}
 		})
-		done <- err
-	}()
-	select {
-	case <-handedOff:
-		close(release)
-	case <-ctx.Done():
-		close(release)
-		t.Fatal("no transport handoff while the response was blocked")
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
 	}
 }

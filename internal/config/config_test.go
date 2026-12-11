@@ -24,12 +24,13 @@ func TestChunkVectorModesAndAllowlist(t *testing.T) {
 	t.Setenv("GKG_CHUNK_VECTORS_DOMAINS", "parent, child")
 	t.Setenv("GKG_CHUNK_VECTORS_CAPACITY", "128")
 	t.Setenv("GKG_CHUNK_VECTORS_MEMORY_LIMIT_MIB", "832")
+	t.Setenv("GKG_CHUNK_VECTORS_BYTES_PER_VECTOR", "16384")
 	cfg, err = config.Load("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := cfg.ChunkVectors
-	if !got.Writes() || got.Reads() || !reflect.DeepEqual(got.Domains, []string{"parent", "child"}) || got.Capacity != 128 || got.MemoryLimitMiB != 832 {
+	if !got.Writes() || got.Reads() || !reflect.DeepEqual(got.Domains, []string{"parent", "child"}) || got.Capacity != 128 || got.MemoryLimitMiB != 832 || got.BytesPerVector != 16384 {
 		t.Fatalf("chunk vector env config = %+v", got)
 	}
 	t.Setenv("GKG_CHUNK_VECTORS_DOMAINS", "*")

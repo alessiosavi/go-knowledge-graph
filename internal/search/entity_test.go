@@ -85,10 +85,7 @@ func TestEntityHitsBatchesAndFiltersVectorIDs(t *testing.T) {
 				},
 			}
 			const limit = 3
-			candidates, err := entityCandidates(t.Context(), st, NewQueryEmbedding(t.Context(), fixedQueryVector{}, "query"), "query", limit, options{scope: graph.Exact("scope")})
-			if err != nil {
-				t.Fatal(err)
-			}
+			candidates := entityCandidates(t.Context(), st, st.text, NewQueryEmbedding(t.Context(), fixedQueryVector{}, "query"), limit, options{scope: graph.Exact("scope")})
 			hits := topHits(candidates, limit)
 			wantIDs := append(slices.Clone(stale), "other", "first", "second", "late")
 			if st.vectorLimit != 5*limit || len(st.lookups) != 1 || !slices.Equal(st.lookups[0], wantIDs) {
@@ -118,10 +115,10 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	hits, err := entityCandidates(ctx, st, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), "query", 3, options{scope: graph.Exact("scope")})
+	hits := entityCandidates(ctx, st, st.text, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), 3, options{scope: graph.Exact("scope")})
 	want := []Hit{{Domain: "scope", Kind: "entity", ID: "known", Title: "Known", Score: RRF(0) + RRF(0), mentions: 3}}
-	if err != nil || !slices.Equal(hits, want) {
-		t.Fatalf("entityCandidates = %+v, %v, want %+v, nil", hits, err, want)
+	if !slices.Equal(hits, want) {
+		t.Fatalf("entityCandidates = %+v, want %+v", hits, want)
 	}
 	if got := logs.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, st.err.Error()) {
 		t.Fatalf("logs = %q, want one warning about the lookup failure", got)
@@ -129,9 +126,9 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	st.vector = []string{"known"}
 	st.lookups = nil
 	logs.Reset()
-	hits, err = entityCandidates(ctx, st, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), "query", 3, options{scope: graph.Exact("scope")})
-	if err != nil || !slices.Equal(hits, want) || len(st.lookups) != 0 || logs.Len() != 0 {
-		t.Fatalf("known-only vector hits = %+v, %v, lookups = %v, logs = %q, want %+v, nil and no lookups or logs", hits, err, st.lookups, logs.String(), want)
+	hits = entityCandidates(ctx, st, st.text, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), 3, options{scope: graph.Exact("scope")})
+	if !slices.Equal(hits, want) || len(st.lookups) != 0 || logs.Len() != 0 {
+		t.Fatalf("known-only vector hits = %+v, lookups = %v, logs = %q, want %+v and no lookups or logs", hits, st.lookups, logs.String(), want)
 	}
 }
 
@@ -144,9 +141,9 @@ func TestEntityHitsKeepsKnownIDsAfterBatchTimeout(t *testing.T) {
 	}
 	for _, cause := range []error{graph.ErrQueryTimeout, context.DeadlineExceeded} {
 		st.err = fmt.Errorf("batch lookup: %w", cause)
-		hits, err := entityCandidates(ctx, st, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), "query", 3, options{})
-		if err != nil || len(hits) != 1 || hits[0].ID != "known" || hits[0].Score != 2*RRF(0) {
-			t.Errorf("batch timeout returned %v, %v, want the fused known hit", hits, err)
+		hits := entityCandidates(ctx, st, st.text, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), 3, options{})
+		if len(hits) != 1 || hits[0].ID != "known" || hits[0].Score != 2*RRF(0) {
+			t.Errorf("batch timeout returned %v, want the fused known hit", hits)
 		}
 	}
 }

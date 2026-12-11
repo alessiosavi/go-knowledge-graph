@@ -98,14 +98,19 @@ func vectorReadContext(ctx context.Context) (context.Context, context.CancelFunc
 }
 
 func vectorBudget(ctx context.Context, maximum time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, vectorTimeout(ctx, maximum))
+}
+
+func vectorTimeout(ctx context.Context, maximum time.Duration) time.Duration {
 	if deadline, ok := ctx.Deadline(); ok {
 		half := time.Until(deadline) / 2
 		if maximum == 0 {
-			return context.WithTimeout(ctx, half)
+			return half
 		}
-		maximum = min(maximum, half)
-	} else if maximum == 0 {
-		maximum = queryProviderTimeout
+		return min(maximum, half)
 	}
-	return context.WithTimeout(ctx, maximum)
+	if maximum == 0 {
+		return queryProviderTimeout
+	}
+	return maximum
 }

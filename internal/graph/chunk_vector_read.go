@@ -18,7 +18,7 @@ const chunkReadable = `m.phase = 'ready' AND m.space = $space AND m.target_gener
 func (s *Store) chunkReadParams(scope Scope, w DateWindow) (map[string]any, string) {
 	params := s.chunkWriteParams(s.chunkVectors.generation)
 	params["space"] = s.chunkVectors.space
-	filters := []string{chunkInputEligible, chunkIndexed, `d.domain IN coalesce(m.approved_domains, $approved)`}
+	filters := []string{chunkEligible, chunkIndexed}
 	if !scope.All() {
 		params["domains"] = scope.Domains
 		filters = append(filters, "d.domain IN $domains")
@@ -63,7 +63,7 @@ func (s *Store) ChunkDenseRound(ctx context.Context, vec []float64, depth int, s
 WHERE `+chunkReadable+`
 WITH m
 CALL vector_search.search('chunk_vec', $depth, $vec) YIELD node, distance
-WITH m, node AS ch, distance
+WITH node AS ch, distance
 MATCH (ch)<-[:HAS_CHUNK]-(d:Document)
 WHERE `+filters+`
 RETURN ch.id AS id, d.id AS doc_id, ch.text AS text, d.domain AS domain,

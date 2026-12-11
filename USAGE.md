@@ -1927,29 +1927,35 @@ An empty list disables chunk embedding and dense passage retrieval. Add each
 approved child explicitly. Search still resolves the requested domain and its
 immediate children, and applies the effective date window before dense ranks.
 The worker checks the owning domain at selection, dispatch and commit.
-Serving processes publish their configured approval list when they start.
-Use the same list for REST and standalone MCP. Retire processes with old
-configuration before rolling out an allowlist change.
+Run one `gkg serve` process per database. It alone runs the chunk-vector
+worker and provisions chunk-vector metadata. Standalone `gkg mcp` and eval
+can read a ready generation using their configured domain list. Give REST,
+MCP and eval the same list for consistent results. Restart serve to apply
+a domain approval change.
 
 Use the configured shared embedder and provide a measured initial index
 capacity with `GKG_CHUNK_VECTORS_CAPACITY`. Set
 `GKG_CHUNK_VECTORS_MEMORY_LIMIT_MIB` to the Memgraph container's memory limit.
 The provisional admission model checks total tracked store memory plus a
 reserve before index creation, gkg startup with an existing index, and each
-batch and commit. It uses 75% of the supplied limit and reserves 4 KiB plus
-eight bytes per dimension per estimated entry. Lifecycle measurements for
+batch and commit. It uses 75% of the supplied limit and defaults to 4 KiB plus
+eight bytes per dimension per estimated entry. Set
+`GKG_CHUNK_VECTORS_BYTES_PER_VECTOR` to a calibrated reserve in bytes.
+Lifecycle measurements for
 index creation, resize, restart and drop are required before rollout.
 The gkg startup check runs after Memgraph has recovered its own indexes.
 
 1. Start in `backfill` with the approved domains and watch
    `gkg_chunk_vector_coverage` for eligible, embedded, pending and parked
    counts. Check failures, estimated embedded tokens and admission refusals
-   at `/metrics`. A database lease gives one worker dispatch ownership.
-   While ingest is busy, backfill processes at most one input per five
-   seconds and advances through
-   `backfilling`, `validating` and `ready` after reaching 99% coverage.
-   Transient failures back off across restarts. Three permanent rejections
-   park an unchanged input. Changing the title or text makes it pending again.
+   at `/metrics`. While the ingest queue has jobs, backfill processes at
+   most one input per five seconds. Empty polls slow down to once per minute.
+   Backfill advances through `backfilling`, `validating` and `ready` after
+   reaching 99% coverage. Transient errors and ambiguous batch rejections
+   back off across restarts. An unchanged input parks after three specific
+   rejections. An ambiguous singleton must be rejected in three separate
+   worker steps with backoff between them. Changing the title or text makes
+   the input pending again.
 2. Run the eval against a frozen, ready snapshot before switching to `on`.
    Use `paused` to stop embedding while serving the ready index. Use
    `backfill` or `off` to turn off dense reads.

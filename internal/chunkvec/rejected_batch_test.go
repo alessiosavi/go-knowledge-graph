@@ -15,10 +15,18 @@ func TestSingletonRejectedBatchParks(t *testing.T) {
 		return nil, embed.HTTPError{Status: http.StatusUnprocessableEntity}
 	}
 	w := Worker{store: st, batch: batch}
-	for n := range 2 * graph.ChunkVectorMaxAttempts {
-		if err := w.step(t.Context(), time.Unix(int64(n+1)*3600, 0)); err != nil {
+	now := time.Unix(100, 0)
+	for n := 1; n <= graph.ChunkVectorMaxAttempts; n++ {
+		if err := w.step(t.Context(), now); err != nil {
 			t.Fatal(err)
 		}
+		if batch.calls != n || st.state.RetryAt.IsZero() {
+			t.Fatalf("step %d: calls=%d, backoff=%v", n, batch.calls, st.state.RetryAt)
+		}
+		if err := w.step(t.Context(), now.Add(time.Second)); err != nil || batch.calls != n {
+			t.Fatalf("called during backoff: calls=%d, err=%v", batch.calls, err)
+		}
+		now = st.state.RetryAt
 	}
 	if len(st.items) != 0 {
 		t.Fatalf("singleton was rejected %d times and is still pending with %d attempts", batch.calls, st.items[0].Attempts)
@@ -38,13 +46,13 @@ func TestChunkWorkerSplitsRejectedBatchAndPreservesOutageBackoff(t *testing.T) {
 			}
 			return nil, embed.HTTPError{Status: status}
 		}
-		w := NewWorker(st, batch, nil)
+		w := NewWorker(st, batch, nil, nil)
 		if err := w.step(t.Context(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		switch status {
 		case 400, 413, 422:
-			if batch.calls != 3 || len(st.items) != 1 || st.items[0].ID != "d" || st.items[0].Attempts != 1 || !st.state.RetryAt.IsZero() {
+			if batch.calls != 3 || len(st.items) != 1 || st.items[0].ID != "d" || st.items[0].Attempts != 1 || st.state.RetryAt.IsZero() {
 				t.Fatalf("HTTP %d: calls=%d, items=%v, state=%+v", status, batch.calls, st.items, st.state)
 			}
 		default:

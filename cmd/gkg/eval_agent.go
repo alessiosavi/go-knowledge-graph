@@ -287,7 +287,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			return fail(err)
 		}
 	}
-	if _, err := prepareChunkVectors(ctx, st, cfg, emb, false, opt.legs["chunk_dense"], nil); err != nil {
+	if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, opt.legs["chunk_dense"], nil); err != nil {
 		return fail(err)
 	}
 	transport, err := llmusage.NewTransport(ledger, host, llmusage.AskIDKey)

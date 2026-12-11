@@ -133,7 +133,7 @@ func runEvalRetrieval(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if _, err := prepareChunkVectors(ctx, st, cfg, emb, false, opt.LegOverrides["chunk_dense"], nil); err != nil {
+	if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, opt.LegOverrides["chunk_dense"], nil); err != nil {
 		fmt.Fprintf(stderr, "gkg eval-retrieval: %v\n", err)
 		return 1
 	}

@@ -19,6 +19,7 @@ type ChunkVectorConfig struct {
 	Domains        []string `yaml:"domains"`
 	Capacity       int      `yaml:"capacity"`
 	MemoryLimitMiB int      `yaml:"memory_limit_mib"`
+	BytesPerVector int      `yaml:"bytes_per_vector"`
 }
 
 func (c ChunkVectorConfig) Writes() bool {
@@ -35,8 +36,8 @@ func (c ChunkVectorConfig) validate() error {
 	default:
 		return fmt.Errorf("config: GKG_CHUNK_VECTORS must be off, backfill, on or paused")
 	}
-	if c.Capacity < 0 || c.MemoryLimitMiB < 0 {
-		return fmt.Errorf("config: chunk vector capacity and memory limit must be non-negative")
+	if c.Capacity < 0 || c.MemoryLimitMiB < 0 || c.BytesPerVector < 0 {
+		return fmt.Errorf("config: chunk vector capacity, memory limit and bytes per vector must be non-negative")
 	}
 	for i, slug := range c.Domains {
 		if !domain.ValidDomain(slug) || slices.Contains(c.Domains[:i], slug) {

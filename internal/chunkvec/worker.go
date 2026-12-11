@@ -2,24 +2,21 @@ package chunkvec
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/alessiosavi/GoGPUtils/retry"
 	"github.com/alessiosavi/go-knowledge-graph/internal/embed"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 type store interface {
 	ChunkVectorState(context.Context) (graph.ChunkVectorState, error)
-	ChunkVectorIngestBusy(context.Context) (bool, error)
 	PendingChunkVectors(context.Context, string, string, int) ([]graph.ChunkVectorInput, error)
 	AdmitChunkVectorBatch(context.Context, int) error
-	HoldChunkVectorWorkerLease(context.Context, string) (bool, error)
-	ReleaseChunkVectorWorkerLease(context.Context, string) error
-	DispatchChunkVectors(context.Context, string, string, []graph.ChunkVectorInput, func([]graph.ChunkVectorInput, func())) ([]string, error)
+	ApprovedChunkVectorInputs(context.Context, string, []graph.ChunkVectorInput) ([]graph.ChunkVectorInput, error)
 	CommitChunkVectors(context.Context, string, []graph.ChunkVectorResult) (int, error)
 	RecordChunkVectorBackoff(context.Context, string, time.Time, int) error
 	ClearChunkVectorBatch(context.Context, string, int) (bool, error)
@@ -31,38 +28,37 @@ type store interface {
 type metrics interface {
 	ChunkVectorCoverage(eligible, embedded, pending, parked int)
 	ChunkVectorBatch(failed, tokens int)
-	ChunkVectorPossibleUnapprovedDispatch()
 }
 
 type Worker struct {
 	store        store
 	batch        embed.ChunkBatcher
 	metrics      metrics
+	ingestBusy   func() bool
 	cursor       string
-	owner        string
 	nextBusyStep time.Time
+	nextPoll     time.Time
+	idleDelay    time.Duration
+	retryAt      time.Time
+	failures     int
 }
 
-func NewWorker(st store, batch embed.ChunkBatcher, obs metrics) *Worker {
-	return &Worker{store: st, batch: batch, metrics: obs}
+func NewWorker(st store, batch embed.ChunkBatcher, obs metrics, ingestBusy func() bool) *Worker {
+	return &Worker{store: st, batch: batch, metrics: obs, ingestBusy: ingestBusy}
 }
 
-const busyStepInterval = 5 * time.Second
+const (
+	busyStepInterval = 5 * time.Second
+	maxIdleDelay     = time.Minute
+	maxSplitRequests = 6
+)
 
-// Run paces backfill and renews the database-backed sender lease each tick.
+var outageBackoff = retry.Backoff{Base: 5 * time.Second, Max: 15 * time.Minute}
+
+// Run paces backfill and reports coverage until the serving process stops.
 func (w *Worker) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	defer func() {
-		if w.owner == "" {
-			return
-		}
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		if err := w.store.ReleaseChunkVectorWorkerLease(releaseCtx, w.owner); err != nil {
-			slog.WarnContext(releaseCtx, "chunk vectors: release worker lease", "err", err)
-		}
-	}()
 	var nextCoverage time.Time
 	for ctx.Err() == nil {
 		now := time.Now()
@@ -88,23 +84,16 @@ func (w *Worker) Run(ctx context.Context) {
 }
 
 func (w *Worker) step(ctx context.Context, now time.Time) error {
+	if now.Before(w.retryAt) || now.Before(w.nextPoll) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if w.owner == "" {
-		w.owner = rand.Text()
-	}
-	held, err := w.store.HoldChunkVectorWorkerLease(ctx, w.owner)
-	if err != nil || !held {
-		return err
-	}
 	state, err := w.store.ChunkVectorState(ctx)
 	if err != nil || state.TargetGeneration == "" || now.Before(state.RetryAt) {
 		return err
 	}
-	busy, err := w.store.ChunkVectorIngestBusy(ctx)
-	if err != nil {
-		return err
-	}
+	busy := w.ingestBusy != nil && w.ingestBusy()
 	clearLimit := 256
 	if busy {
 		if now.Before(w.nextBusyStep) {
@@ -157,142 +146,161 @@ func (w *Worker) coverage(ctx context.Context, generation string) (graph.ChunkVe
 
 func (w *Worker) processPending(ctx context.Context, now time.Time, state graph.ChunkVectorState, busy bool) error {
 	limits := w.batch.ChunkBatchLimits()
-	if limits.Inputs <= 0 || limits.InputBytes <= 0 || limits.RequestBytes < limits.InputBytes {
-		return fmt.Errorf("chunk vectors: incompatible embedder batch limits")
+	if limits.Inputs <= 0 || limits.InputBytes < embed.ChunkInputBytes || limits.RequestBytes < limits.InputBytes {
+		return fmt.Errorf("chunk vectors: embedder batch limits must support the prefix-v1 input bound")
 	}
-	limits.Inputs = min(limits.Inputs, 32)
 	if busy {
 		limits.Inputs = 1
 	}
-	pending, err := w.store.PendingChunkVectors(ctx, state.TargetGeneration, w.cursor, limits.Inputs)
+	generation := state.TargetGeneration
+	pending, err := w.store.PendingChunkVectors(ctx, generation, w.cursor, limits.Inputs)
+	if err == nil && len(pending) == 0 && w.cursor != "" {
+		w.cursor = ""
+		pending, err = w.store.PendingChunkVectors(ctx, generation, w.cursor, limits.Inputs)
+	}
 	if err != nil {
 		return err
 	}
 	if len(pending) == 0 {
-		if w.cursor != "" {
-			w.cursor = ""
-			return nil
-		}
 		if state.Phase == graph.ChunkVectorBackfilling {
-			stats, err := w.coverage(ctx, state.TargetGeneration)
-			if err == nil && stats.Validated() {
-				err = w.store.AdvanceChunkVectorPhase(ctx, state.TargetGeneration, state.Phase, graph.ChunkVectorValidating)
+			stats, err := w.coverage(ctx, generation)
+			if err != nil {
+				return err
 			}
-			return err
+			if stats.Validated() {
+				return w.store.AdvanceChunkVectorPhase(ctx, generation, state.Phase, graph.ChunkVectorValidating)
+			}
 		}
+		w.idleDelay = min(max(time.Second, 2*w.idleDelay), maxIdleDelay)
+		w.nextPoll = now.Add(w.idleDelay)
 		return nil
 	}
+	w.idleDelay, w.nextPoll = 0, time.Time{}
 	bytes := 0
-	n := 0
-	for _, item := range pending {
-		if len(item.Text) > limits.InputBytes {
-			return fmt.Errorf("chunk vectors: input exceeds embedder token budget")
-		}
-		if bytes+len(item.Text) > limits.RequestBytes || n >= limits.Inputs {
+	for i, item := range pending {
+		bytes += len(item.Text)
+		if bytes > limits.RequestBytes {
+			pending = pending[:i]
 			break
 		}
-		bytes += len(item.Text)
-		n++
 	}
-	pending = pending[:n]
 	if err := w.store.AdmitChunkVectorBatch(ctx, len(pending)); err != nil {
 		return err
 	}
-	w.cursor = pending[len(pending)-1].ID
-	requestCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	start := time.Now()
-	transient, err := w.send(requestCtx, ctx, state.TargetGeneration, pending)
-	if err != nil {
-		return err
-	}
-	if transient {
-		prior := min(8, max(0, state.TransientFailures))
-		retry := min(15*time.Minute, 5*time.Second<<prior)
-		retryAt := now.Add(time.Since(start)).Add(retry)
-		slog.WarnContext(ctx, "chunk vectors: transient embedding failure", "retry_in", retry)
-		return w.store.RecordChunkVectorBackoff(ctx, state.TargetGeneration, retryAt, prior+1)
-	}
-	if state.TransientFailures != 0 && requestCtx.Err() == nil {
-		return w.store.RecordChunkVectorBackoff(ctx, state.TargetGeneration, time.Time{}, 0)
-	}
-	return nil
+	return w.sendAndCommit(ctx, now, state, pending)
 }
 
-// send isolates a request-wide input rejection by bisection. The original
-// batch bounds the number of attempts and every child shares its deadline.
-func (w *Worker) send(requestCtx, ctx context.Context, generation string, pending []graph.ChunkVectorInput) (bool, error) {
-	if requestCtx.Err() != nil {
-		return true, ctx.Err()
+type batchOutcome struct {
+	writes     []graph.ChunkVectorResult
+	dispatched bool
+	transient  bool
+	retryAfter time.Duration
+}
+
+func (w *Worker) sendAndCommit(ctx context.Context, now time.Time, state graph.ChunkVectorState, pending []graph.ChunkVectorInput) error {
+	start := time.Now()
+	requestCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	outcome, sendErr := w.send(requestCtx, state.TargetGeneration, pending)
+	cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	var items []graph.ChunkVectorInput
-	var results []embed.ChunkEntry
-	var requestErr error
-	changed, err := w.store.DispatchChunkVectors(requestCtx, generation, w.owner, pending, func(approved []graph.ChunkVectorInput, handoff func()) {
-		items = approved
-		texts := make([]string, len(approved))
-		for i, item := range approved {
+	generation := state.TargetGeneration
+	var backoffErr, commitErr error
+	switch {
+	case outcome.transient:
+		w.failures = min(8, max(0, w.failures, state.TransientFailures)) + 1
+		delay := max(outageBackoff.Delay(w.failures), outcome.retryAfter)
+		w.retryAt = now.Add(time.Since(start)).Add(delay)
+		slog.WarnContext(ctx, "chunk vectors: embedding backed off", "retry_in", delay)
+		backoffErr = w.store.RecordChunkVectorBackoff(ctx, generation, w.retryAt, w.failures)
+	case outcome.dispatched && sendErr == nil && (w.failures != 0 || state.TransientFailures != 0):
+		w.retryAt, w.failures = time.Time{}, 0
+		backoffErr = w.store.RecordChunkVectorBackoff(ctx, generation, time.Time{}, 0)
+	}
+	if len(outcome.writes) > 0 {
+		_, commitErr = w.store.CommitChunkVectors(ctx, generation, outcome.writes)
+	}
+	return errors.Join(sendErr, backoffErr, commitErr)
+}
+
+// send uses breadth-first probes so a request-wide rejection cannot trigger an
+// unbounded tree of retries. All probes share the original request deadline.
+func (w *Worker) send(ctx context.Context, generation string, pending []graph.ChunkVectorInput) (batchOutcome, error) {
+	queue := [][]graph.ChunkVectorInput{pending}
+	var outcome batchOutcome
+	var singletonRejections []graph.ChunkVectorResult
+	var answeredEntries bool
+	calls := 0
+	for len(queue) > 0 && calls <= maxSplitRequests {
+		claims := queue[0]
+		queue = queue[1:]
+		items, err := w.store.ApprovedChunkVectorInputs(ctx, generation, claims)
+		if err != nil || ctx.Err() != nil {
+			outcome.transient = outcome.transient || outcome.dispatched && ctx.Err() != nil
+			return outcome, errors.Join(err, ctx.Err())
+		}
+		if len(items) == 0 {
+			continue
+		}
+		texts := make([]string, len(items))
+		for i, item := range items {
 			texts[i] = item.Text
 		}
-		results, requestErr = w.batch.EmbedChunkBatch(requestCtx, texts, handoff)
-	})
-	for _, doc := range changed {
-		if w.metrics != nil {
-			w.metrics.ChunkVectorPossibleUnapprovedDispatch()
+		if err := ctx.Err(); err != nil {
+			outcome.transient = outcome.transient || outcome.dispatched
+			return outcome, err
 		}
-		slog.WarnContext(ctx, "chunk vectors: possible unapproved dispatch", "doc_id", doc)
-	}
-	if ctx.Err() != nil {
-		return false, ctx.Err()
-	}
-	if requestCtx.Err() != nil {
-		w.recordBatch(len(items), 0)
-		return true, nil
-	}
-	if err != nil || len(items) == 0 {
-		return false, err
-	}
-	if errors.Is(requestErr, embed.ErrInputRejected) {
-		if len(items) == 1 {
-			results = []embed.ChunkEntry{{Permanent: true}}
-			requestErr = nil
-		} else {
+		calls++
+		outcome.dispatched = true
+		results, err := w.batch.EmbedChunkBatch(ctx, texts)
+		w.cursor = max(w.cursor, items[len(items)-1].ID)
+		if err != nil || len(results) != len(items) || ctx.Err() != nil {
+			outcome.transient = true
 			w.recordBatch(len(items), 0)
-			mid := len(items) / 2
-			transient, err := w.send(requestCtx, ctx, generation, items[:mid])
-			if transient || err != nil {
-				return transient, err
+			var hint interface{ RetryDelay() time.Duration }
+			if errors.As(err, &hint) {
+				outcome.retryAfter = max(outcome.retryAfter, hint.RetryDelay())
 			}
-			return w.send(requestCtx, ctx, generation, items[mid:])
+			if outcome.retryAfter > 0 || !errors.Is(err, embed.ErrInputRejected) || ctx.Err() != nil {
+				break
+			}
+			if len(items) > 1 {
+				mid := len(items) / 2
+				queue = append(queue, items[:mid], items[mid:])
+			} else {
+				singletonRejections = append(singletonRejections, graph.ChunkVectorResult{
+					ChunkVectorInput: items[0], PermanentFailure: true,
+				})
+				answeredEntries = answeredEntries || calls == 1
+			}
+			continue
 		}
-	}
-	if requestErr != nil || len(results) != len(items) {
-		w.recordBatch(len(items), 0)
-		return true, nil
-	}
-
-	writes := make([]graph.ChunkVectorResult, 0, len(items))
-	var failed, tokens int
-	var transient bool
-	for i, result := range results {
-		item := items[i]
-		switch {
-		case result.Permanent:
-			writes = append(writes, graph.ChunkVectorResult{ChunkVectorInput: item, PermanentFailure: true})
-			failed++
-		case !result.Transient && len(result.Vector) != 0:
-			writes = append(writes, graph.ChunkVectorResult{ChunkVectorInput: item, Vector: result.Vector})
-			tokens += (len(item.Text) + 3) / 4
-		default:
-			transient = true
-			failed++
+		var failed, tokens int
+		for i, result := range results {
+			item := items[i]
+			switch {
+			case result.Permanent:
+				answeredEntries = true
+				outcome.writes = append(outcome.writes, graph.ChunkVectorResult{ChunkVectorInput: item, PermanentFailure: true})
+				failed++
+			case !result.Transient && len(result.Vector) != 0:
+				answeredEntries = true
+				outcome.writes = append(outcome.writes, graph.ChunkVectorResult{ChunkVectorInput: item, Vector: result.Vector})
+				tokens += (len(item.Text) + 3) / 4
+			default:
+				outcome.transient = true
+				failed++
+			}
 		}
+		w.recordBatch(failed, tokens)
 	}
-	w.recordBatch(failed, tokens)
-	if len(writes) != 0 {
-		_, err = w.store.CommitChunkVectors(ctx, generation, writes)
+	// A rejected probe is evidence only when the step independently sent a
+	// singleton or the service provided an item-specific result on another probe.
+	if answeredEntries {
+		outcome.writes = append(outcome.writes, singletonRejections...)
 	}
-	return transient, err
+	return outcome, nil
 }
 
 func (w *Worker) recordBatch(failed, tokens int) {

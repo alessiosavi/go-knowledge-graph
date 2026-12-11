@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net/http/httptrace"
 )
 
 // ChunkInputBytes is a conservative input-token bound for prefix v1.
@@ -21,18 +20,17 @@ type ChunkEntry struct {
 	Permanent bool
 }
 
-// ChunkBatcher embeds one bounded request. Handoff runs when the request
-// has been written to the transport, including a possible partial write.
+// ChunkBatcher embeds one bounded request.
 type ChunkBatcher interface {
 	ChunkBatchLimits() ChunkBatchLimits
-	EmbedChunkBatch(context.Context, []string, func()) ([]ChunkEntry, error)
+	EmbedChunkBatch(context.Context, []string) ([]ChunkEntry, error)
 }
 
 func (f *Furls) ChunkBatchLimits() ChunkBatchLimits {
 	return ChunkBatchLimits{Inputs: f.BatchOnceLimit(), InputBytes: ChunkInputBytes, RequestBytes: 32768}
 }
 
-func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string, handoff func()) ([]ChunkEntry, error) {
+func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string) ([]ChunkEntry, error) {
 	limits := f.ChunkBatchLimits()
 	bytes := 0
 	for _, text := range texts {
@@ -44,12 +42,7 @@ func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string, handoff fun
 	if bytes > limits.RequestBytes {
 		return nil, fmt.Errorf("embed: chunk request exceeds batch token budget")
 	}
-	if handoff != nil {
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-			WroteRequest: func(httptrace.WroteRequestInfo) { handoff() },
-		})
-	}
-	entries, err := f.EmbedBatchOnce(ctx, texts)
+	entries, err := f.embedBatchOnce(ctx, texts, furlsChunkBatch)
 	if err != nil {
 		return nil, err
 	}
@@ -58,13 +51,17 @@ func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string, handoff fun
 		switch {
 		case ValidChunkVector(entry.Embedding, f.dim):
 			out[i].Vector = entry.Embedding
-		case entry.ErrorCode == "INVALID_INPUT" || entry.ErrorCode == "INPUT_TOO_LONG":
+		case chunkInputRejected(entry.ErrorCode):
 			out[i].Permanent = true
 		default:
 			out[i].Transient = true
 		}
 	}
 	return out, nil
+}
+
+func chunkInputRejected(code string) bool {
+	return code == "INVALID_INPUT" || code == "INPUT_TOO_LONG"
 }
 
 // ValidChunkVector also checks representability in the f16 cosine index.

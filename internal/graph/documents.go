@@ -150,7 +150,7 @@ func txUpsertDocument(ctx context.Context, tx neo4j.ManagedTransaction, id strin
 		"spool_digest": in.SpoolPayloadDigest, "decoder_input_sha256": in.DecoderInputSHA256,
 		"document_date": in.DocumentDate,
 	}
-	if err := txRun(ctx, tx, `
+	if err := txRun(ctx, tx, chunkVectorMeta+`
 MATCH (d:Document {id:$id})-[:HAS_CHUNK]->(ch:Chunk)
 WHERE coalesce(d.title, '') <> $title AND `+chunkHasVectorState+`
 `+clearChunkVector, params); err != nil {
@@ -159,9 +159,7 @@ WHERE coalesce(d.title, '') <> $title AND `+chunkHasVectorState+`
 	if err := txRun(ctx, tx, `
 MERGE (d:Document {id: $id})
 ON CREATE SET d.created_at = $now
-SET d.chunk_input_revision = CASE WHEN coalesce(d.title, '') <> $title THEN coalesce(d.chunk_input_revision,0)+1 ELSE d.chunk_input_revision END,
-    d.chunk_dispatch_epoch = CASE WHEN $domain <> '' AND coalesce(d.domain, '') <> $domain THEN coalesce(d.chunk_dispatch_epoch,0)+1 ELSE d.chunk_dispatch_epoch END,
-    d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $title,
+SET d.source_kind = $kind, d.source = $source, d.final_url = $final, d.title = $title,
     d.title_source = $title_source, d.hash = $hash, d.labels = $labels,
     d.status = $status, d.error = '', d.updated_at = $now,
     d.version_at = CASE WHEN $preserve_version THEN d.version_at ELSE $now END,
@@ -374,7 +372,7 @@ WHERE rf.chunk_id IN expired
 DELETE rf`, params); err != nil {
 			return fmt.Errorf("graph: clear rejections on changed or missing chunks: %w", err)
 		}
-		if err := txRun(ctx, tx, `
+		if err := txRun(ctx, tx, chunkVectorMeta+`
 UNWIND $chunks AS c
 MATCH (ch:Chunk {id:c.id})
 WHERE coalesce(ch.text, '') <> c.text AND `+chunkHasVectorState+`
@@ -435,7 +433,7 @@ MATCH (:Entity)-[r]->(:Entity) WHERE r.chunk_id IN $ids DELETE r`,
 		if err := txRun(ctx, tx, `
 UNWIND $ids AS cid
 MATCH (ch:Chunk {id: cid})
-`+clearChunkVector+`DETACH DELETE ch`,
+`+clearChunkVectorBeforeDelete+`DETACH DELETE ch`,
 			map[string]any{"ids": ids}); err != nil {
 			return fmt.Errorf("graph: prune stale chunks: %w", err)
 		}
@@ -811,7 +809,7 @@ MATCH (:Entity)-[r]->(:Entity) WHERE r.doc_id = $doc DELETE r`,
 	}
 	if err := txRun(ctx, tx, `
 MATCH (:Document {id: $doc})-[:HAS_CHUNK]->(ch:Chunk)
-`+clearChunkVector+`DETACH DELETE ch`,
+`+clearChunkVectorBeforeDelete+`DETACH DELETE ch`,
 		map[string]any{"doc": docID}); err != nil {
 		return fmt.Errorf("graph: delete chunks: %w", err)
 	}

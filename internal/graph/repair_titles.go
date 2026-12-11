@@ -89,7 +89,7 @@ func (s *Store) SetMissingDocumentTitles(ctx context.Context, domain string, upd
 	var counts map[string]int
 	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
 		params := map[string]any{"rows": rows, "domain": domain}
-		if err := txRun(ctx, tx, `
+		if err := txRun(ctx, tx, chunkVectorMeta+`
 UNWIND $rows AS row
 MATCH (d:Document {id:row.id})-[:HAS_CHUNK]->(ch:Chunk)
 WHERE coalesce(d.title, '') = '' AND row.title <> '' AND ($domain = '' OR d.domain = $domain) AND `+chunkHasVectorState+`
@@ -100,8 +100,7 @@ WHERE coalesce(d.title, '') = '' AND row.title <> '' AND ($domain = '' OR d.doma
 UNWIND $rows AS row
 MATCH (d:Document {id: row.id})
 WHERE coalesce(d.title, '') = '' AND ($domain = '' OR d.domain = $domain)
-SET d.title = row.title, d.title_source = row.origin,
-    d.chunk_input_revision = coalesce(d.chunk_input_revision,0)+1
+SET d.title = row.title, d.title_source = row.origin
 RETURN row.origin AS origin, count(*) AS applied`, params)
 		if err != nil {
 			return err

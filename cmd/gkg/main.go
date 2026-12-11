@@ -508,8 +508,10 @@ func buildPipeline(ctx context.Context, cfg config.Config, st *graph.Store) (*in
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := st.CheckChunkVectorSpace(ctx, emb.Space()); err != nil {
-			return nil, nil, err
+		if mode := cfg.ChunkVectors.Mode; mode != "" && mode != config.ChunkVectorsOff {
+			if err := st.CheckChunkVectorSpace(ctx, emb.Space()); err != nil {
+				return nil, nil, err
+			}
 		}
 		// Warn-only space tripwire: two providers can share a dimension,
 		// so the store cannot detect a source switch — a mismatch means
@@ -580,13 +582,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
-	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, true, false, metrics)
+	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, pipe.HasQueuedDocuments, false, metrics)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
-	defer startChunkVectorWorker(ctx, chunkWorker)()
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
 	workers.Start(ctx)
@@ -594,6 +595,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
+
+	defer startChunkVectorWorker(ctx, chunkWorker)()
 
 	rest := newAPIServer(state, cfg, st, pipe, emb, metrics)
 	srv := &http.Server{
@@ -861,12 +864,10 @@ func runMCP(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
 		return 1
 	}
-	chunkWorker, err := prepareChunkVectors(ctx, st, cfg, emb, true, false, obs.New())
-	if err != nil {
+	if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, false, nil); err != nil {
 		fmt.Fprintf(stderr, "gkg mcp: %v\n", err)
 		return 1
 	}
-	defer startChunkVectorWorker(ctx, chunkWorker)()
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
 	workers.Start(ctx)
 	if err := pipe.Recover(ctx); err != nil {

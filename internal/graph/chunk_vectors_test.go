@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,7 +200,15 @@ func TestChunkVectorsMemgraphFreshness(t *testing.T) {
 			t.Fatalf("dense hits scope=%+v window=%+v: %+v, %v", tc.scope, tc.window, hits, err)
 		}
 	}
-	put("Rewritten input")
+	cfg.Mode = config.ChunkVectorsOff
+	off := open(false, nil)
+	if err := off.PrepareChunkVectors(ctx, cfg, "simulated|other-model|8", dim, false, false, nil, nil); err != nil {
+		t.Fatalf("off startup fenced by existing vector space: %v", err)
+	}
+	if err := off.PutChunks(ctx, doc.ID, []graph.Chunk{{Text: "Rewritten input"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mode = config.ChunkVectorsPaused
 	checkHits(paused, 0)
 	stale := claim()
 	put("Another rewrite")
@@ -249,68 +256,64 @@ func TestChunkVectorsMemgraphFreshness(t *testing.T) {
 	if err := st.SetStatus(ctx, doc.ID, graph.StatusDone, ""); err != nil {
 		t.Fatal(err)
 	}
-	const owner = "fixture-worker"
-	held, err := st.HoldChunkVectorWorkerLease(ctx, owner)
-	if err != nil || !held {
-		t.Fatalf("worker lease = %v, %v", held, err)
+	// The MCP and eval reader path can consume ready vectors but cannot
+	// select, publish, clear or provision worker state.
+	cfg.Mode = config.ChunkVectorsOn
+	reader := open(false, admit)
+	checkHits(reader, 1)
+	if pending, err := reader.PendingChunkVectors(ctx, generation, "", 3); err != nil || len(pending) != 0 {
+		t.Fatalf("read-only process can claim work: %v, %v", pending, err)
 	}
-	other := open(false, admit)
-	if held, err := other.HoldChunkVectorWorkerLease(ctx, "other-worker"); err != nil || held {
-		t.Fatalf("second store worker lease = %v, %v", held, err)
+	if n, err := reader.CommitChunkVectors(ctx, generation, []graph.ChunkVectorResult{{ChunkVectorInput: moved, Vector: vector}}); err != nil || n != 0 {
+		t.Fatalf("read-only process can publish work: %d, %v", n, err)
 	}
-	t.Run("AllowlistChangeDuringDispatch", func(t *testing.T) {
-		revoked := cfg
-		revoked.Domains = nil
-		var updateErr error
-		changed, err := st.DispatchChunkVectors(ctx, generation, owner, []graph.ChunkVectorInput{moved}, func(_ []graph.ChunkVectorInput, handoff func()) {
-			handoff()
-			updateErr = other.PrepareChunkVectors(ctx, revoked, space, dim, true, false, admit, nil)
+
+	t.Run("MoveDuringRequest", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		sending, finish := make(chan struct{}), make(chan struct{})
+		defer close(finish)
+		done := make(chan error, 1)
+		go func() {
+			items, err := st.ApprovedChunkVectorInputs(ctx, generation, []graph.ChunkVectorInput{moved})
+			if err != nil || len(items) != 1 {
+				done <- fmt.Errorf("approved inputs = %+v, %v", items, err)
+				return
+			}
+			close(sending)
+			select {
+			case <-finish:
+				done <- nil
+			case <-ctx.Done():
+				done <- ctx.Err()
+			}
+		}()
+		select {
+		case <-sending:
+		case err := <-done:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if err := st.MoveDocument(ctx, doc.ID, outside, "chunk-vectors-move", "move", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+		unrelated, err := st.UpsertDocument(ctx, graph.DocumentInput{Kind: "text", Source: input.Source + "-unrelated", Hash: "hash"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := st.DeleteDocument(context.Background(), unrelated.ID); err != nil {
+				t.Error(err)
+			}
 		})
-		if err != nil || updateErr != nil || !slices.Equal(changed, []string{doc.ID}) {
-			t.Fatalf("cross-store approval audit = %v, dispatch err=%v, update err=%v", changed, err, updateErr)
-		}
-		commit(moved, 0)
-		checkHits(paused, 0)
-		if err := other.PrepareChunkVectors(ctx, cfg, space, dim, true, false, admit, nil); err != nil {
-			t.Fatal(err)
-		}
-		checkHits(paused, 1)
-		if _, err := st.DispatchChunkVectors(ctx, generation, owner, []graph.ChunkVectorInput{moved}, func([]graph.ChunkVectorInput, func()) {
-			t.Error("restoring approval revived a stale dispatch claim")
-		}); err != nil {
-			t.Fatal(err)
-		}
-		count, err := st.CommitChunkVectors(ctx, generation, []graph.ChunkVectorResult{{ChunkVectorInput: moved, Vector: vector}})
-		if err != nil || count != 0 {
-			t.Fatalf("restoring approval revived a stale commit: count=%d, err=%v", count, err)
-		}
 	})
-	moved = claim()
-	var moveErr error
-	changed, err := st.DispatchChunkVectors(ctx, generation, owner, []graph.ChunkVectorInput{moved}, func(items []graph.ChunkVectorInput, handoff func()) {
-		if len(items) != 1 || items[0].ID != moved.ID {
-			t.Fatalf("approved dispatch = %+v", items)
-		}
-		// A second process can change the owning domain after the check.
-		moveErr = other.MoveDocument(ctx, doc.ID, outside, "chunk-vectors-move", "move", "fixture")
-		handoff()
-	})
-	if err != nil || moveErr != nil || !slices.Equal(changed, []string{doc.ID}) {
-		t.Fatalf("cross-store dispatch audit = %v, dispatch err=%v, move err=%v", changed, err, moveErr)
-	}
-	if _, err := st.DispatchChunkVectors(ctx, generation, owner, []graph.ChunkVectorInput{moved}, func([]graph.ChunkVectorInput, func()) {
-		t.Error("dispatch called transport after revocation")
-	}); err != nil {
-		t.Fatal(err)
+	if items, err := st.ApprovedChunkVectorInputs(ctx, generation, []graph.ChunkVectorInput{moved}); err != nil || len(items) != 0 {
+		t.Fatalf("a completed move left the dispatch approved: %v, %v", items, err)
 	}
 	commit(moved, 0)
 	checkHits(paused, 0)
-	if err := st.ReleaseChunkVectorWorkerLease(ctx, owner); err != nil {
-		t.Fatal(err)
-	}
-	if held, err := other.HoldChunkVectorWorkerLease(ctx, "other-worker"); err != nil || !held {
-		t.Fatalf("second store lease after release = %v, %v", held, err)
-	}
+
 	if err := st.CheckChunkVectorSpace(ctx, "simulated|other-model|8"); err == nil {
 		t.Fatal("same-dimension model switch was accepted")
 	}

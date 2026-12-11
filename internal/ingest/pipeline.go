@@ -288,6 +288,9 @@ func NewPipeline(cfg config.Config, st *graph.Store, prov extract.Provider, ix *
 	}
 }
 
+// HasQueuedDocuments reports whether workers have submissions waiting.
+func (p *Pipeline) HasQueuedDocuments() bool { return len(p.jobs) != 0 }
+
 // Submit resolves the identity, decodes the content, applies the hash no-op
 // (bypassed by Force) and queues the document for processing. If the request
 // ends while the queue is full, the published document is handed to a

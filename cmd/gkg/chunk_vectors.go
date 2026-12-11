@@ -13,8 +13,9 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
-func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config, emb search.QueryEmbedder, serve, evalDense bool, metrics *obs.Metrics) (*chunkvec.Worker, error) {
+func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config, emb search.QueryEmbedder, ingestBusy func() bool, evalDense bool, metrics *obs.Metrics) (*chunkvec.Worker, error) {
 	c := cfg.ChunkVectors
+	serve := ingestBusy != nil
 	write := serve && c.Writes() && len(c.Domains) > 0
 	var space string
 	if provider, ok := emb.(interface{ Space() string }); ok {
@@ -24,7 +25,7 @@ func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config
 	if write && !batchSupported {
 		return nil, fmt.Errorf("chunk vectors: configured embedder lacks bounded document batching")
 	}
-	baseAdmit := chunkvec.Admission(st, c.MemoryLimitMiB, cfg.Embedder.Dim)
+	baseAdmit := chunkvec.Admission(st, c.MemoryLimitMiB, cfg.Embedder.Dim, c.BytesPerVector)
 	admit := func(ctx context.Context, entries int) error {
 		err := baseAdmit(ctx, entries)
 		if err != nil {
@@ -45,7 +46,7 @@ func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config
 	if !write {
 		return nil, nil
 	}
-	return chunkvec.NewWorker(st, batch, metrics), nil
+	return chunkvec.NewWorker(st, batch, metrics, ingestBusy), nil
 }
 
 func startChunkVectorWorker(ctx context.Context, worker *chunkvec.Worker) func() {

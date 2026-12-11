@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alessiosavi/GoGPUtils/retry"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
@@ -112,11 +113,15 @@ func (f *Furls) BatchOnceLimit() int {
 
 // EmbedBatchOnce sends one product-side POST and returns individual outcomes.
 func (f *Furls) EmbedBatchOnce(ctx context.Context, texts []string) ([]EntryResult, error) {
+	return f.embedBatchOnce(ctx, texts, furlsSingleBatch)
+}
+
+func (f *Furls) embedBatchOnce(ctx context.Context, texts []string, policy furlsCallPolicy) ([]EntryResult, error) {
 	if len(texts) == 0 || len(texts) > f.BatchOnceLimit() {
 		return nil, fmt.Errorf("embed: furls: expected 1 to %d texts, got %d", f.BatchOnceLimit(), len(texts))
 	}
 	client := withoutRedirects(f.productClient)
-	vecs, failures, err := f.call(ctx, client, f.productURL, furlsEntries(texts), furlsSingleBatch)
+	vecs, failures, err := f.call(ctx, client, f.productURL, furlsEntries(texts), policy)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +340,7 @@ type furlsCallPolicy uint8
 const (
 	furlsLegacy furlsCallPolicy = iota
 	furlsSingleBatch
+	furlsChunkBatch
 	furlsSingleQuery
 )
 
@@ -398,23 +404,32 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	var rejection error
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if once {
-			return nil, nil, HTTPError{Status: resp.StatusCode}
+		if !once {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
+			return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 		}
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
-		return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		hint, _ := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		status := HTTPError{Status: resp.StatusCode, RetryAfter: hint}
+		if policy != furlsChunkBatch || !errors.Is(status, ErrInputRejected) {
+			return nil, nil, status
+		}
+		rejection = status
 	}
 	var parsed struct {
 		Results []furlsResult `json:"results"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, furlsResponseCap)).Decode(&parsed); err != nil {
+		if rejection != nil {
+			return nil, nil, rejection
+		}
 		if once {
 			return nil, nil, fmt.Errorf("%w: cannot read furls response", ErrTransport)
 		}
 		return nil, nil, fmt.Errorf("embed: furls: decode response: %w", err)
 	}
-	if once && parsed.Results == nil {
+	if once && parsed.Results == nil && rejection == nil {
 		return nil, nil, errors.New("embed: furls: response missing results")
 	}
 	byID := make(map[string]furlsResult, len(parsed.Results))
@@ -423,17 +438,25 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 	}
 	vecs := make([][]float64, len(entries))
 	var failures []furlsFailure
+	structuredRejection := false
 	for i, e := range entries {
 		r, ok := byID[e.ID]
 		if !ok && i < len(parsed.Results) && parsed.Results[i].ID == "" {
 			// A slot without an id is safe to use positionally.
 			r = parsed.Results[i]
 		}
-		if len(r.Embedding) > 0 && (policy != furlsSingleBatch || (r.ErrorCode == "" && r.Error == "")) {
+		if rejection != nil {
+			structuredRejection = structuredRejection || chunkInputRejected(r.ErrorCode)
+		}
+		strict := policy == furlsSingleBatch || policy == furlsChunkBatch
+		if rejection == nil && len(r.Embedding) > 0 && (!strict || (r.ErrorCode == "" && r.Error == "")) {
 			vecs[i] = r.Embedding
 			continue
 		}
 		failures = append(failures, furlsFailure{index: i, errorCode: r.ErrorCode, message: r.Error})
+	}
+	if rejection != nil && !structuredRejection {
+		return nil, nil, rejection
 	}
 	return vecs, failures, nil
 }

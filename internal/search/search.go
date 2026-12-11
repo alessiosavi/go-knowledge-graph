@@ -142,23 +142,15 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		limit = 20
 	}
 
-	space := embeddingSpace(emb)
-	dense := eligibleChunkDense(ctx, st, space, kind, opt)
-	entityVector := emb != nil && kind != "chunk" && eligibleEntityVector(ctx, st, space)
-	var future *QueryEmbedding
-	if entityVector || dense != nil {
-		var shared bool
-		future, shared = emb.(*QueryEmbedding)
-		if !shared {
-			var maximum time.Duration
-			if dense != nil {
-				maximum = 500 * time.Millisecond
-			}
-			embedCtx, cancel := vectorBudget(ctx, maximum)
-			defer cancel()
-			future = newQueryEmbedding(embedCtx, emb, q, 0)
-		}
-		future.start()
+	// Lexical reads use the caller's context. Optional readiness and embedding
+	// run concurrently so neither can delay starting a required read.
+	var optional <-chan queryVectorLegs
+	if emb != nil {
+		vectorCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ready := make(chan queryVectorLegs, 1)
+		optional = ready
+		go func() { ready <- prepareQueryVectors(vectorCtx, st, emb, q, kind, opt) }()
 	}
 
 	var chunkRows []graph.ChunkSearchRow
@@ -171,25 +163,41 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		opt.recordLeg("chunk_bm25", len(chunkRows))
 	}
+	var entityRows []graph.EntitySearchRow
+	if kind != "chunk" {
+		var err error
+		entityRows, err = st.EntityTextSearchIn(ctx, q, opt.scope, limit)
+		if err != nil {
+			opt.recordLeg("entity_text", 0)
+			return nil, fmt.Errorf("search: entity text leg: %w", err)
+		}
+		opt.recordLeg("entity_text", len(entityRows))
+	}
+	var vectors queryVectorLegs
+	if optional != nil {
+		select {
+		case vectors = <-optional:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
 	var entities []Hit
 	if kind != "chunk" {
 		var entityFuture *QueryEmbedding
-		if entityVector {
-			entityFuture = future
+		if vectors.entity {
+			entityFuture = vectors.future
 		}
-		var err error
-		entities, err = entityCandidates(ctx, st, entityFuture, q, limit, opt)
-		if err != nil {
-			return nil, err
-		}
+		entities = entityCandidates(ctx, st, entityRows, entityFuture, limit, opt)
 	}
+
 	if kind == "entity" {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(ctx, chunkRows, dense, future, q, limit, opt)
+	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -197,6 +205,31 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		return chunks, nil
 	}
 	return mixedHits(entities, chunks, q, limit, denseUsed, opt), nil
+}
+
+type queryVectorLegs struct {
+	chunk  chunkDenseStore
+	entity bool
+	future *QueryEmbedding
+}
+
+func prepareQueryVectors(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, opt options) queryVectorLegs {
+	space := embeddingSpace(emb)
+	dense := eligibleChunkDense(ctx, st, space, kind, opt)
+	entity := kind != "chunk" && eligibleEntityVector(ctx, st, space)
+	if !entity && dense == nil {
+		return queryVectorLegs{}
+	}
+	future, shared := emb.(*QueryEmbedding)
+	if !shared {
+		var maximum time.Duration
+		if dense != nil {
+			maximum = 500 * time.Millisecond
+		}
+		future = newQueryEmbedding(ctx, emb, q, vectorTimeout(ctx, maximum))
+	}
+	future.start()
+	return queryVectorLegs{chunk: dense, entity: entity, future: future}
 }
 
 // Mixed search keeps the lexical ordering when dense contributes no hits.
@@ -252,14 +285,7 @@ func eligibleEntityVector(ctx context.Context, st Store, space string) bool {
 
 // entityCandidates keeps both legs' hits until the final ranking, which can
 // also include chunks in auto mode.
-func entityCandidates(ctx context.Context, st Store, future *QueryEmbedding, q string, limit int, opt options) ([]Hit, error) {
-	scope := opt.scope
-	recs, err := st.EntityTextSearchIn(ctx, q, scope, limit)
-	if err != nil {
-		opt.recordLeg("entity_text", 0)
-		return nil, fmt.Errorf("search: entity text leg: %w", err)
-	}
-	opt.recordLeg("entity_text", len(recs))
+func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRow, future *QueryEmbedding, limit int, opt options) []Hit {
 	rows := make(map[string]graph.EntitySearchRow, len(recs))
 	textLeg := make([]string, 0, len(recs))
 	for _, r := range recs {
@@ -274,7 +300,7 @@ func entityCandidates(ctx context.Context, st Store, future *QueryEmbedding, q s
 		cancel()
 		if err == nil && len(vec) != 0 {
 			readCtx, cancel := vectorReadContext(ctx)
-			kept := entityVectorRanks(readCtx, st, vec, limit, scope, rows)
+			kept := entityVectorRanks(readCtx, st, vec, limit, opt.scope, rows)
 			cancel()
 			opt.recordLeg("entity_vector", len(kept))
 			legs = append(legs, kept)
@@ -289,7 +315,7 @@ func entityCandidates(ctx context.Context, st Store, future *QueryEmbedding, q s
 			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount,
 		})
 	}
-	return hits, nil
+	return hits
 }
 
 func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, scope graph.Scope, rows map[string]graph.EntitySearchRow) []string {

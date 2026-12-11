@@ -14,8 +14,6 @@ const ChunkVectorMaxAttempts = 3
 type ChunkVectorInput struct {
 	ID, Text, Fingerprint string
 	Attempts              int
-	approvalEpoch         int
-	dispatchEpoch         int
 }
 
 type ChunkVectorResult struct {
@@ -40,8 +38,12 @@ SET ch.embedding = null, ch.embed_input_sha256 = null, ch.embed_generation = nul
     ch.embed_failed_sha256 = null, ch.embed_failed_generation = null, ch.embed_failure_attempts = null
 `
 
-const chunkInputEligible = `d.status <> 'superseded' AND d.domain IN $approved AND ch.doc_id = d.id AND ch.text <> ''`
-const chunkEligible = chunkInputEligible + ` AND d.domain IN m.approved_domains`
+const clearChunkVectorBeforeDelete = `OPTIONAL MATCH ` + chunkVectorMarker + `
+FOREACH (_ IN CASE WHEN m IS NOT NULL AND ` + chunkHasVectorState + ` THEN [1] ELSE [] END |
+` + clearChunkVector + `)
+`
+
+const chunkEligible = `d.status <> 'superseded' AND d.domain IN $approved AND ch.doc_id = d.id AND ch.text <> ''`
 const chunkIndexed = `coalesce(ch.embed_generation, '') = $generation AND ch.embed_input_sha256 IS NOT NULL AND ch.embedding IS NOT NULL`
 const chunkParked = `coalesce(ch.embed_failed_generation, '') = $generation AND ch.embed_failed_sha256 IS NOT NULL AND coalesce(ch.embed_failure_attempts, 0) >= $max_attempts`
 const chunkWritable = `m.target_generation = $generation AND
@@ -53,7 +55,7 @@ func (s *Store) chunkWriteParams(generation string) map[string]any {
 
 func (s *Store) writesChunkVectors(generation string) bool {
 	rt := s.chunkVectors
-	return rt.cfg.Writes() && len(rt.cfg.Domains) > 0 && generation != "" && generation == rt.generation
+	return rt.write && generation == rt.generation
 }
 
 func (s *Store) PendingChunkVectors(ctx context.Context, generation, after string, limit int) ([]ChunkVectorInput, error) {
@@ -61,7 +63,7 @@ func (s *Store) PendingChunkVectors(ctx context.Context, generation, after strin
 		return nil, nil
 	}
 	params := s.chunkWriteParams(generation)
-	params["after"], params["limit"] = after, min(256, limit)
+	params["after"], params["limit"] = after, limit
 	rows, err := s.runRead(ctx, chunkVectorMeta+`
 WHERE `+chunkWritable+`
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
@@ -71,8 +73,6 @@ RETURN `+chunkInputColumns+` ORDER BY id LIMIT $limit`, params)
 }
 
 const chunkInputColumns = `ch.id AS id, d.title AS title, ch.text AS text,
-       coalesce(m.approval_epoch,0) AS approval_epoch,
-       coalesce(d.chunk_dispatch_epoch,0) AS dispatch_epoch,
        ch.embed_failed_sha256 AS failed_fingerprint,
        CASE WHEN ch.embed_failed_generation = $generation THEN coalesce(ch.embed_failure_attempts,0) ELSE 0 END AS attempts`
 
@@ -82,7 +82,6 @@ func chunkInputs(rows []*neo4j.Record, space string) []ChunkVectorInput {
 		text, fingerprint := chunkVectorInput(getString(row, "title"), getString(row, "text"), space)
 		input := ChunkVectorInput{
 			ID: getString(row, "id"), Text: text, Fingerprint: fingerprint,
-			approvalEpoch: getInt(row, "approval_epoch"), dispatchEpoch: getInt(row, "dispatch_epoch"),
 		}
 		if getString(row, "failed_fingerprint") == fingerprint {
 			input.Attempts = getInt(row, "attempts")
@@ -115,8 +114,7 @@ func matchingChunkClaims(claims []ChunkVectorInput, rows []*neo4j.Record, space 
 	}
 	for _, claim := range claims {
 		current, ok := live[claim.ID]
-		if ok && (current.Fingerprint != claim.Fingerprint ||
-			current.approvalEpoch != claim.approvalEpoch || current.dispatchEpoch != claim.dispatchEpoch) {
+		if ok && current.Fingerprint != claim.Fingerprint {
 			delete(live, claim.ID)
 		}
 	}
@@ -174,14 +172,8 @@ func (s *Store) CommitChunkVectors(ctx context.Context, generation string, batch
 			}
 			successes = append(successes, map[string]any{"id": input.ID, "sha": input.Fingerprint, "vector": result.Vector})
 		}
-		// Serialize publishing with changes to approval or phase.
-		if err := txRun(ctx, tx, chunkVectorMeta+`
-SET m.commit_revision=coalesce(m.commit_revision,0)+1`, nil); err != nil {
-			return err
-		}
-
-		// Title writers also advance this fence, including when a title
-		// repair has no existing Chunk vector state to clear.
+		// Title and domain changes also write the owning Document. Touch it
+		// so an overlapping transaction cannot publish from a stale snapshot.
 		ids := make([]string, 0, len(live))
 		for id := range live {
 			ids = append(ids, id)
@@ -305,13 +297,4 @@ WHERE m.phase=$old AND m.target_generation=$generation
 SET m.phase=$next, m.indexed_generation=CASE WHEN $next='ready' THEN $generation ELSE null END,
     m.retry_at=null, m.transient_failures=null`, params)
 	})
-}
-
-// ChunkVectorIngestBusy bounds the ingest check to a single active document.
-func (s *Store) ChunkVectorIngestBusy(ctx context.Context) (bool, error) {
-	rows, err := s.runRead(ctx, `
-MATCH (d:Document)
-WHERE NOT d.status IN $terminal
-RETURN d.id AS id LIMIT 1`, map[string]any{"terminal": terminalStatuses})
-	return len(rows) != 0, err
 }

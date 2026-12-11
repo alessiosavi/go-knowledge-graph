@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 var (
@@ -14,10 +15,13 @@ var (
 
 // HTTPError is a non-success response from the single-request embed path.
 type HTTPError struct {
-	Status int
+	Status     int
+	RetryAfter time.Duration
 }
 
 func (e HTTPError) Error() string { return fmt.Sprintf("embed: furls: HTTP %d", e.Status) }
+
+func (e HTTPError) RetryDelay() time.Duration { return e.RetryAfter }
 
 func (e HTTPError) Is(target error) bool {
 	switch e.Status {

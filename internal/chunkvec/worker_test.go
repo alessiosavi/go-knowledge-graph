@@ -18,9 +18,8 @@ type memoryChunkStore struct {
 	writes         []graph.ChunkVectorResult
 	rejectCommits  bool
 	busy           bool
-	leaseOwner     string
-	leaseNow       time.Time
-	leaseUntil     time.Time
+	rejectBackoff  bool
+	polls          int
 }
 
 func (*memoryChunkStore) EnsureChunkVectorIndex(context.Context) error     { return nil }
@@ -29,23 +28,8 @@ func (*memoryChunkStore) AdmitChunkVectorBatch(context.Context, int) error { ret
 func (s *memoryChunkStore) ChunkVectorState(context.Context) (graph.ChunkVectorState, error) {
 	return s.state, nil
 }
-func (s *memoryChunkStore) ChunkVectorIngestBusy(context.Context) (bool, error) {
-	return s.busy, nil
-}
-func (s *memoryChunkStore) HoldChunkVectorWorkerLease(_ context.Context, owner string) (bool, error) {
-	if s.leaseOwner != owner && s.leaseNow.Before(s.leaseUntil) {
-		return false, nil
-	}
-	s.leaseOwner, s.leaseUntil = owner, s.leaseNow.Add(time.Minute)
-	return true, nil
-}
-func (s *memoryChunkStore) ReleaseChunkVectorWorkerLease(_ context.Context, owner string) error {
-	if s.leaseOwner == owner {
-		s.leaseOwner, s.leaseUntil = "", time.Time{}
-	}
-	return nil
-}
 func (s *memoryChunkStore) PendingChunkVectors(_ context.Context, _, after string, limit int) ([]graph.ChunkVectorInput, error) {
+	s.polls++
 	out := make([]graph.ChunkVectorInput, 0, limit)
 	for _, item := range s.items {
 		if item.ID > after && len(out) < limit {
@@ -54,22 +38,19 @@ func (s *memoryChunkStore) PendingChunkVectors(_ context.Context, _, after strin
 	}
 	return out, nil
 }
-func (s *memoryChunkStore) DispatchChunkVectors(_ context.Context, _, owner string, claims []graph.ChunkVectorInput, send func([]graph.ChunkVectorInput, func())) ([]string, error) {
+func (s *memoryChunkStore) ApprovedChunkVectorInputs(_ context.Context, _ string, claims []graph.ChunkVectorInput) ([]graph.ChunkVectorInput, error) {
 	if s.beforeDispatch != nil {
 		s.beforeDispatch()
 	}
 	var approved []graph.ChunkVectorInput
 	for _, claim := range claims {
 		for _, item := range s.items {
-			if owner == s.leaseOwner && claim.ID == item.ID && claim.Fingerprint == item.Fingerprint {
+			if claim.ID == item.ID && claim.Fingerprint == item.Fingerprint {
 				approved = append(approved, item)
 			}
 		}
 	}
-	if len(approved) != 0 {
-		send(approved, func() {})
-	}
-	return nil, nil
+	return approved, nil
 }
 func (s *memoryChunkStore) CommitChunkVectors(_ context.Context, _ string, results []graph.ChunkVectorResult) (int, error) {
 	if s.rejectCommits {
@@ -96,6 +77,9 @@ func (s *memoryChunkStore) CommitChunkVectors(_ context.Context, _ string, resul
 	return count, nil
 }
 func (s *memoryChunkStore) RecordChunkVectorBackoff(_ context.Context, _ string, until time.Time, failures int) error {
+	if s.rejectBackoff {
+		return errors.New("backoff write failed")
+	}
 	s.state.RetryAt, s.state.TransientFailures = until, failures
 	return nil
 }
@@ -118,17 +102,17 @@ func (s *memoryChunkStore) AdvanceChunkVectorPhase(_ context.Context, _ string, 
 }
 
 type batchFunc struct {
-	calls    int
-	response func() ([]embed.ChunkEntry, error)
-	forTexts func([]string) ([]embed.ChunkEntry, error)
+	calls      int
+	inputLimit int
+	response   func() ([]embed.ChunkEntry, error)
+	forTexts   func([]string) ([]embed.ChunkEntry, error)
 }
 
-func (*batchFunc) ChunkBatchLimits() embed.ChunkBatchLimits {
-	return embed.ChunkBatchLimits{Inputs: 32, InputBytes: 8000, RequestBytes: 32000}
+func (f *batchFunc) ChunkBatchLimits() embed.ChunkBatchLimits {
+	return embed.ChunkBatchLimits{Inputs: f.inputLimit, InputBytes: embed.ChunkInputBytes, RequestBytes: 32000}
 }
-func (f *batchFunc) EmbedChunkBatch(ctx context.Context, texts []string, handoff func()) ([]embed.ChunkEntry, error) {
+func (f *batchFunc) EmbedChunkBatch(_ context.Context, texts []string) ([]embed.ChunkEntry, error) {
 	f.calls++
-	handoff()
 	if f.forTexts != nil {
 		return f.forTexts(texts)
 	}
@@ -142,7 +126,7 @@ func workerFixture() (*memoryChunkStore, *batchFunc) {
 	return &memoryChunkStore{
 		state: graph.ChunkVectorState{Phase: graph.ChunkVectorBackfilling, TargetGeneration: "one"},
 		items: []graph.ChunkVectorInput{{ID: "c", Text: "Title\nPassage", Fingerprint: "one"}},
-	}, &batchFunc{response: func() ([]embed.ChunkEntry, error) {
+	}, &batchFunc{inputLimit: 32, response: func() ([]embed.ChunkEntry, error) {
 		return []embed.ChunkEntry{{Vector: []float64{1}}}, nil
 	}}
 }
@@ -159,7 +143,6 @@ func TestChunkWorkerTransientRecoveryAndCrashReplay(t *testing.T) {
 	if len(st.writes) != 0 || !st.state.RetryAt.After(now) {
 		t.Fatalf("transient state: %+v", st)
 	}
-	st.leaseNow = st.leaseUntil
 	w = Worker{store: st, batch: batch}
 	if err := w.step(t.Context(), now); err != nil || batch.calls != 1 {
 		t.Fatalf("restart dispatched during backoff: calls=%d, %v", batch.calls, err)
@@ -172,7 +155,6 @@ func TestChunkWorkerTransientRecoveryAndCrashReplay(t *testing.T) {
 		t.Fatalf("failed commit should leave pending: %v", err)
 	}
 	st.rejectCommits = false
-	st.leaseNow = st.leaseUntil
 	w = Worker{store: st, batch: batch}
 	if err := w.step(t.Context(), now.Add(time.Second)); err != nil {
 		t.Fatal(err)
@@ -203,7 +185,7 @@ func TestChunkWorkerMoveOutBeforeDispatch(t *testing.T) {
 	if err := w.step(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if batch.calls != 0 || len(st.writes) != 0 {
+	if batch.calls != 0 || len(st.writes) != 0 || w.cursor != "" {
 		t.Fatalf("revoked chunk was sent, calls=%d", batch.calls)
 	}
 }
@@ -229,33 +211,11 @@ func TestChunkWorkerResumesEachPersistedPhase(t *testing.T) {
 	}
 }
 
-func TestChunkWorkerSingleSenderAndLeaseRecovery(t *testing.T) {
-	st, batch := workerFixture()
-	first, second := NewWorker(st, batch, nil), NewWorker(st, batch, nil)
-	now := time.Now()
-	batch.response = func() ([]embed.ChunkEntry, error) {
-		if err := second.step(t.Context(), now); err != nil {
-			t.Fatal(err)
-		}
-		return []embed.ChunkEntry{{Vector: []float64{1}}}, nil
-	}
-	st.rejectCommits = true
-	if err := first.step(t.Context(), now); err == nil || batch.calls != 1 {
-		t.Fatalf("first commit should fail after one dispatch: calls=%d, err=%v", batch.calls, err)
-	}
-	st.leaseNow = st.leaseUntil
-	st.rejectCommits = false
-	batch.response = func() ([]embed.ChunkEntry, error) { return []embed.ChunkEntry{{Vector: []float64{1}}}, nil }
-	if err := second.step(t.Context(), now.Add(time.Minute)); err != nil || batch.calls != 2 || len(st.items) != 0 {
-		t.Fatalf("second sender did not recover expired lease: calls=%d, pending=%v, err=%v", batch.calls, st.items, err)
-	}
-}
-
 func TestChunkWorkerProgressDuringSustainedIngest(t *testing.T) {
 	st, batch := workerFixture()
 	st.busy = true
 	st.items = append(st.items, graph.ChunkVectorInput{ID: "d", Text: st.items[0].Text, Fingerprint: "two"})
-	w := NewWorker(st, batch, nil)
+	w := NewWorker(st, batch, nil, func() bool { return st.busy })
 	now := time.Now()
 	for tick := range 6 {
 		if err := w.step(t.Context(), now.Add(time.Duration(tick)*time.Second)); err != nil {
@@ -274,11 +234,11 @@ func TestChunkWorkerProgressDuringSustainedIngest(t *testing.T) {
 	}
 }
 
-func TestChunkWorkerTitleChangeAfterHandoff(t *testing.T) {
+func TestChunkWorkerTitleChangeDuringRequest(t *testing.T) {
 	st, batch := workerFixture()
-	w := NewWorker(st, batch, nil)
+	w := NewWorker(st, batch, nil, func() bool { return st.busy })
 	batch.response = func() ([]embed.ChunkEntry, error) {
-		// The second store repairs the title after the first store dispatches.
+		// A title repair commits during the embedding request.
 		st.items[0].Text, st.items[0].Fingerprint = "New title\nPassage", "repaired"
 		return []embed.ChunkEntry{{Vector: []float64{1}}}, nil
 	}
