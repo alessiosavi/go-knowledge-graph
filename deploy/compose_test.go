@@ -295,6 +295,15 @@ func TestComposeMemoryBudget(t *testing.T) {
 	}
 }
 
+func TestComposeMemgraphMemoryOverrides(t *testing.T) {
+	model := renderCompose(t, writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key",
+		"MEMGRAPH_MEMORY_LIMIT_MIB=1408", "MEMGRAPH_MEM_LIMIT=1920m"))
+	memgraph := model.Services["memgraph"]
+	if memgraph.MemLimit != 1920<<20 || !slices.Contains(memgraph.Command, "--memory-limit=1408") {
+		t.Errorf("memgraph limits do not use the overrides: mem_limit=%d command=%v", memgraph.MemLimit, memgraph.Command)
+	}
+}
+
 func TestComposeGOMEMLIMITOverridable(t *testing.T) {
 	for _, tc := range []struct {
 		extra []string
