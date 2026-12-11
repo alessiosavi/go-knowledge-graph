@@ -137,21 +137,34 @@ func TestProbeStream(t *testing.T) {
 	const status = "event: status\ndata: {\"label\":\"Working\"}\n\n"
 	const tool = "event: tool\ndata: {}\n\n"
 	const delta = "event: delta\ndata: {\"text\":\"Offline answer\"}\n\n"
-	const done = "event: done\ndata: {}\n\n"
+	const done = "event: done\ndata: {\"answer\":\"Offline answer\",\"evidence\":[],\"steps\":1}\n\n"
 	for _, tc := range []struct {
 		name, opening, tail, failure string
+		code                         int
 	}{
 		{name: "status first", opening: status, tail: delta + done},
 		{name: "tool first", opening: tool, tail: delta + done},
-		{name: "comment only", opening: ": ping\n\n", tail: status + delta + done, failure: "TLS Basic stream first frame before completion"},
+		{name: "opening comment", opening: ": connected\n\n", tail: status + delta + done},
+		{name: "multiline data", opening: status, tail: delta + "event: done\ndata: {\ndata: \"answer\":\"Offline answer\",\ndata: \"evidence\":[],\ndata: \"steps\":0\ndata: }\n\n"},
 		{name: "incomplete opening", opening: "event: status\n", tail: "data: {}\n\n" + delta + done, failure: "TLS Basic stream first frame before completion"},
 		{name: "delta first", opening: delta, tail: done, failure: "stream sent one delta after the first frame"},
 		{name: "duplicate delta", opening: status, tail: delta + delta + done, failure: "stream sent one delta after the first frame"},
+		{name: "502 with valid frames", opening: status, tail: delta + done, code: http.StatusBadGateway, failure: "TLS Basic stream got HTTP 502, want 200"},
+		{name: "invalid delta JSON", opening: status, tail: "event: delta\ndata: invalid-json\n\n" + done, failure: "invalid ask stream delta payload"},
+		{name: "invalid done JSON", opening: status, tail: delta + "event: done\ndata: invalid-json\n\n", failure: "invalid ask stream done payload"},
+		{name: "missing done fields", opening: status, tail: delta + "event: done\ndata: {\"answer\":\"Offline answer\"}\n\n", failure: "invalid ask stream done payload"},
+		{name: "null done evidence", opening: status, tail: delta + "event: done\ndata: {\"answer\":\"Offline answer\",\"evidence\":null,\"steps\":1}\n\n", failure: "invalid ask stream done payload"},
+		{name: "string done steps", opening: status, tail: delta + "event: done\ndata: {\"answer\":\"Offline answer\",\"evidence\":[],\"steps\":\"1\"}\n\n", failure: "invalid ask stream done payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/agent/ask" || r.Header.Get("Accept") != "text/event-stream" {
+					t.Errorf("stream request = %s %s Accept: %q", r.Method, r.URL.Path, r.Header.Get("Accept"))
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("X-Accel-Buffering", "no")
+				if tc.code != 0 {
+					w.WriteHeader(tc.code)
+				}
 				fmt.Fprint(w, tc.opening)
 				w.(http.Flusher).Flush()
 				time.Sleep(750 * time.Millisecond)
@@ -170,7 +183,7 @@ func TestProbeStream(t *testing.T) {
 				if failure != nil {
 					t.Fatalf("stream probe failed: %v", failure)
 				}
-			} else if failure != tc.failure {
+			} else if fmt.Sprint(failure) != tc.failure {
 				t.Fatalf("probe failure = %v, want %q", failure, tc.failure)
 			}
 		})

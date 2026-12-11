@@ -603,9 +603,15 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 # → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","label":"Searching the catalogue: Ada Lovelace","arguments":{...},"result":{...}}],"steps":2}
 ```
 
-**Streaming** (default on) extends the same answer with live progress. The
-panel consumes `POST /v1/agent/ask/stream`. After preflight, the server flushes
-an opening `status` event with `{"label":"Working"}`. It sends `tool` events
+**Streaming** extends the same answer with live progress. Send
+`Accept: text/event-stream` to `POST /v1/agent/ask`. JSON is the default
+and wins equal Accept weights. If neither format is acceptable, the server
+returns HTTP 406. The negotiated route succeeds `POST /v1/agent/ask/stream`,
+which still serves SSE and links to its successor. The legacy route has been
+deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive
+days without recorded calls on every gkg box.
+After preflight, the server flushes an opening SSE comment and then a
+`status` event with `{"label":"Working"}`. It sends `tool` events
 when a read-only call is about to run. On success a single `delta`
 carries the complete reader-facing answer immediately before the authoritative
 `done` event with the same `{"answer","answer_html","evidence","steps"}` payload
@@ -621,14 +627,19 @@ use `Skipped (limit reached)`. The UI shows the label during the ask and in
 the final evidence, where **Raw data** expands the arguments and result.
 
 ```sh
-curl -N -s localhost:8080/v1/agent/ask/stream -H 'Content-Type: application/json' \
+curl -N -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
+     -H 'Accept: text/event-stream' \
      -d '{"question":"What does the graph know about Ada Lovelace?"}'
 ```
 
 `GET /v1/agent/status` reports the capability as
-`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]}}`
-for that deployment. An empty `reasoning_efforts` list disables that control. With `GKG_AGENT_STREAM=false` the stream
-endpoint still sends the same SSE events and the panel uses the JSON endpoint.
+`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]},"deprecated_routes":{}}`
+for a deployment before any deprecated route calls are recorded. The
+`deprecated_routes` object shows the persisted `last_call_at` and `count`
+per legacy route. An empty `reasoning_efforts` list disables that control.
+With `GKG_AGENT_STREAM=false`, SSE requests still receive the same SSE events
+and the panel requests JSON. After a failed stream, submit the question again
+if you want to retry.
 The agent detects providers that cannot stream. With default generation settings
 it remembers the fallback to non-streamed answers for the process lifetime.
 An ask with explicit generation settings negotiates its own fallback for that ask.
@@ -1898,7 +1909,7 @@ run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -c
 Ask offer independent domain pickers, defaulting to all domains. Search hits,
 document list/detail responses, entity views, related entity references in facts,
 co-mentions, and traversal nodes carry `domain`. The API accepts `domain` on
-`POST /v1/search`, `POST /v1/agent/ask` and `/v1/agent/ask/stream`, and as a
+`POST /v1/search` and `POST /v1/agent/ask` (JSON or SSE), and as a
 query parameter on `GET /v1/documents`. Slugs use `[a-z0-9-]{1,40}`; empty
 means all domains. MCP `ask`, `search`, `get_entity`, `get_chunks`, `traverse`,
 `list_documents` and `status` also accept `domain`.
@@ -2105,9 +2116,12 @@ the arm and configured agent model. Its genesis is the SHA-256 of the header
 line including the newline. `--family A` is the default. Use `--family S`
 for smoke, probe or warm-up runs.
 
-Each question must set a boolean `sse`; `true` requests the SSE endpoint. It
-can also set a `domain` and override `reasoning_effort` with a value the
-configured agent supports. Use
+Each question must set a boolean `sse`. A value of `true` exercises
+`POST /v1/agent/ask` with `Accept: text/event-stream`, the successor to
+`POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1) and due for
+removal after seven consecutive days without recorded calls on every gkg box.
+The question can also set a `domain` and override `reasoning_effort` with a value
+the configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.
 The command checks JSON, unique nonempty IDs and boolean `sse` fields for every
 row and validates only the selected asks against the configured agent.

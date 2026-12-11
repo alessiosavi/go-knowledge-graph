@@ -86,18 +86,31 @@ func (p *probe) command(method, path, config string, timeout int, extra ...strin
 }
 
 func parseHeaders(file string) http.Header {
+	_, headers := parseResponseHeaders(file)
+	return headers
+}
+
+func parseResponseHeaders(file string) (int, http.Header) {
 	f, err := os.Open(file)
 	must(err)
 	defer f.Close()
+	var code int
 	h := http.Header{}
 	s := bufio.NewScanner(f)
 	for s.Scan() {
-		if k, v, ok := strings.Cut(s.Text(), ":"); ok {
+		line := s.Text()
+		if strings.HasPrefix(line, "HTTP/") {
+			_, status, _ := strings.Cut(line, " ")
+			status, _, _ = strings.Cut(status, " ")
+			code, err = strconv.Atoi(status)
+			must(err)
+			h = http.Header{}
+		} else if k, v, ok := strings.Cut(line, ":"); ok {
 			h.Add(k, strings.TrimSpace(v))
 		}
 	}
 	must(s.Err())
-	return h
+	return code, h
 }
 
 func (p *probe) request(method, path, config string, data []byte, extra ...string) response {
@@ -599,11 +612,14 @@ func (p *probe) streamDuring(reload func()) {
 		question = "edge-check held renewal " + question
 	}
 	write(file, encode(map[string]any{"question": question}))
-	cmd, _, headers := p.command("POST", "/v1/agent/ask/stream", "auth.curl", 30, "-N", "-H", "Content-Type: application/json", "--data-binary", "@"+file)
-	// Replace the output file with stdout so arrivals are measured as read.
+	cmd, _, headers := p.command("POST", "/v1/agent/ask", "auth.curl", 30, "-N", "-H", "Content-Type: application/json", "-H", "Accept: text/event-stream", "--data-binary", "@"+file)
+	// Read the stream on stdout and the HTTP status from the header file.
 	for i := range cmd.Args {
-		if cmd.Args[i] == "-o" {
+		switch cmd.Args[i] {
+		case "-o":
 			cmd.Args[i+1] = "-"
+		case "-w":
+			cmd.Args[i+1] = ""
 		}
 	}
 	stdout, err := cmd.StdoutPipe()
@@ -618,22 +634,23 @@ func (p *probe) streamDuring(reload func()) {
 		}
 	}()
 	scan := bufio.NewScanner(stdout)
-	firstEvent := nextAskStreamEvent(scan)
+	firstEvent, _ := nextAskStreamEvent(scan)
 	first := time.Now()
 	must(scan.Err())
 	expect(firstEvent != "", "TLS Basic stream sent a first frame")
 	firstLatency := first.Sub(started)
 	fmt.Printf("TLS Basic stream request to first frame: %s\n", firstLatency)
-	expect(firstLatency <= 5*time.Second, "TLS Basic stream first frame within 5s")
+	expect(firstLatency <= 2*time.Second, "TLS Basic stream first frame within 2s")
 	if firstEvent == "error" {
 		panic("ask stream error")
 	}
 	expect(firstEvent != "done", "TLS Basic stream first frame before completion")
 
 	type completion struct {
-		done   time.Time
-		deltas int
-		err    error
+		firstDelta time.Time
+		done       time.Time
+		deltas     int
+		err        error
 	}
 	// Keep reading while renewal runs so its duration cannot inflate the
 	// time measured between the first frame and completion.
@@ -641,15 +658,34 @@ func (p *probe) streamDuring(reload func()) {
 	go func() {
 		var result completion
 		defer func() { finished <- result }()
-		for event := nextAskStreamEvent(scan); event != ""; event = nextAskStreamEvent(scan) {
+		for event, data := nextAskStreamEvent(scan); event != ""; event, data = nextAskStreamEvent(scan) {
 			if !result.done.IsZero() {
 				result.err = fmt.Errorf("ask stream event after done")
 				return
 			}
 			switch event {
 			case "delta":
+				var delta struct {
+					Text *string `json:"text"`
+				}
+				if json.Unmarshal([]byte(data), &delta) != nil || delta.Text == nil {
+					result.err = fmt.Errorf("invalid ask stream delta payload")
+					return
+				}
+				if result.deltas == 0 {
+					result.firstDelta = time.Now()
+				}
 				result.deltas++
 			case "done":
+				var done struct {
+					Answer   *string           `json:"answer"`
+					Evidence []json.RawMessage `json:"evidence"`
+					Steps    *float64          `json:"steps"`
+				}
+				if json.Unmarshal([]byte(data), &done) != nil || done.Answer == nil || done.Evidence == nil || done.Steps == nil {
+					result.err = fmt.Errorf("invalid ask stream done payload")
+					return
+				}
 				result.done = time.Now()
 			case "error":
 				result.err = fmt.Errorf("ask stream error")
@@ -666,33 +702,47 @@ func (p *probe) streamDuring(reload func()) {
 	result := <-finished
 	must(result.err)
 	must(cmd.Wait())
+	code, responseHeaders := parseResponseHeaders(headers)
+	if code != http.StatusOK {
+		panic(fmt.Sprintf("TLS Basic stream got HTTP %d, want 200", code))
+	}
 	expect(result.done.Sub(first) >= 500*time.Millisecond, "TLS Basic stream first frame before completion")
 	expect(firstEvent != "delta" && result.deltas == 1, "stream sent one delta after the first frame")
-	expect(parseHeaders(headers).Get("X-Accel-Buffering") == "no", "stream buffering disabled")
+	fmt.Printf("TLS Basic stream request to first delta: %s\n", result.firstDelta.Sub(started))
+	contentType, _, _ := strings.Cut(responseHeaders.Get("Content-Type"), ";")
+	expect(contentType == "text/event-stream", "TLS Basic stream negotiated text/event-stream")
 	if reload != nil {
 		expect(reloaded.Before(result.done) && reloaded.Sub(first) < 12*time.Second, "reload and concurrent requests completed while ask stream was held")
 		expect(result.done.Sub(first) >= 12*time.Second, "held ask stream completed across renewal reload")
 	}
 }
 
-func nextAskStreamEvent(scan *bufio.Scanner) string {
+func nextAskStreamEvent(scan *bufio.Scanner) (string, string) {
 	var name string
-	var hasData bool
+	var data strings.Builder
+	var comment bool
 	for scan.Scan() {
 		line := scan.Text()
 		switch {
 		case line == "":
-			if name != "" && hasData {
-				return name
+			if name != "" && data.Len() > 0 {
+				return name, data.String()
 			}
-			name, hasData = "", false
+			if comment && name == "" && data.Len() == 0 {
+				return "comment", ""
+			}
+			name, comment = "", false
+			data.Reset()
+		case strings.HasPrefix(line, ":"):
+			comment = true
 		case strings.HasPrefix(line, "event:"):
 			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
-			hasData = true
+			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			data.WriteByte('\n')
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func (p *probe) mcp(long bool) { p.mcpDuring(long, nil) }

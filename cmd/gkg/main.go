@@ -666,6 +666,7 @@ func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *g
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
 	agentSrv.SetConversationStore(state)
+	agentSrv.SetDeprecatedRouteStore(st)
 	rest.SetEmbedder(emb)
 	mcpSrv.SetEmbedder(emb)
 	rest.SetMetrics(metrics)

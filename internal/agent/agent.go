@@ -163,14 +163,15 @@ type graphStore interface {
 
 // Server owns the ask loop and its HTTP surface.
 type Server struct {
-	cfg           config.Config
-	store         graphStore
-	emb           search.QueryEmbedder
-	llm           *client
-	maxSteps      int
-	timeout       time.Duration
-	metrics       *obs.Metrics
-	conversations conversation.ConversationStore
+	cfg              config.Config
+	store            graphStore
+	emb              search.QueryEmbedder
+	llm              *client
+	maxSteps         int
+	timeout          time.Duration
+	metrics          *obs.Metrics
+	conversations    conversation.ConversationStore
+	deprecatedRoutes *deprecatedRouteRecorder
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search

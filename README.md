@@ -22,8 +22,11 @@ and measuring extraction quality with the built-in eval harness.
 - **Ask the graph**: an optional server-side agent (`POST /v1/agent/ask`,
   disabled by default) answers natural-language questions by running the
   read-only graph tools and returning the raw evidence it used. Text answers
-  can stream progressively (`POST /v1/agent/ask/stream`) with the full evidence
-  as the final payload. The web UI also offers domain-scoped structured answers
+  can stream progress on `POST /v1/agent/ask` with `Accept: text/event-stream`
+  and receive the full evidence in the final payload. This succeeds
+  `POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1).
+  The legacy route will be removed after seven consecutive days without
+  recorded calls on every gkg box. The web UI also offers domain-scoped structured answers
   (`POST /v1/agent/answer`) when enabled. Callers can lower the server's
   product limit with `max_products`. See the [agent limits](USAGE.md#structured-answers).
 - **Quality**: optional online judge (`off | low-confidence | sample | all`)

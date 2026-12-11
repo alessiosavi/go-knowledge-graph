@@ -8,7 +8,7 @@ for (const stream of [false, true]) {
   for (const basic of [true, false]) {
     test(`${stream ? "stream" : "REST"} 401 ${basic ? "with Basic challenge clears stale bearer" : "without challenge prompts for bearer"}`, async () => {
       const p = await page();
-      const path = stream ? "/v1/agent/ask/stream" : "/v1/documents";
+      const path = stream ? "/v1/agent/ask" : "/v1/documents";
       p.reject(path, basic ? 'Basic realm="gkg"' : null);
       p.elements.get("ask-input").value = "synthetic question";
       const before = p.requests.length;
@@ -23,7 +23,7 @@ for (const stream of [false, true]) {
         assert.equal(p.storage.get(keyStore), savedKey);
         assert.match(p.elements.get("status").textContent, /API key required/);
       }
-      assert.equal(p.requests.some((r) => r.path === "/v1/agent/ask"), false, "401 must not fall back to another ask");
+      assert.equal(p.requests.filter((r) => r.path === "/v1/agent/ask").length, stream ? 1 : 0);
       await p.fire("docs-refresh", "click");
       assert.equal(p.requests.at(-1).headers.Authorization, basic ? undefined : `Bearer ${savedKey}`);
     });
@@ -108,21 +108,27 @@ test("domain keys are hidden like document keys", async () => {
 });
 
 test("domain pickers scope search, JSON ask and streaming ask", async () => {
-  const p = await page();
-  assert.ok(p.elements.has("search-domain"));
-  assert.ok(p.elements.has("ask-domain"));
-  assert.ok(p.requests.some((r) => r.path === "/v1/domains"));
-  p.elements.get("search-domain").value = "a";
-  p.elements.get("search-input").value = "Quillon";
-  await p.fire("search-form", "submit");
-  assert.equal(JSON.parse(p.requests.find((r) => r.path === "/v1/search").body).domain, "a");
-  p.elements.get("ask-domain").value = "b";
-  p.elements.get("ask-input").value = "Quillon?";
-  await p.fire("ask-form", "submit");
-  const asks = p.requests.filter((r) => r.path.startsWith("/v1/agent/ask"));
-  assert.ok(asks.some((r) => r.path.endsWith("/stream")));
-  assert.ok(asks.some((r) => r.path === "/v1/agent/ask"));
-  for (const req of asks) assert.equal(JSON.parse(req.body).domain, "b");
+  for (const stream of [false, true]) {
+    const p = await page(savedKey, { enabled: true, stream });
+    assert.ok(p.requests.some((r) => r.path === "/v1/domains"));
+    p.elements.get("search-domain").value = "a";
+    p.elements.get("search-input").value = "Quillon";
+    await p.fire("search-form", "submit");
+    assert.equal(JSON.parse(p.requests.find((r) => r.path === "/v1/search").body).domain, "a");
+    p.elements.get("ask-domain").value = "b";
+    p.elements.get("ask-input").value = "Quillon?";
+    if (stream) {
+      p.replies.set("/v1/agent/ask", () => new Response(frame("done", { answer: "Quillon" }), {
+        headers: { "Content-Type": "text/event-stream" },
+      }));
+    }
+    await p.fire("ask-form", "submit");
+    const asks = p.requests.filter((r) => r.path.startsWith("/v1/agent/ask"));
+    assert.equal(asks.length, 1);
+    assert.equal(asks[0].path, "/v1/agent/ask");
+    assert.equal(asks[0].headers.Accept, stream ? "text/event-stream" : "application/json");
+    assert.equal(JSON.parse(asks[0].body).domain, "b");
+  }
 });
 
 test("ask renders product and search evidence titles with graph IDs under Raw data", async () => {
@@ -174,7 +180,7 @@ for (const stream of [false, true]) {
     const p = await page(savedKey, { enabled: true, stream, generation: capabilities });
     const get = (id) => p.elements.get(id);
     const download = get("ask-download");
-    const path = stream ? "/v1/agent/ask/stream" : "/v1/agent/ask";
+    const path = "/v1/agent/ask";
     assert.ok(download.hidden);
     assert.match(html, /id="ask-download" download="gkg-answer\.md"/);
     assert.deepEqual(get("ask-reasoning").children.map((option) => option.value), ["", "none", "high", "max"]);
@@ -195,7 +201,7 @@ for (const stream of [false, true]) {
           };
         },
       });
-      p.replies.set(path, () => ({ ok: true, body }));
+      p.replies.set(path, () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
       await p.fire("ask-form", "submit");
       assert.ok(download.hidden);
       assert.equal(get("ask-answer").children.length, 0);
@@ -240,27 +246,63 @@ test("uses page defaults and omits unavailable controls", async () => {
   assert.deepEqual(JSON.parse(p.requests.at(-1).body), { question: "Q", domain: "" });
 });
 
-test("stream transport fallback uses the settings captured at submission", async () => {
+test("stream transport failure waits for an explicit new submission", async () => {
   const p = await page(savedKey, { enabled: true, stream: true, generation: capabilities });
   const get = (id) => p.elements.get(id);
   get("ask-input").value = "Q";
   get("ask-temperature").value = "0.8";
-  p.replies.set("/v1/agent/ask/stream", () => {
+  p.replies.set("/v1/agent/ask", () => {
     get("ask-temperature").value = "1.2";
     throw new TypeError("stream disconnected");
   });
   await p.fire("ask-form", "submit");
-  const asks = p.requests.filter((r) => r.path.startsWith("/v1/agent/ask"));
+  let asks = p.requests.filter((r) => r.path.startsWith("/v1/agent/ask"));
+  assert.equal(asks.length, 1);
+  assert.deepEqual(JSON.parse(asks[0].body).generation, { temperature: 0.8 });
+  assert.match(get("ask-status").textContent, /stream disconnected/);
+  assert.equal(get("ask-submit").disabled, false);
+  p.replies.set("/v1/agent/ask", () => new Response(frame("done", { answer: "retry answer" }), {
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  await p.fire("ask-form", "submit");
+  asks = p.requests.filter((r) => r.path.startsWith("/v1/agent/ask"));
   assert.equal(asks.length, 2);
-  assert.equal(asks[0].body, asks[1].body);
-  assert.deepEqual(JSON.parse(asks[1].body).generation, { temperature: 0.8 });
+  assert.deepEqual(JSON.parse(asks[1].body).generation, { temperature: 1.2 });
+  assert.match(get("ask-answer").children[0].textContent, /retry answer/);
+});
+
+for (const [name, stream, type, body, failure] of [
+  ["premature SSE EOF", true, "text/event-stream", frame("status", { label: "Working" }), /ended early/],
+  ["JSON sent to SSE", true, "application/json", '{"answer":"wrong representation"}', /expected text\/event-stream/],
+  ["SSE sent to JSON", false, "text/event-stream", frame("done", { answer: "wrong representation" }), /expected application\/json/],
+]) {
+  test(name + " is surfaced after one ask", async () => {
+    const p = await page(savedKey, { enabled: true, stream });
+    p.elements.get("ask-input").value = "Q";
+    p.replies.set("/v1/agent/ask", () => new Response(body, { headers: { "Content-Type": type } }));
+    await p.fire("ask-form", "submit");
+    assert.equal(p.requests.filter((r) => r.method === "POST").length, 1);
+    assert.match(p.elements.get("ask-status").textContent, failure);
+    assert.equal(p.elements.get("ask-submit").disabled, false);
+  });
+}
+
+test("text mode chooses JSON before dispatch when the browser lacks streaming", async () => {
+  const p = await page(savedKey, { enabled: true, stream: true }, undefined, false);
+  p.elements.get("ask-input").value = "Q";
+  p.replies.set("/v1/agent/ask", { answer: "JSON answer" });
+  await p.fire("ask-form", "submit");
+  const asks = p.requests.filter((r) => r.method === "POST");
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].headers.Accept, "application/json");
+  assert.equal(p.elements.get("ask-answer").children[0].textContent, "JSON answer");
 });
 
 for (const kind of ["auth_permanent", "auth_transient"]) {
   test(`stream ${kind} is terminal and does not fall back to the JSON ask`, async () => {
     const p = await page(savedKey, { enabled: true, stream: true, generation: capabilities });
     p.elements.get("ask-input").value = "Q";
-    p.replies.set("/v1/agent/ask/stream", () => ({
+    p.replies.set("/v1/agent/ask", () => ({
       ok: false, status: 502, statusText: "Bad Gateway",
       json: async () => ({ error: kind, detail: "credential failure" }),
     }));

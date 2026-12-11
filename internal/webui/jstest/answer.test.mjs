@@ -137,14 +137,16 @@ test("agent status gates the structured mode selector", async () => {
 test("text asks stay unscoped on single-store instances in JSON and streaming mode", async () => {
   for (const stream of [false, true]) {
     const p = await page(undefined, { ...status, stream }, domains);
-    const textPath = "/v1/agent/ask" + (stream ? "/stream" : "");
+    const textPath = "/v1/agent/ask";
     const reply = { answer: "Text answer" };
     p.replies.set(textPath, stream
-      ? () => new Response(`event: done\ndata: ${JSON.stringify(reply)}\n\n`)
+      ? () => new Response(`event: done\ndata: ${JSON.stringify(reply)}\n\n`, { headers: { "Content-Type": "text/event-stream" } })
       : reply);
     await ask(p);
     assert.deepEqual(p.requests.filter((r) => r.method === "POST").map((r) => r.path), [textPath]);
-    assert.deepEqual(JSON.parse(p.requests.find((r) => r.path === textPath).body), { question: firstQuestion, domain: "" });
+    const request = p.requests.find((r) => r.path === textPath);
+    assert.equal(request.headers.Accept, stream ? "text/event-stream" : "application/json");
+    assert.deepEqual(JSON.parse(request.body), { question: firstQuestion, domain: "" });
     assert.equal(deepText(result(p)), "Text answer");
     assert.equal(get(p, "ask-download").hidden, false);
   }
@@ -168,7 +170,7 @@ test("text ask shows tool labels, keeps diagnostics collapsed, and downloads the
       let controller;
       const body = new ReadableStream({ start(c) { controller = c; } });
       const frame = (type, data) => controller.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
-      p.replies.set("/v1/agent/ask/stream", () => new Response(body));
+      p.replies.set("/v1/agent/ask", () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
       await ask(p);
       frame("tool", { name: tool, label, arguments: args });
       await setImmediate();
@@ -211,7 +213,9 @@ test("raw evidence shows a bounded preview and serializes the payload on open", 
   const response = { answer: "The query returned a row.", evidence: [
     { tool: "cypher", label: "<em>Querying the graph</em>", arguments: { query: "RETURN example" }, result },
   ] };
-  p.replies.set("/v1/agent/ask", () => ({ ok: true, json: async () => response }));
+  p.replies.set("/v1/agent/ask", () => ({
+    ok: true, headers: new Headers({ "Content-Type": "application/json" }), json: async () => response,
+  }));
   await ask(p);
   const evidence = get(p, "ask-evidence");
   const raw = tags(evidence, "details")[0];

@@ -51,7 +51,7 @@ func (h *answerHTTPHistory) UnmarshalJSON(data []byte) error {
 
 // AnswerHandler serves the domain-scoped structured answer route.
 func (s *Server) AnswerHandler() http.Handler {
-	return s.loggedHTTPAsk(obs.AgentRouteAnswer, func(w http.ResponseWriter, r *http.Request) error {
+	answer := s.loggedHTTPAsk(obs.AgentRouteAnswer, func(w http.ResponseWriter, r *http.Request) error {
 		start := time.Now()
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
@@ -93,6 +93,10 @@ func (s *Server) AnswerHandler() http.Handler {
 			return err
 		}
 		return writeJSON(w, http.StatusOK, result.answer)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer s.deprecatedRoutes.record(deprecatedAnswerRoute)
+		answer.ServeHTTP(w, r)
 	})
 }
 

@@ -126,7 +126,7 @@ async function fetchReply(reply, signal) {
   }
 }
 
-export async function page(key = savedKey, agentStatus = { enabled: true, stream: true }, domainReply) {
+export async function page(key = savedKey, agentStatus = { enabled: true, stream: true }, domainReply, canStream = true) {
   const elements = new Map();
   const innerHTMLWrites = [];
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
@@ -178,7 +178,7 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
       return nextTimer;
     },
     clearTimeout: (id) => timers.delete(id),
-    Blob, URL, TextDecoder, TextEncoder, Option: class extends Element {
+    Blob, URL, TextDecoder, TextEncoder, ReadableStream: canStream ? ReadableStream : undefined, Option: class extends Element {
       constructor(text, value) { super("option", false, innerHTMLWrites); this.textContent = text; this.value = value; }
     },
     AbortController, FormData,
@@ -191,7 +191,7 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
       return {
         status,
         ok: status === 200,
-        headers: { get: (name) => name.toLowerCase() === "www-authenticate" ? challenge : null },
+        headers: new Headers({ "Content-Type": "application/json", "WWW-Authenticate": challenge || "" }),
         json: async () => reply ?? {},
       };
     },

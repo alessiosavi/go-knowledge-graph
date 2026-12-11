@@ -30,6 +30,14 @@ func TestUIServesEmbeddedAssets(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("GET /ui/app.js: code = %d, want 200", rr.Code)
 	}
+	tag := rr.Header().Get("ETag")
+	if tag == "" || rr.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("GET /ui/app.js: revalidation headers = %v", rr.Header())
+	}
+	cached := do(t, h, http.MethodGet, "/ui/app.js", nil, map[string]string{"If-None-Match": tag})
+	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+		t.Errorf("conditional GET /ui/app.js: code = %d, body size = %d", cached.Code, cached.Body.Len())
+	}
 
 	rr = do(t, h, http.MethodGet, "/ui/nope.js", nil, nil)
 	if rr.Code != http.StatusNotFound {
@@ -146,8 +154,10 @@ assert.equal(body.textContent, "<plain>");
 assert.equal(body.html, undefined);
 let reads = 0;
 const frame = (name, data) => new TextEncoder().encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n");
-context.fetch = async (path, options) => {
- assert.equal(JSON.parse(options.body).domain, "a");
+context.api = async (path, options) => {
+ assert.equal(path, "/v1/agent/ask");
+ assert.equal(options.accept, "text/event-stream");
+ assert.equal(options.json.domain, "a");
  return {ok:true,status:200,body:{getReader() { return {async read() {
  reads++;
  if (reads === 1) return {value:frame("status", {label:"Working"})};

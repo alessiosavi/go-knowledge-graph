@@ -65,7 +65,7 @@
     } else {
       showAuthBar();
     }
-    return Object.assign(new Error(message), { classified: true, status: res.status });
+    return Object.assign(new Error(message), { status: res.status });
   }
 
   // api talks to the gkg REST surface. A 401 selects Basic or bearer sign-in;
@@ -75,6 +75,7 @@
     const headers = Object.assign(
       {},
       opts.json ? { "Content-Type": "application/json" } : {},
+      opts.accept ? { Accept: opts.accept } : {},
       apiKey ? { Authorization: "Bearer " + apiKey } : {},
     );
     const res = await fetch(path, {
@@ -91,11 +92,18 @@
     if (res.status === 401) {
       throw unauthorized(res);
     }
+    if (res.ok && opts.accept) {
+      const received = res.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+      if (received !== opts.accept) {
+        throw new Error("Unexpected answer format (expected " + opts.accept + ").");
+      }
+      if (opts.accept === "text/event-stream") return res;
+    }
     let data = null;
     try {
       data = await res.json();
     } catch (_) {
-      data = null;
+      if (res.ok && opts.accept) throw new Error("The agent returned invalid JSON.");
     }
     if (!res.ok || (opts.expectedStatus !== undefined && res.status !== opts.expectedStatus)) {
       throw Object.assign(
@@ -783,39 +791,14 @@
     return li;
   }
 
-  // askViaStream runs one question against the SSE endpoint. It renders
+  // askViaStream asks for the SSE representation. It renders
   // tool calls as provisional rows and uses the done payload for the answer.
-  // Ask failures throw with err.classified so ask() shows them. Transport
-  // failures throw plain errors so ask() can fall back to the JSON endpoint.
   async function askViaStream(request, statusNode) {
-    const headers = Object.assign(
-      { "Content-Type": "application/json" },
-      apiKey ? { Authorization: "Bearer " + apiKey } : {},
-    );
-    const res = await fetch("/v1/agent/ask/stream", {
+    const res = await api("/v1/agent/ask", {
       method: "POST",
-      headers,
-      body: JSON.stringify(request),
+      json: request,
+      accept: "text/event-stream",
     });
-    if (res.status === 401) {
-      throw unauthorized(res);
-    }
-    if (!res.ok) {
-      let detail = "HTTP " + res.status + " " + res.statusText;
-      let classified = res.status === 400 || res.status === 422;
-      try {
-        const body = await res.json();
-        if (body && body.detail) detail = body.detail;
-        if (body && ["agent_error", "agent_timeout", "agent_disabled", "body_too_large", "auth_permanent", "auth_transient"].includes(body.error)) {
-          classified = true;
-        }
-      } catch (_) {
-        // keep the status line
-      }
-      // Validation and agent errors are terminal. An absent stream route
-      // still allows the existing JSON fallback.
-      throw Object.assign(new Error(detail), { classified });
-    }
     if (!res.body || !res.body.getReader) {
       throw new Error("this browser cannot read streams");
     }
@@ -829,8 +812,7 @@
       try {
         chunk = await reader.read();
       } catch (err) {
-        // A read error after the authoritative payload is not worth a
-        // second ask: keep it, the response is complete.
+        // The authoritative done payload completes the response.
         if (done) break;
         throw err;
       }
@@ -852,11 +834,11 @@
           const detail =
             (ev.data && (ev.data.detail || ev.data.error)) ||
             "the agent failed";
-          throw Object.assign(new Error(detail), { classified: true });
+          throw new Error(detail);
         }
       }
     }
-    if (!done) throw new Error("the answer stream ended early");
+    if (!done) throw new Error("The answer stream ended early. Submit the question again to retry.");
   }
 
   function askPayload(question) {
@@ -1719,22 +1701,15 @@
     $("ask-evidence").replaceChildren();
     $("ask-mode").disabled = true;
     try {
-      if (askStreaming) {
-        try {
-          await askViaStream(request, statusNode);
-          return;
-        } catch (err) {
-          if (err && err.classified) {
-            statusNode.textContent = String(err.message || err);
-            statusNode.className = "muted error";
-            return;
-          }
-          // Transport-level stream failure: fall back to the JSON endpoint.
-        }
+      if (askStreaming && typeof ReadableStream === "function" &&
+        typeof ReadableStream.prototype.getReader === "function" && typeof TextDecoder === "function") {
+        await askViaStream(request, statusNode);
+        return;
       }
       const res = await api("/v1/agent/ask", {
         method: "POST",
         json: request,
+        accept: "application/json",
       });
       statusNode.textContent = "";
       renderAnswer(res);
