@@ -1931,7 +1931,8 @@ Run one `gkg serve` process per database. It alone runs the chunk-vector
 worker and provisions chunk-vector metadata. Standalone `gkg mcp` and eval
 can read a ready generation using their configured domain list. Give REST,
 MCP and eval the same list for consistent results. Restart serve to apply
-a domain approval change.
+a domain approval change. Stop the old instance before starting its
+replacement. The Compose deployment runs one gkg service per database.
 
 Use the configured shared embedder and provide a measured initial index
 capacity with `GKG_CHUNK_VECTORS_CAPACITY`. Set

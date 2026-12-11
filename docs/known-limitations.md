@@ -401,12 +401,16 @@ reported total counts the available associations when either status is set.
   Domain approval controls future dispatches. A move, rewrite, deletion or
   pause affects graph records and future requests. Provider-side deletion
   requires a separate retention capability.
-- Run one `gkg serve` process per database. Store locking protects the
-  final approval check in that process. The worker releases the lock before
-  starting network I/O. A move or deletion after the check can race with the
-  start of the request, and an in-flight request cannot be recalled. The
-  worker discards the result at commit if the document has been deleted or
-  is outside the configured approval list.
+- Run one `gkg serve` process per database. Serve binds its REST listener
+  before starting the worker. Instances on different addresses can dispatch
+  independently. A replacement can also bind after the old listener closes
+  while the old worker is shutting down. The Compose deployment stops the old
+  container before starting its replacement.
+- The worker compares the approval snapshot with the serving process's
+  mutation counter before dispatch. A move or deletion after the check can
+  race with the start of the request, and an in-flight request cannot be
+  recalled. The worker discards the result at commit if the document has
+  been deleted or is outside the configured approval list.
 - The 75% memory admission ceiling and resize reserve are provisional.
   Pinned-image measurements and deployment admission before Memgraph
   recovery belong to T6a2. Size the initial index for the approved corpus.

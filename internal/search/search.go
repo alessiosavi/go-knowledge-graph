@@ -142,17 +142,15 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		limit = 20
 	}
 
-	// Lexical reads use the caller's context. Optional readiness and embedding
-	// run concurrently so neither can delay starting a required read.
-	var optional <-chan queryVectorLegs
-	if emb != nil {
-		vectorCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		ready := make(chan queryVectorLegs, 1)
-		optional = ready
-		go func() { ready <- prepareQueryVectors(vectorCtx, st, emb, q, kind, opt) }()
+	// A shared embedding can overlap lexical reads when entity eligibility
+	// needs no database probe.
+	if future, ok := emb.(*QueryEmbedding); ok && kind != "chunk" {
+		if _, needsProbe := st.(entityVectorReadiness); !needsProbe {
+			future.start()
+		}
 	}
 
+	// Complete required reads before optional probes compete for connections.
 	var chunkRows []graph.ChunkSearchRow
 	if kind != "entity" {
 		var err error
@@ -174,12 +172,10 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		opt.recordLeg("entity_text", len(entityRows))
 	}
 	var vectors queryVectorLegs
-	if optional != nil {
-		select {
-		case vectors = <-optional:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	if emb != nil && ctx.Err() == nil {
+		vectorCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		vectors = prepareQueryVectors(vectorCtx, st, emb, q, kind, opt)
 	}
 
 	var entities []Hit
@@ -267,10 +263,12 @@ func mixedHits(entities, chunks []Hit, q string, limit int, denseUsed bool, opt 
 	return hits
 }
 
+type entityVectorReadiness interface {
+	EntityVectorEligible(context.Context, string) (bool, error)
+}
+
 func eligibleEntityVector(ctx context.Context, st Store, space string) bool {
-	probe, ok := st.(interface {
-		EntityVectorEligible(context.Context, string) (bool, error)
-	})
+	probe, ok := st.(entityVectorReadiness)
 	if !ok {
 		return true
 	}

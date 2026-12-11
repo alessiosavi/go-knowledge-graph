@@ -190,6 +190,7 @@ func (s *Store) assignDomainUnlocked(ctx context.Context, a Assignment, beforeCo
 	if a.DomainName == "" {
 		a.DomainName = a.Domain
 	}
+	s.chunkInputRevision++
 	return s.runWriteTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		status, err := txDocumentStatus(ctx, tx, a.DocID)
 		if err != nil {
@@ -456,7 +457,7 @@ func (s *Store) MoveDocument(ctx context.Context, docID, slug, opID, action, by 
 	if !ValidDomain(slug) {
 		return fmt.Errorf("%w: invalid domain slug %q", ErrInvalidDomainOp, slug)
 	}
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		if err := txRequireDomains(ctx, tx); err != nil {
 			return err
 		}

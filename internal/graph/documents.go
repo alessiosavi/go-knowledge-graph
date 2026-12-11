@@ -52,7 +52,7 @@ func (s *Store) UpsertDocument(ctx context.Context, in DocumentInput) (UpsertRes
 	}
 	id := DocumentID(in.Kind, in.Source, in.Hash)
 	var result UpsertResult
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		var err error
 		result, err = txUpsertDocument(ctx, tx, id, in)
 		return err
@@ -345,7 +345,7 @@ func (s *Store) PutChunks(ctx context.Context, docID string, chunks []Chunk) err
 			"dup":       c.DuplicateOf,
 		})
 	}
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	return s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		st, err := txDocumentStatus(ctx, tx, docID)
 		if err != nil {
 			return err
@@ -399,7 +399,7 @@ SET h.seq = c.seq`, params); err != nil {
 // pipeline calls it before a full re-chunk so a shrink cannot leave the
 // earlier attempt's higher-seq chunks or their facts, candidates and audits.
 func (s *Store) DeleteChunksFrom(ctx context.Context, docID string, fromSeq int) error {
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	return s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		rows, err := txRows(ctx, tx, `
 MATCH (:Document {id: $docID})-[:HAS_CHUNK]->(stale:Chunk)
 WHERE stale.seq >= $from
@@ -461,7 +461,7 @@ MATCH (d:Document {status: $done}) RETURN d.id AS id ORDER BY d.id`,
 // must also hold the pipeline's document lock to exclude an active worker.
 // Empty labels preserve the document's current preset.
 func (s *Store) ResetExtraction(ctx context.Context, docID, labels string) error {
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	return s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		return txResetExtraction(ctx, tx, docID, labels)
 	})
 }
@@ -532,15 +532,23 @@ func (s *Store) SetStatus(ctx context.Context, docID string, st Status, errMsg s
 	if err := s.requireDocument(ctx, docID); err != nil {
 		return err
 	}
-	err := s.runWrite(ctx, `
+	write := func(tx neo4j.ManagedTransaction) error {
+		return txRun(ctx, tx, `
 MATCH (d:Document {id: $id})
 WHERE d.status <> $superseded
 SET d.status = $status, d.error = $error, d.updated_at = $now`,
-		map[string]any{
-			"id": docID, "status": string(st), "error": errMsg,
-			"superseded": string(StatusSuperseded),
-			"now":        time.Now().UTC().Format(timeLayout),
-		})
+			map[string]any{
+				"id": docID, "status": string(st), "error": errMsg,
+				"superseded": string(StatusSuperseded),
+				"now":        time.Now().UTC().Format(timeLayout),
+			})
+	}
+	var err error
+	if st == StatusSuperseded {
+		err = s.runChunkInputMutation(ctx, write)
+	} else {
+		err = s.runWriteTx(ctx, write)
+	}
 	if err != nil {
 		return fmt.Errorf("graph: set status: %w", err)
 	}
@@ -559,7 +567,7 @@ func (s *Store) Supersede(ctx context.Context, oldID, newID string) error {
 	if oldID == newID {
 		return fmt.Errorf("graph: supersede %s: old and new are the same document", oldID)
 	}
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	return s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		if _, err := txDocumentStatus(ctx, tx, newID); err != nil {
 			return err
 		}
@@ -613,7 +621,7 @@ func (s *Store) FinishDocument(ctx context.Context, id string) ([]string, error)
 
 func (s *Store) finishDocument(ctx context.Context, id string, supersede bool, errMsg string) ([]string, error) {
 	var retired []string
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		var err error
 		retired, err = txFinishDocument(ctx, tx, id, supersede, errMsg)
 		return err
@@ -669,7 +677,7 @@ DELETE r`, map[string]any{"id": id})
 // supersedes pointers that reference the removed node, so a surviving
 // newer version cannot dangle.
 func (s *Store) DeleteDocument(ctx context.Context, id string) error {
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	return s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		return txDeleteDocument(ctx, tx, id)
 	})
 }
@@ -695,7 +703,7 @@ func (s *Store) DeleteChain(ctx context.Context, id string) (int, error) {
 		ordered = append(ordered, did)
 	}
 	slices.Sort(ordered)
-	err = s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err = s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		for _, did := range ordered {
 			if err := txDeleteDocument(ctx, tx, did); err != nil {
 				return err

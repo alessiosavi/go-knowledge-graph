@@ -22,8 +22,13 @@ func prepareChunkVectors(ctx context.Context, st *graph.Store, cfg config.Config
 		space = provider.Space()
 	}
 	batch, batchSupported := emb.(embed.ChunkBatcher)
-	if write && !batchSupported {
-		return nil, fmt.Errorf("chunk vectors: configured embedder lacks bounded document batching")
+	if write {
+		if !batchSupported {
+			return nil, fmt.Errorf("chunk vectors: configured embedder lacks bounded document batching")
+		}
+		if err := batch.ChunkBatchLimits().ValidatePrefix(); err != nil {
+			return nil, err
+		}
 	}
 	baseAdmit := chunkvec.Admission(st, c.MemoryLimitMiB, cfg.Embedder.Dim, c.BytesPerVector)
 	admit := func(ctx context.Context, entries int) error {

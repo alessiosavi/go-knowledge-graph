@@ -563,6 +563,12 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	if profilerListener != nil {
 		defer profilerListener.Close()
 	}
+	listener, err := net.Listen("tcp", cfg.Server.Addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
+	defer listener.Close()
 	st, err := graph.Open(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
@@ -603,11 +609,6 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-	}
-	listener, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
-		return 1
 	}
 	errCh := make(chan error, 2)
 	if profiler != nil {

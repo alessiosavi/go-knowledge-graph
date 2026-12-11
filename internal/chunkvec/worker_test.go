@@ -76,7 +76,10 @@ func (s *memoryChunkStore) CommitChunkVectors(_ context.Context, _ string, resul
 	}
 	return count, nil
 }
-func (s *memoryChunkStore) RecordChunkVectorBackoff(_ context.Context, _ string, until time.Time, failures int) error {
+func (s *memoryChunkStore) RecordChunkVectorBackoff(ctx context.Context, _ string, until time.Time, failures int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.rejectBackoff {
 		return errors.New("backoff write failed")
 	}

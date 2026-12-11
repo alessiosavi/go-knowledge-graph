@@ -45,7 +45,7 @@ func TestFurlsChunkHTTPRejectionUsesStructuredEvidence(t *testing.T) {
 	}{
 		{name: "unknown", body: `{"error":"validation failed"}`},
 		{name: "unmatched", body: `{"results":[{"id":"other","error_code":"INVALID_INPUT"}]}`},
-		{name: "structured", body: fmt.Sprintf(`{"results":[{"id":%q,"error_code":"INPUT_TOO_LONG"}]}`, furlsTestEntryID("bad")), structured: true},
+		{name: "structured", body: fmt.Sprintf(`{"results":[{"id":%q,"error_code":"INPUT_TOO_LONG"},{"id":%q,"embedding":[1,2]}]}`, furlsTestEntryID("bad"), furlsTestEntryID("ok")), structured: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -55,15 +55,18 @@ func TestFurlsChunkHTTPRejectionUsesStructuredEvidence(t *testing.T) {
 			}))
 			defer server.Close()
 			f := NewFurls(furlsConfig(server.URL))
-			results, err := f.EmbedChunkBatch(t.Context(), []string{"bad", "unknown"})
+			results, err := f.EmbedChunkBatch(t.Context(), []string{"bad", "unknown", "ok"})
+			var status HTTPError
+			if !errors.Is(err, ErrInputRejected) || !errors.As(err, &status) || status.RetryAfter != 75*time.Second {
+				t.Fatalf("results = %+v, want 75s Retry-After with rejection, got %v", results, err)
+			}
 			if tc.structured {
-				if err != nil || len(results) != 2 || !results[0].Permanent || !results[1].Transient {
+				if len(results) != 3 || !results[0].Permanent || !results[1].Transient || len(results[2].Vector) != 2 {
 					t.Fatalf("structured results = %+v, %v", results, err)
 				}
 				return
 			}
-			var status HTTPError
-			if !errors.Is(err, ErrInputRejected) || !errors.As(err, &status) || status.RetryAfter != 75*time.Second || len(results) != 0 {
+			if len(results) != 0 {
 				t.Fatalf("ambiguous response results = %+v, error = %+v", results, err)
 			}
 		})

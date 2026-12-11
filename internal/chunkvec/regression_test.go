@@ -52,7 +52,7 @@ func TestChunkWorkerLocalCooldownWhenBackoffWriteFails(t *testing.T) {
 	batch.response = func() ([]embed.ChunkEntry, error) {
 		return nil, embed.HTTPError{Status: http.StatusTooManyRequests, RetryAfter: time.Minute}
 	}
-	now := time.Unix(100, 0)
+	now := time.Now()
 	w := NewWorker(st, batch, nil, nil)
 	if err := w.step(t.Context(), now); err == nil || batch.calls != 1 {
 		t.Fatalf("backoff write failure: calls=%d, err=%v", batch.calls, err)

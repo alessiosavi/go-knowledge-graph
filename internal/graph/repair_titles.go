@@ -87,7 +87,7 @@ func (s *Store) SetMissingDocumentTitles(ctx context.Context, domain string, upd
 		rows = append(rows, map[string]any{"id": u.ID, "title": u.Title, "origin": u.TitleSource})
 	}
 	var counts map[string]int
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		params := map[string]any{"rows": rows, "domain": domain}
 		if err := txRun(ctx, tx, chunkVectorMeta+`
 UNWIND $rows AS row

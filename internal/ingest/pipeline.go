@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alessiosavi/GoGPUtils/minhash"
@@ -251,7 +252,8 @@ type Pipeline struct {
 	load  TextLoader
 	spool *submissionSpool
 
-	jobs chan string
+	jobs     chan string
+	inFlight atomic.Int64
 
 	mu       sync.Mutex
 	pending  map[string]submission
@@ -288,8 +290,8 @@ func NewPipeline(cfg config.Config, st *graph.Store, prov extract.Provider, ix *
 	}
 }
 
-// HasQueuedDocuments reports whether workers have submissions waiting.
-func (p *Pipeline) HasQueuedDocuments() bool { return len(p.jobs) != 0 }
+// HasQueuedDocuments reports whether documents are queued or being processed.
+func (p *Pipeline) HasQueuedDocuments() bool { return len(p.jobs) != 0 || p.inFlight.Load() != 0 }
 
 // Submit resolves the identity, decodes the content, applies the hash no-op
 // (bypassed by Force) and queues the document for processing. If the request
@@ -543,6 +545,8 @@ func (p *Pipeline) admit(ctx context.Context, in graph.DocumentInput, sub submis
 // documents are skipped. Processing is serialized per document, so duplicate
 // queue entries (submit + recover) cannot run two passes at once.
 func (p *Pipeline) Process(ctx context.Context, docID string) error {
+	p.inFlight.Add(1)
+	defer p.inFlight.Add(-1)
 	lock := p.docLock(docID)
 	lock.Lock()
 	defer lock.Unlock()

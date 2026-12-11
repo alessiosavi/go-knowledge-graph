@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/alessiosavi/GoGPUtils/cache"
 	"github.com/alessiosavi/go-knowledge-graph/internal/embed"
 )
 
@@ -14,6 +17,23 @@ type ChunkDenseHit struct {
 }
 
 const chunkReadable = `m.phase = 'ready' AND m.space = $space AND m.target_generation = $generation AND m.indexed_generation = $generation`
+
+type chunkReadinessKey struct {
+	generation, root, domains string
+	window                    DateWindow
+}
+
+type chunkReadinessCache struct {
+	once  sync.Once
+	cache *cache.Cache[chunkReadinessKey, bool]
+}
+
+func (c *chunkReadinessCache) entries() *cache.Cache[chunkReadinessKey, bool] {
+	c.once.Do(func() {
+		c.cache, _ = cache.New(cache.Config[chunkReadinessKey, bool]{TTL: 30 * time.Second, MaxEntries: 256})
+	})
+	return c.cache
+}
 
 func (s *Store) chunkReadParams(scope Scope, w DateWindow) (map[string]any, string) {
 	params := s.chunkWriteParams(s.chunkVectors.generation)
@@ -38,13 +58,17 @@ func (s *Store) ChunkDenseEligible(ctx context.Context, override *bool, space st
 	if !enabled || space == "" || space != rt.space || len(rt.cfg.Domains) == 0 {
 		return false, nil
 	}
-	params, filters := s.chunkReadParams(scope, w)
-	rows, err := s.runRead(ctx, chunkVectorMeta+`
+	key := chunkReadinessKey{rt.generation, scope.Root, strings.Join(scope.Domains, "\x00"), w}
+	return s.chunkReadiness.entries().GetOrLoad(ctx, key, func(context.Context) (bool, error) {
+		// Keep the initiating query's deadline for the shared readiness read.
+		params, filters := s.chunkReadParams(scope, w)
+		rows, err := s.runRead(ctx, chunkVectorMeta+`
 WHERE `+chunkReadable+`
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE `+filters+`
 RETURN ch.id AS id LIMIT 1`, params)
-	return len(rows) > 0, err
+		return len(rows) > 0, err
+	})
 }
 
 // ChunkDenseRound filters the ANN candidates in the same graph snapshot

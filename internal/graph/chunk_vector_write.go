@@ -141,7 +141,7 @@ func (s *Store) CommitChunkVectors(ctx context.Context, generation string, batch
 	}
 
 	count := 0
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		count = 0
 		params := s.chunkWriteParams(generation)
 		params["ids"] = chunkClaimIDs(claims)
@@ -231,7 +231,7 @@ func (s *Store) ClearChunkVectorBatch(ctx context.Context, generation string, li
 		return false, nil
 	}
 	var cleared int
-	err := s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		rows, err := txRows(ctx, tx, chunkVectorMeta+`
 WHERE m.phase='clearing' AND m.target_generation=$generation
 MATCH (ch:Chunk)
@@ -280,7 +280,7 @@ func (s *Store) AdvanceChunkVectorPhase(ctx context.Context, generation string, 
 	default:
 		return fmt.Errorf("graph: invalid chunk vector transition %s to %s", old, next)
 	}
-	return s.runWriteTxLocked(ctx, func(tx neo4j.ManagedTransaction) error {
+	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		params := s.chunkWriteParams(generation)
 		params["old"], params["next"] = string(old), string(next)
 		if next == ChunkVectorReady {
@@ -297,4 +297,8 @@ WHERE m.phase=$old AND m.target_generation=$generation
 SET m.phase=$next, m.indexed_generation=CASE WHEN $next='ready' THEN $generation ELSE null END,
     m.retry_at=null, m.transient_failures=null`, params)
 	})
+	if err == nil {
+		s.chunkReadiness.entries().Clear()
+	}
+	return err
 }

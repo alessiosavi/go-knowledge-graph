@@ -14,13 +14,21 @@ type ChunkBatchLimits struct {
 	Inputs, InputBytes, RequestBytes int
 }
 
+func (l ChunkBatchLimits) ValidatePrefix() error {
+	if l.Inputs <= 0 || l.InputBytes < ChunkInputBytes || l.RequestBytes < ChunkInputBytes {
+		return fmt.Errorf("chunk vectors: embedder batch limits must support the prefix-v1 input bound")
+	}
+	return nil
+}
+
 type ChunkEntry struct {
 	Vector    []float64
 	Transient bool
 	Permanent bool
 }
 
-// ChunkBatcher embeds one bounded request.
+// ChunkBatcher embeds one bounded request. A complete set of per-input
+// statuses may accompany a request error that carries a retry hint.
 type ChunkBatcher interface {
 	ChunkBatchLimits() ChunkBatchLimits
 	EmbedChunkBatch(context.Context, []string) ([]ChunkEntry, error)
@@ -43,7 +51,7 @@ func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string) ([]ChunkEnt
 		return nil, fmt.Errorf("embed: chunk request exceeds batch token budget")
 	}
 	entries, err := f.embedBatchOnce(ctx, texts, furlsChunkBatch)
-	if err != nil {
+	if entries == nil {
 		return nil, err
 	}
 	out := make([]ChunkEntry, len(entries))
@@ -57,7 +65,7 @@ func (f *Furls) EmbedChunkBatch(ctx context.Context, texts []string) ([]ChunkEnt
 			out[i].Transient = true
 		}
 	}
-	return out, nil
+	return out, err
 }
 
 func chunkInputRejected(code string) bool {

@@ -122,7 +122,7 @@ func (f *Furls) embedBatchOnce(ctx context.Context, texts []string, policy furls
 	}
 	client := withoutRedirects(f.productClient)
 	vecs, failures, err := f.call(ctx, client, f.productURL, furlsEntries(texts), policy)
-	if err != nil {
+	if vecs == nil {
 		return nil, err
 	}
 	results := make([]EntryResult, len(texts))
@@ -143,7 +143,7 @@ func (f *Furls) embedBatchOnce(ctx context.Context, texts []string, policy furls
 		}
 		results[fl.index] = EntryResult{ErrorCode: code, Error: fl.message}
 	}
-	return results, nil
+	return results, err
 }
 
 // EmbedQuery embeds one query text through the query FURL (cache-only
@@ -404,14 +404,15 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	receivedAt := time.Now()
+	hint, _ := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), receivedAt)
+	status := HTTPError{Status: resp.StatusCode, RetryAfter: hint, ReceivedAt: receivedAt}
 	var rejection error
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if !once {
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
 			return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 		}
-		hint, _ := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		status := HTTPError{Status: resp.StatusCode, RetryAfter: hint}
 		if policy != furlsChunkBatch || !errors.Is(status, ErrInputRejected) {
 			return nil, nil, status
 		}
@@ -449,7 +450,7 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 			structuredRejection = structuredRejection || chunkInputRejected(r.ErrorCode)
 		}
 		strict := policy == furlsSingleBatch || policy == furlsChunkBatch
-		if rejection == nil && len(r.Embedding) > 0 && (!strict || (r.ErrorCode == "" && r.Error == "")) {
+		if len(r.Embedding) > 0 && (!strict || (r.ErrorCode == "" && r.Error == "")) {
 			vecs[i] = r.Embedding
 			continue
 		}
@@ -457,6 +458,9 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 	}
 	if rejection != nil && !structuredRejection {
 		return nil, nil, rejection
+	}
+	if policy == furlsChunkBatch && hint > 0 {
+		return vecs, failures, status
 	}
 	return vecs, failures, nil
 }
