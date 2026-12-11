@@ -8,7 +8,7 @@
   "output_text": "Try Lamp A, Lamp B. See. ",
   "passages": [
     {
-      "chunk_id": "chunk-a",
+      "chunk_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",
       "document_id": "doc-a",
       "document_title": "Lamp A manual",
       "source": "manual-a.pdf",
