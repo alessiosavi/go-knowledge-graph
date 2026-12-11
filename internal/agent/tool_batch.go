@@ -13,9 +13,11 @@ import (
 )
 
 type toolTranscript struct {
-	evidence    []EvidenceItem
-	bytes       int
-	roundStarts []int
+	evidence         []EvidenceItem
+	bytes            int // Tool results and any reserved caller text.
+	limitToolResults bool
+	clipped          bool // The budget clipped a result, even if a few bytes remain.
+	roundStarts      []int
 }
 
 func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply chatReply, transcript *toolTranscript, emit func(streamEvent) error, responses bool) error {
@@ -56,7 +58,8 @@ var errToolContextBudget = errors.New("tool-result context budget exhausted; ans
 // runToolBatch admits calls in request order and publishes their outcomes in
 // that order. Parallel admission uses the pre-turn transcript, so at most one
 // turn's batch can take the transcript over budget. Each result still has the
-// usual size cap, and the caller takes the tools-less final path after a crossing.
+// usual size cap. For asks with instructions, results also fit the remaining
+// budget. The caller takes the tools-less final path when the budget is reached.
 func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript *toolTranscript, emit func(streamEvent) error) ([]string, error) {
 	if len(calls) == 0 {
 		return nil, nil
@@ -77,7 +80,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		switch {
 		case answer != nil && !answerToolAllowed(call.Tool):
 			call.Err, call.Refused = errAnswerToolUnavailable, obs.RefusedToolNotAllowed
-		case s.contextBudgetReached(transcript.bytes):
+		case s.contextBudgetReached(*transcript):
 			call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
 		case admitted >= limit:
 			call.Err, call.Refused = errors.New("tool-call budget for this step exceeded"), obs.RefusedStepCap
@@ -103,7 +106,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		for i := range batch {
 			outcome := &batch[i]
 			call := &outcome.call
-			if concurrency == 1 && s.contextBudgetReached(transcript.bytes) && call.Refused != obs.RefusedToolNotAllowed {
+			if concurrency == 1 && s.contextBudgetReached(*transcript) && call.Refused != obs.RefusedToolNotAllowed {
 				call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
 			}
 			if answer == nil {
@@ -170,6 +173,17 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 			}
 			result := transcriptResult(raw)
+			if transcript.limitToolResults {
+				remaining := s.contextBudgetBytes() - transcript.bytes
+				// Leave room for paired replies later in this turn, including refusals.
+				pending := len(outcomes) - call.Call
+				limit := max(min(remaining, len(emptyToolResult)), remaining-pending*len(emptyToolResult))
+				if len(result) > limit {
+					result = capTranscriptResult(raw, limit)
+					call.Truncated, transcript.clipped = true, true
+				}
+			}
+			transcript.bytes += len(result)
 			visible[call.Call-1] = result
 			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]
 			log.ToolCall(ctx, call)
@@ -177,8 +191,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				eval.SearchLegs = append(eval.SearchLegs, outcome.searchLegs...)
 			}
 			s.observeEvalEvidence(ctx, item, result)
-			transcript.bytes += len(result)
-			if s.contextBudgetReached(transcript.bytes) {
+			if s.contextBudgetReached(*transcript) {
 				log.ReachContextBudget()
 			}
 		}

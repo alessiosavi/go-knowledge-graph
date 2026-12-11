@@ -344,7 +344,7 @@ test("structured and text asks require a positive safe integer for sampling top-
   }
 });
 
-test("answer settings are stateless, persist through a reset and stay out of text requests", async () => {
+test("structured answer settings are stateless and persist through a reset", async () => {
   const p = await structured({ ...status, stream: true });
   const settings = get(p, "ask-answer-settings");
   const prompt = get(p, "ask-instructions");
@@ -354,6 +354,8 @@ test("answer settings are stateless, persist through a reset and stay out of tex
   const fields = [prompt, promptMode, products, tools];
   assert.equal(settings.hidden, false);
   assert.ok(fields.every((field) => !field.disabled));
+  assert.equal(get(p, "ask-max-products-label").hidden, false);
+  assert.equal(get(p, "ask-max-tool-calls-label").hidden, false);
   assert.equal(promptMode.value, "append");
 
   get(p, "ask-domain").value = "catalog";
@@ -388,20 +390,55 @@ test("answer settings are stateless, persist through a reset and stay out of tex
   await p.fire("ask-new-conversation", "click");
   await ask(p, base.input);
   assert.deepEqual(latestBody(p), withSettings);
+});
 
-  await mode(p, "text");
-  assert.equal(settings.hidden, true);
-  assert.ok(fields.every((field) => field.disabled));
-  p.replies.set("/v1/agent/ask", () => new Response("event: delta\ndata: {\"text\":\"unfinished\"}\n\n",
-    { headers: { "Content-Type": "text/event-stream" } }));
-  const posts = p.requests.filter((r) => r.method === "POST").length;
-  await ask(p, base.input);
-  const textRequests = p.requests.filter((r) => r.method === "POST").slice(posts);
-  assert.equal(textRequests.length, 1);
-  assert.equal(textRequests[0].path, "/v1/agent/ask");
-  assert.equal(textRequests[0].headers.Accept, "text/event-stream");
-  assert.deepEqual(JSON.parse(textRequests[0].body), { question: base.input, domain: base.domain });
-  assert.match(get(p, "ask-status").textContent, /ended early/);
+test("text mode shows the system prompt and sends it on every ask without limits", async () => {
+  for (const stream of [false, true]) {
+    const p = await structured({ ...status, stream });
+    const textPath = "/v1/agent/ask";
+    p.replies.set(textPath, () => stream
+      ? new Response('event: done\ndata: {"answer":"Desk lamp.","evidence":[],"steps":0}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } })
+      : new Response(JSON.stringify({ answer: "Desk lamp.", evidence: [], steps: 0 }),
+        { headers: { "Content-Type": "application/json" } }));
+    const prompt = get(p, "ask-instructions");
+    const promptMode = get(p, "ask-instructions-mode");
+    get(p, "ask-max-products").value = "2";
+    get(p, "ask-max-tool-calls").value = "3";
+    await mode(p, "text");
+    get(p, "ask-domain").value = "catalog";
+    assert.equal(get(p, "ask-answer-settings").hidden, false);
+    assert.equal(prompt.disabled, false);
+    assert.equal(promptMode.disabled, false);
+    for (const id of ["ask-max-products", "ask-max-tool-calls"]) {
+      assert.equal(get(p, id).disabled, true);
+      assert.equal(get(p, id + "-label").hidden, true);
+    }
+    const posts = () => p.requests.filter((r) => r.method === "POST");
+    const base = { question: "Find lamps", domain: "catalog" };
+    prompt.value = " \n ";
+    promptMode.value = "replace";
+    await ask(p, base.question);
+    assert.deepEqual(JSON.parse(posts()[0].body), base);
+
+    prompt.value = "Use metric units.";
+    const settings = { instructions: prompt.value, instructions_mode: "replace" };
+    await ask(p, base.question);
+    await ask(p, "Compare this one.");
+    assert.deepEqual(posts().map((r) => JSON.parse(r.body)), [
+      base, { ...base, ...settings }, { ...base, ...settings, question: "Compare this one." },
+    ]);
+    for (const post of posts()) {
+      assert.equal(post.path, textPath);
+      assert.equal(post.headers.Accept, stream ? "text/event-stream" : "application/json");
+    }
+
+    prompt.value = "💡".repeat(8192) + "a";
+    await ask(p, base.question);
+    assert.equal(posts().length, 3);
+    assert.equal(get(p, "ask-status").className, "muted error");
+    assert.match(get(p, "ask-status").textContent, /32 KiB/);
+  }
 });
 
 test("structured validation counts question code points and prompt bytes before posting", async () => {

@@ -252,6 +252,9 @@ svg#graph .edge text {
 .answer-settings-fields {
   margin: 0.5rem 0 0.85rem;
 }
+.answer-settings-fields label[hidden] {
+  display: none;
+}
 .answer-settings-fields .generation-fields {
   margin-bottom: 0.35rem;
 }

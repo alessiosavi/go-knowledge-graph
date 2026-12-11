@@ -198,10 +198,11 @@ func (r *responseHTTPRequest) validate(caps generationCapabilities, stateEnabled
 		return errors.New("domain_required")
 	case !graph.ValidDomain(r.Domain):
 		return errors.New("invalid_domain")
-	case len(r.Instructions) > maxCallerInstructionsBytes:
-		return fmt.Errorf("instructions may be at most %d bytes", maxCallerInstructionsBytes)
-	case r.InstructionsMode != nil && *r.InstructionsMode != instructionsAppend && *r.InstructionsMode != instructionsReplace:
-		return errors.New("instructions_mode must be append or replace")
+	}
+	if err := validateCallerInstructions(r.Instructions, r.InstructionsMode); err != nil {
+		return err
+	}
+	switch {
 	case r.PreviousResponseID != nil && !stateEnabled:
 		return errors.New("previous_response_id is not supported yet")
 	case r.Store != nil && !bytes.Equal(r.Store, []byte("true")) && !bytes.Equal(r.Store, []byte("false")):

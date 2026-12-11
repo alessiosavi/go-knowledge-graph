@@ -92,8 +92,9 @@ func projectPlainAnswer(answer string, ids map[string]bool) string {
 	for start := 0; start < len(answer); {
 		line, _, newline := strings.Cut(answer[start:], "\n")
 		end := start + len(line)
-		if markPlainCitations(line, marks[start:end], ids) {
-			out = appendPlainLine(out, line, marks[start:end])
+		lineMarks := marks[start:end]
+		if markPlainCitations(line, lineMarks, ids) {
+			out = appendPlainLine(out, line, lineMarks)
 		} else {
 			out = append(out, line...)
 		}

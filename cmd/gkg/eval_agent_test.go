@@ -384,7 +384,8 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 	if response["output_text"] != "Pick the lamp." || response["contract"] != "gkg-answer/2" ||
 		response["domain"] != evalAnswerTestDomain || response["status"] != "completed" || response["stored"] != false {
 		t.Fatalf("capture does not contain the full cleaned answer response: output_text=%q contract=%v domain=%v status=%v stored=%v warnings=%v",
-			response["output_text"], response["contract"], response["domain"], response["status"], response["stored"], response["warnings"])	}
+			response["output_text"], response["contract"], response["domain"], response["status"], response["stored"], response["warnings"])
+	}
 	if sources, ok := response["sources"].([]any); !ok || len(sources) != 1 || sources[0].(map[string]any)["kind"] != "passage" {
 		t.Fatalf("sources = %v, want one ordinary passage source", response["sources"])
 	}

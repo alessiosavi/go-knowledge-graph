@@ -1181,6 +1181,9 @@ paths:
         evidence. A step/context budget reached without a final answer still
         returns 200 with the evidence gathered. A disabled agent returns 501
         before reading the body. Questions are trimmed and must not be empty.
+        Use instructions to customize answer text. Blank instructions are ignored.
+        Caller-requested formats such as JSON or code are best effort.
+        Use POST /v1/agent/responses for structured output.
         A parent domain includes its subdomains for search, get_entity,
         get_chunks, traverse, list_documents and status. Out-of-scope
         entities and products are reported as not found. Out-of-scope chunks
@@ -1279,7 +1282,7 @@ paths:
                 data: {"answer":"Ada","answer_html":"<p>Ada</p>\n","evidence":[],"steps":1}
 
         "400":
-          description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request).
+          description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain, generation setting or caller instructions (invalid_request).
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -1427,6 +1430,17 @@ paths:
         that ID is also in the response body. The edge authenticates by Basic
         login. gkg accepts the edge's caller attestation when GKG_EDGE_ASSERTION_KEY
         is configured and the assertion matches.
+        The prose defaults are the language of the shopper's question and
+        GitHub-flavoured Markdown without raw HTML.
+        The agent searches and opens candidate products when the tool budget allows and covers
+        the shopper's questions from evidence within the caller's disclosure rules. For general
+        recommendations, it selects every fitting opened product up to the effective max_products
+        unless the shopper requests a specific count or the caller's format limits the count. A format
+        with a fixed product count can reduce the number of cards. In named comparisons the agent
+        reports when the budget prevented a product lookup and leaves that product unmarked. Product
+        markers go immediately after product names in prose or in values. The API removes markers
+        from output_text and returns cards for eligible marked products. A requested length limit
+        applies only to the prose. The budget-final turn uses the evidence gathered so far and has no tools.
       requestBody:
         required: true
         content:
@@ -1648,7 +1662,7 @@ paths:
           content:
             text/event-stream: *agentAskStream
         "400":
-          description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain or generation setting (invalid_request), before SSE starts.
+          description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain, generation setting or caller instructions (invalid_request), before SSE starts.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -2976,6 +2990,20 @@ components:
           minLength: 1
           description: Trimmed before use; whitespace-only questions are rejected.
           example: What does the graph say about Ada?
+        instructions:
+          type: string
+          description: >-
+            Up to 32 KiB of UTF-8 or one quarter of the server's context budget, whichever is smaller.
+            The default 256 KiB budget allows the full 32 KiB. Requests above the limit return
+            HTTP 400 (invalid_request) before SSE starts. Callers can set language, tone, prose length
+            and format, supply a domain persona and add business rules. Fixed rules take precedence.
+        instructions_mode: &agentCallerInstructionsMode
+          type: string
+          enum: [append, replace]
+          default: append
+          description: >-
+            Append adds caller instructions after gkg's prose defaults. Replace uses caller instructions
+            in place of those defaults. Both modes keep fixed read-only, scope, tool, evidence and citation rules.
         generation:
           $ref: "#/components/schemas/AgentGeneration"
     AgentGeneration:
@@ -2994,7 +3022,7 @@ components:
       type: object
       required: [answer, evidence, steps]
       properties:
-        answer: { type: string, description: Reader-facing Markdown with internal citation IDs and markers removed from prose. }
+        answer: { type: string, description: Reader-facing Markdown with recognized internal citation IDs and markers removed from prose. }
         answer_html:
           type: string
           description: Optional server-rendered Markdown answer with raw HTML omitted and unsafe destinations neutralized.
@@ -3075,23 +3103,7 @@ components:
         instructions:
           type: string
           description: Up to 32 KiB of UTF-8. Callers can set language, tone, prose length and format, supply a domain persona and add business rules. Fixed rules take precedence.
-        instructions_mode:
-          type: string
-          enum: [append, replace]
-          default: append
-          description: >-
-            Append adds caller instructions after gkg's prose defaults. Replace uses caller instructions
-            in place of those defaults, which are the language of the shopper's question and GitHub-flavoured
-            Markdown without raw HTML. Both modes keep fixed read-only, scope, tool, evidence and marker
-            rules. The agent searches and opens candidate products when the tool budget allows and covers
-            the shopper's questions from evidence within the caller's disclosure rules. For general
-            recommendations, it selects every fitting opened product up to the effective max_products
-            unless the shopper requests a specific count or the caller's format limits the count. A format
-            with a fixed product count can reduce the number of cards. In named comparisons the agent
-            reports when the budget prevented a product lookup and leaves that product unmarked. Product
-            markers go immediately after product names in prose or in values. The API removes markers
-            from output_text and returns cards for eligible marked products. A requested length limit
-            applies only to the prose. The budget-final turn uses the evidence gathered so far and has no tools.
+        instructions_mode: *agentCallerInstructionsMode
         context:
           type: object
           additionalProperties: false

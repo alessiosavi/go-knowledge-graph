@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -51,7 +52,8 @@ const describedProductRule = `- When the user describes a product by its use, fe
 
 const promptRole = "You are gkg's read-only knowledge-graph assistant."
 const promptStyleRule = "- Write the answer in GitHub-flavoured Markdown, without raw HTML.\n"
-const promptOpening = promptRole + " Answer the user's question using only the provided tools and the data they return.\nRules:\n" + promptStyleRule
+const promptToolOpening = promptRole + " Answer the user's question using only the provided tools and the data they return.\nRules:\n"
+const promptOpening = promptToolOpening + promptStyleRule
 
 const askProductExample = "dentalica.com:1000"
 
@@ -76,8 +78,9 @@ const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidat
 const promptAfterProductExample = promptReadAndGroundProduct + promptPassageIDs + "\n" + promptDocumentDateRule
 
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
-const systemPrompt = promptOpening +
-	"- " + plainCitationRule + "\n" +
+const systemPrompt = promptOpening + plainRetrievalRules
+
+const plainRetrievalRules = "- " + plainCitationRule + "\n" +
 	promptBeforeProductExample + askProductExample + promptReadAndGroundProduct + " Cite the passages you used by document title.\n" + promptDocumentDateRule +
 	`- When the question names a period, pass since/until to search, get_entity, traverse or list_documents.
 
@@ -112,7 +115,9 @@ func withProductSearchRule(prompt string, enabled bool, querySource string) stri
 	return strings.Replace(prompt, meaningCandidateRule+"\n", meaningCandidateRule+"\n"+rule+"\n", 1)
 }
 
-const planSystemPrompt = systemPrompt + `
+const planSystemPrompt = systemPrompt + planEnvelopeRules
+
+const planEnvelopeRules = `
 
 This endpoint does not support tool calls. Reply with ONLY a JSON object of one of these shapes:
 {"tool_calls":[{"name":"<tool>","arguments":{...}}]} — the read-only tools you need, or
@@ -235,6 +240,9 @@ type AskRequest struct {
 	Question   string              `json:"question"`
 	Domain     string              `json:"domain,omitempty"`
 	Generation *GenerationSettings `json:"generation,omitempty"`
+
+	instructions     string
+	instructionsMode instructionsMode
 }
 
 // Ask runs the configured provider with the same deadline as the HTTP surface.
@@ -335,14 +343,18 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	turn := s.chatRequest(ask.Generation, nil)
 	turn.Tools, turn.ToolChoice = toolDefs(), "auto"
 	var transcript toolTranscript
+	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt
 	var response *responseRunState
 	if answer == nil {
+		plain = buildPlainAskPrompts(ctx, s.cfg, ask)
 		turn.Messages = []chatMessage{
-			{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))},
+			{Role: "system", Content: plain.system},
 			{Role: "user", Content: ask.Question},
 		}
-		transcript.evidence = make([]EvidenceItem, 0, s.maxSteps)
+		transcript = toolTranscript{
+			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
+		}
 	} else {
 		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
 		response = answer.responses
@@ -354,7 +366,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 
 	steps := 0
-	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
+	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript) {
 		reply, err := s.runTurn(ctx, turn, events.stream)
 		if response != nil && errors.Is(err, errResponseTokenBudget) {
 			obs.AgentAsk(ctx).ReachContextBudget()
@@ -362,7 +374,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		}
 		if err != nil {
 			if answer == nil && toolsUnsupported(err) {
-				return s.askWithPlan(ctx, ask, events)
+				return s.askWithPlan(ctx, ask, events, plain)
 			}
 			return AskResponse{}, err
 		}
@@ -380,6 +392,10 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			break
 		}
 	}
+	if plain.finalSystem != "" {
+		turn.Messages[0].Content = plain.finalSystem
+		finalPrompt = ""
+	}
 	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
 	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 }
@@ -393,7 +409,9 @@ func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt
 	for i := range req.Messages {
 		req.Messages[i].ReasoningContent = ""
 	}
-	req.Messages = append(req.Messages, chatMessage{Role: "user", Content: prompt})
+	if prompt != "" {
+		req.Messages = append(req.Messages, chatMessage{Role: "user", Content: prompt})
+	}
 	return req
 }
 
@@ -511,9 +529,9 @@ func streamFallbackEligible(err error) bool {
 // one final call over the results. The plan call stays non-streamed (it must
 // return the constrained JSON); the final answer call rides the normal turn
 // path, so it streams when streaming is available.
-func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEvents) (AskResponse, error) {
+func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEvents, prompts plainAskPrompts) (AskResponse, error) {
 	msgs := []chatMessage{
-		{Role: "system", Content: scopedPrompt(ctx, productSearchPrompt(planSystemPrompt, s.cfg.ProductText.Search))},
+		{Role: "system", Content: prompts.plannerSystem(ctx, s.cfg)},
 		{Role: "user", Content: ask.Question},
 	}
 	req := s.chatRequest(ask.Generation, msgs)
@@ -532,7 +550,9 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reply.Content)), &plan); err != nil {
 		return AskResponse{}, fmt.Errorf("agent: could not parse the provider plan: %w", err)
 	}
-	transcript := toolTranscript{evidence: make([]EvidenceItem, 0, len(plan.ToolCalls))}
+	transcript := toolTranscript{
+		evidence: make([]EvidenceItem, 0, len(plan.ToolCalls)), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
+	}
 	if len(plan.ToolCalls) == 0 {
 		return loopResponse(ctx, nil, chatReply{Content: plan.Answer, FinishReason: reply.FinishReason}, transcript.evidence, 0), nil
 	}
@@ -551,11 +571,18 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		header, _ := json.Marshal(map[string]any{"tool": item.Tool, "arguments": item.Arguments})
 		fmt.Fprintf(&results, "%s\n%s\n\n", header, visible[i])
 	}
-	msgs = append(msgs, chatMessage{Role: "user", Content: "Tool results:\n" + results.String() + planFinalPrompt})
-	if s.contextBudgetReached(transcript.bytes) {
-		return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, 1, events.stream)
+	finalUser := "Tool results:\n" + results.String()
+	if prompts.finalSystem == "" {
+		finalUser += planFinalPrompt
+	} else {
+		msgs[0].Content = prompts.finalSystem
 	}
-	reply, err = s.runTurn(ctx, s.chatRequest(ask.Generation, msgs), events.stream)
+	msgs = append(msgs, chatMessage{Role: "user", Content: finalUser})
+	final := s.chatRequest(ask.Generation, msgs)
+	if s.contextBudgetReached(transcript) {
+		return s.budgetFinalAnswer(ctx, final, transcript.evidence, 1, events.stream)
+	}
+	reply, err = s.runTurn(ctx, final, events.stream)
 	if err != nil {
 		return AskResponse{}, err
 	}
@@ -584,28 +611,43 @@ func answerResponse(answer string, evidence []EvidenceItem, steps int) AskRespon
 // transcriptResult caps a tool result, including its guidance, on a UTF-8
 // boundary. The log copy applies the same cap after credential redaction.
 func transcriptResult[T ~[]byte | ~string](raw T) string {
-	if len(raw) <= toolResultCap {
+	return capTranscriptResult(raw, toolResultCap)
+}
+
+const emptyToolResult = "{}"
+
+func capTranscriptResult[T ~[]byte | ~string](raw T, limit int) string {
+	if len(raw) <= limit {
 		return string(raw)
 	}
 	const note = "\n[Tool result truncated; narrow the query to retrieve a smaller result.]"
-	end := toolResultCap - len(note)
+	if limit < len(note) {
+		// Tool messages must carry content, so a spent budget still sends "{}"
+		// (counted by the caller); the overshoot is at most these two bytes.
+		return emptyToolResult
+	}
+	end := limit - len(note)
 	for end > 0 && !utf8.RuneStart(raw[end]) {
 		end--
 	}
 	return string(raw[:end]) + note
 }
 
-func (s *Server) contextBudgetReached(transcriptBytes int) bool {
+func (s *Server) contextBudgetReached(transcript toolTranscript) bool {
+	return transcript.clipped || transcript.bytes >= s.contextBudgetBytes()
+}
+
+func (s *Server) contextBudgetBytes() int {
 	kb := s.cfg.Agent.ContextBudgetKB
 	if kb <= 0 {
 		kb = defaultContextBudgetKB
 	}
-	return transcriptBytes/1024 >= kb
+	return min(kb, math.MaxInt/1024) * 1024
 }
 
 // budgetFinalAnswer makes one tools-less turn within the original ask
 // deadline. Ordinary provider failures fall back to the bounded notice.
-func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []EvidenceItem, steps int, stream bool) (AskResponse, error) {
+func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidence []EvidenceItem, steps int, stream bool) (AskResponse, error) {
 	reply, err := s.runTurn(ctx, req, stream)
 	logFinalToolRefusals(ctx, reply.ToolCalls)
 	if ctx.Err() != nil {
@@ -646,9 +688,9 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 			answer.Steps = steps
 			return AskResponse{Steps: steps}, nil
 		}
-		return answerResponse("", ev, steps), nil
+		return answerResponse("", evidence, steps), nil
 	}
-	return loopResponse(ctx, answer, reply, ev, steps), nil
+	return loopResponse(ctx, answer, reply, evidence, steps), nil
 }
 
 func logFinalToolRefusals(ctx context.Context, calls []toolCall) {

@@ -826,7 +826,7 @@ func TestPlanFinalCallStreams(t *testing.T) {
 		}
 		return nil
 	}
-	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q " + fx.token}, askEvents{tool: emit, stream: true})
+	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q " + fx.token}, askEvents{tool: emit, stream: true}, plainAskPrompts{})
 	if err != nil {
 		t.Fatalf("askWithPlan: %v", err)
 	}

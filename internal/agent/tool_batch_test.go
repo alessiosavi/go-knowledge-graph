@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,64 @@ type toolBatchSearchStore struct {
 
 func (s toolBatchSearchStore) EntityTextSearchIn(ctx context.Context, query string, _ graph.Scope, _ int) ([]graph.EntitySearchRow, error) {
 	return s.search(ctx, query)
+}
+
+func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
+	for _, remaining := range []int{1024, 2, 1, 0} {
+		t.Run(fmt.Sprintf("remaining=%d", remaining), func(t *testing.T) {
+			cfg := enabledCfg("https://model.example")
+			cfg.Agent.ContextBudgetKB = 1
+			cfg.Agent.ParallelTools = 2
+			second := askInstructionChunkCall
+			second.id = "chunk-2"
+			s, turns := askInstructionServer(t, cfg, strings.Repeat("x", 10000),
+				toolCallsReply(askInstructionChunkCall, second), contentReply("Desk lamps."))
+			ctx := t.Context()
+			req := s.chatRequest(nil, []chatMessage{{Role: "user", Content: "Desk lamps?"}})
+			req.Tools, req.ToolChoice = toolDefs(), "auto"
+			reply, err := s.runTurn(ctx, req, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Seed bytes used by caller instructions and earlier tool results.
+			used := s.contextBudgetBytes() - remaining
+			transcript := toolTranscript{bytes: used, limitToolResults: true}
+			if err := s.appendToolRound(ctx, &req, reply, &transcript, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			final := s.finalAnswerRequest(ctx, req, "", nil, false)
+			if _, err := s.budgetFinalAnswer(ctx, final, transcript.evidence, 1, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(*turns) != 2 || len((*turns)[1].Tools) != 0 {
+				t.Fatalf("want two provider requests ending in a tools-less final")
+			}
+			var results []chatMessage
+			for _, message := range (*turns)[1].Messages {
+				if message.Role == "tool" {
+					results = append(results, message)
+				}
+			}
+			if len(results) != 2 || results[0].ToolCallID != askInstructionChunkCall.id || results[1].ToolCallID != second.id {
+				t.Fatalf("want tool replies paired in order, got %+v", results)
+			}
+			sent := len(results[0].Content) + len(results[1].Content)
+			// Every tool message carries content; past the budget each costs at most "{}".
+			if results[0].Content == "" || results[1].Content == "" ||
+				sent > max(remaining, 2*len(emptyToolResult)) || transcript.bytes != used+sent {
+				t.Errorf("sent %d bytes with %d remaining, counted %d new bytes", sent, remaining, transcript.bytes-used)
+			}
+			if !s.contextBudgetReached(transcript) {
+				t.Error("clipping should end tool retrieval even with unused bytes")
+			}
+			if remaining == 1024 && (!strings.Contains(results[0].Content, "Tool result truncated") || results[1].Content != "{}") {
+				t.Error("want truncated evidence followed by a placeholder")
+			}
+			if remaining <= 2 && (results[0].Content != emptyToolResult || results[1].Content != emptyToolResult) {
+				t.Error("want two-byte placeholders once the budget is spent")
+			}
+		})
+	}
 }
 
 func TestToolBatchSerialParallelParity(t *testing.T) {

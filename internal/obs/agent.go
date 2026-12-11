@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -137,7 +138,7 @@ func appendURLCredentials(secrets []string, u *url.URL) []string {
 	return secrets
 }
 
-// agentLogRedactor also recognizes credentials escaped inside logged JSON text.
+// agentLogRedactor also recognizes patterns escaped inside logged JSON text.
 func agentLogRedactor(secrets ...string) func(string) string {
 	patterns := append([]string(nil), secrets...)
 	for _, secret := range secrets {
@@ -162,6 +163,16 @@ func (l *AgentAskLog) RememberAuthorization(value string) {
 	l.authorizations[value] = struct{}{}
 	l.credentials = append(l.credentials, llmauth.AuthorizationSecrets(value)...)
 	l.redact = agentLogRedactor(l.credentials...)
+}
+
+// Instructions attaches the caller instruction metadata to ask logs.
+func (l *AgentAskLog) Instructions(mode, instructions string) {
+	if !l.enabled() || instructions == "" {
+		return
+	}
+	digest := sha256.Sum256([]byte(instructions))
+	l.logger = l.logger.With("instructions_mode", mode, "instructions_sha256", hex.EncodeToString(digest[:]),
+		"instructions_bytes", len(instructions))
 }
 
 func (l *AgentAskLog) Question(question, domain string) {

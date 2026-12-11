@@ -524,8 +524,8 @@
 
   function updateAnswerSettings() {
     const disabled = !structuredMode();
-    $("ask-answer-settings").hidden = disabled;
-    for (const id of ["ask-instructions", "ask-instructions-mode", ...answerLimits.map((limit) => limit.id)]) {
+    for (const { id } of answerLimits) {
+      $(id + "-label").hidden = disabled;
       $(id).disabled = disabled;
     }
   }
@@ -1703,10 +1703,7 @@
     }
   }
 
-  function structuredPayload({ question, domain, generation }) {
-    if (!domain) throw new Error("Choose a domain: structured answers are scoped to one domain.");
-    if (Array.from(question).length > 8000) throw new Error("Structured questions are limited to 8,000 characters.");
-    const request = { input: question, domain, store: false, include: ["all"] };
+  function addCallerInstructions(request) {
     const instructions = $("ask-instructions").value;
     if (instructions.trim()) {
       if (new TextEncoder().encode(instructions).length > 32 * 1024) {
@@ -1715,6 +1712,13 @@
       request.instructions = instructions;
       request.instructions_mode = $("ask-instructions-mode").value;
     }
+  }
+
+  function structuredPayload({ question, domain, generation }) {
+    if (!domain) throw new Error("Choose a domain: structured answers are scoped to one domain.");
+    if (Array.from(question).length > 8000) throw new Error("Structured questions are limited to 8,000 characters.");
+    const request = { input: question, domain, store: false, include: ["all"] };
+    addCallerInstructions(request);
     for (const { key, id, max, error } of answerLimits) {
       const field = $(id);
       if (field.validity?.badInput) throw new Error(error);
@@ -1803,6 +1807,7 @@
     $("ask-evidence").replaceChildren();
     $("ask-mode").disabled = true;
     try {
+      addCallerInstructions(request);
       if (askStreaming && typeof ReadableStream === "function" &&
         typeof ReadableStream.prototype.getReader === "function" && typeof TextDecoder === "function") {
         await askViaStream(request, statusNode);
