@@ -89,6 +89,11 @@ source file, defaulting to `50m` and `10` on boxes. Docker applies these limits
 per container. See [agent request logs](../USAGE.md#agent-request-logs) for
 log contents and correlation.
 
+`make box-env` also copies `MEMGRAPH_MEMORY_LIMIT_MIB` (Memgraph's own limit,
+default 832) and `MEMGRAPH_MEM_LIMIT` (the container cap, default `1344m`) when
+the source sets them. Raise both together and keep the cap at least the limit
+plus 512 MiB, for example for chunk vectors.
+
 `GKG_CONVERTER_TIMEOUT_S` is gkg's HTTP timeout to docling. Unset or 0 uses
 300 seconds. `GKG_CONVERTER_SYNC_WAIT_S` is docling's synchronous wait. Unset
 or 0 uses `max(10, HTTP timeout - 20)` seconds. Compose gives
