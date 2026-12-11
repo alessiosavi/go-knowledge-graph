@@ -19,8 +19,10 @@ services:
     image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     restart: unless-stopped
     logging: *logging
-    mem_limit: 1344m
-    command: ["--memory-limit=832"]
+    # Box overrides: MEMGRAPH_MEMORY_LIMIT_MIB (Memgraph's own limit) and
+    # MEMGRAPH_MEM_LIMIT (container cap, keep >= the limit + 512 MiB).
+    mem_limit: ${MEMGRAPH_MEM_LIMIT:-1344m}
+    command: ["--memory-limit=${MEMGRAPH_MEMORY_LIMIT_MIB:-832}"]
     environment:
       MEMGRAPH_USER: ${MEMGRAPH_USER:-gkg}
       MEMGRAPH_PASSWORD: ${MEMGRAPH_PASSWORD:?set MEMGRAPH_PASSWORD in .env}
