@@ -405,7 +405,7 @@ func (s *Server) handleGetChunks(ctx context.Context, req *mcpgo.CallToolRequest
 	}
 	read := chunkread.Request{
 		IDs: args.IDs, Neighbours: args.Neighbours, Scope: graph.Exact(args.Domain),
-		WithProducts: args.WithProducts, ProductsLimit: limit,
+		WithProducts: args.WithProducts, ProductsLimit: limit, WithDocumentTitle: true,
 	}
 	if err := read.Validate(); err != nil {
 		return nil, chunkread.Result{}, err

@@ -50,7 +50,7 @@ func (s *requestScopeStore) ResolveScope(ctx context.Context, slug string) (grap
 
 func scopeFixtureChunk(id string) graph.Chunk {
 	domain := strings.TrimSuffix(id, "-c0")
-	return graph.Chunk{ID: id, DocID: domain, Domain: domain, Text: "Passage from " + domain}
+	return graph.Chunk{ID: id, DocID: domain, Domain: domain, Text: "Passage from " + domain, DocumentTitle: "Manual " + domain}
 }
 
 func (*requestScopeStore) ChunkNeighbourhood(_ context.Context, id string, _ int) (graph.Chunk, []graph.Chunk, error) {
@@ -91,7 +91,8 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 			var noLinkRequests [][]byte
 			for _, linked := range []bool{false, true} {
 				t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
-					const answer = "See `guide-a-c0` and `guide-b-c0`."
+					const answer = "Read the first guide (`guide-a-c0`) and the second guide (`guide-b-c0`)."
+					const projected = "Read the first guide and the second guide."
 					call := scriptedCall{"read", "get_chunks", hierarchyChunkArgs}
 					reject := stubResponse{status: http.StatusBadRequest, body: `{"error":"tools unsupported"}`}
 					replies := []stubResponse{toolCallsReply(call), contentReply(answer)}
@@ -121,7 +122,7 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					case stream:
 						rr := doReq(t, s.StreamHandler(), http.MethodPost, "/v1/agent/ask/stream", hierarchyQuestion, nil)
 						events := parseSSE(t, rr.Body.String())
-						if rr.Code != http.StatusOK || len(events) < 3 || events[0].name != "tool" || events[len(events)-1].name != "done" {
+						if rr.Code != http.StatusOK || len(events) < 4 || events[0].name != "status" || events[1].name != "tool" || events[len(events)-1].name != "done" {
 							t.Fatalf("stream HTTP %d: %s", rr.Code, rr.Body)
 						}
 						if err := json.Unmarshal([]byte(events[len(events)-1].data), &resp); err != nil {
@@ -144,7 +145,7 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					}
 					stub.srv.Close()
 
-					if resp.Answer != answer || len(resp.Evidence) != 1 {
+					if resp.Answer != projected || len(resp.Evidence) != 1 {
 						t.Fatalf("ask response = %+v", resp)
 					}
 					chunks := decodeAnswerToolResult[chunkread.Result](t, string(resp.Evidence[0].Result))
@@ -158,6 +159,11 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					}
 					if linked && len(chunks.Chunks) == 2 && (chunks.Chunks[0].ID != "guide-a-c0" || chunks.Chunks[1].ID != "guide-b-c0") {
 						t.Errorf("cited chunks = %+v", chunks.Chunks)
+					}
+					for _, chunk := range chunks.Chunks {
+						if chunk.DocumentTitle != "Manual "+chunk.DocID {
+							t.Errorf("owning title for %s = %q", chunk.ID, chunk.DocumentTitle)
+						}
 					}
 					if !slices.Equal(store.resolved, []string{"guides"}) {
 						t.Errorf("scope lookups = %v, want one lookup for guides", store.resolved)

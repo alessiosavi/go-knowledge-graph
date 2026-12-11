@@ -269,7 +269,7 @@ func (s *Server) summarizeResponseReplay(ctx context.Context, replay string, tur
 			break
 		}
 		started := time.Now()
-		reply, err := s.runTurn(ctx, req, nil)
+		reply, err := s.runTurn(ctx, req, false)
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}

@@ -64,7 +64,7 @@ type Document struct {
 }
 
 // Chunk is a piece of a document's cleaned text with absolute byte offsets.
-// ChunkNeighbourhood includes the owning document's effective date and origin.
+// ChunkNeighbourhood includes the owning document's title, effective date and date origin.
 // An absent fingerprint property reads back as a nil slice and a stored
 // empty list as a non-nil empty slice; use len() == 0, not == nil, when
 // testing them.
@@ -83,6 +83,7 @@ type Chunk struct {
 	SignatureVersion int
 	DuplicateOf      string
 
+	DocumentTitle      string
 	DocumentDate       *time.Time
 	DocumentDateSource *string
 }

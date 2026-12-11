@@ -150,6 +150,84 @@ test("text asks stay unscoped on single-store instances in JSON and streaming mo
   }
 });
 
+test("text ask shows tool labels, keeps diagnostics collapsed, and downloads the answer", async () => {
+  const tool = "get_product";
+  const label = "Reading a product";
+  const id = "dentalica.com:4611686018427388053";
+  const args = { product_id: id };
+  const product = { product_id: id, title: "MinutenSpray-classic" };
+  const answer = "**MinutenSpray-classic**";
+  const response = { answer, steps: 1, evidence: [
+    { tool, label, arguments: args, result: product },
+    { tool: "get_chunks", label: "Reading passages", result: { chunks: [{ id }, { id }] } },
+  ] };
+  for (const stream of [false, true]) {
+    const p = await page(undefined, { ...status, stream }, domains);
+    const list = get(p, "ask-evidence");
+    if (stream) {
+      let controller;
+      const body = new ReadableStream({ start(c) { controller = c; } });
+      const frame = (type, data) => controller.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
+      p.replies.set("/v1/agent/ask/stream", () => new Response(body));
+      await ask(p);
+      frame("tool", { name: tool, label, arguments: args });
+      await setImmediate();
+      assert.equal(deepText(list), label);
+      assert.equal(tags(list, "pre").length, 0);
+      frame("delta", { text: answer });
+      await setImmediate();
+      assert.equal(deepText(get(p, "ask-answer")), "");
+      frame("done", response);
+      controller.close();
+      await setImmediate();
+    } else {
+      p.replies.set("/v1/agent/ask", response);
+      await ask(p);
+    }
+    assert.match(deepText(list.children[0]), /Reading a product.*MinutenSpray-classic/);
+    assert.match(deepText(list.children[1]), /Reading passages.*2 passages/);
+    const raw = tags(list, "details");
+    assert.equal(raw.length, 2);
+    assert.ok(list.children.every((row) => row.children.filter((node) => node.tag !== "details")
+      .every((node) => !deepText(node).includes(id))));
+    assert.ok(raw.every((node) => !node.open && deepText(node.children[0]) === "Raw data"));
+    assert.ok(tags(list, "pre").every((node) => raw.includes(node.parentNode)));
+    raw[0].open = true;
+    raw[0].dispatch("toggle");
+    assert.match(deepText(raw[0]), /"arguments".*"result"/s);
+    assert.match(deepText(raw[0]), /dentalica\.com:4611686018427388053/);
+    assert.equal(await resolveObjectURL(get(p, "ask-download").href).text(), answer);
+  }
+});
+
+test("raw evidence shows a bounded preview and serializes the payload on open", async () => {
+  const p = await page(undefined, { ...status, stream: false }, domains);
+  const large = "<strong>Example</strong>" + "A".repeat(256 * 1024);
+  let serialized = 0;
+  const result = { rows: [[large]], toJSON() {
+    serialized++;
+    return { rows: this.rows };
+  } };
+  const response = { answer: "The query returned a row.", evidence: [
+    { tool: "cypher", label: "<em>Querying the graph</em>", arguments: { query: "RETURN example" }, result },
+  ] };
+  p.replies.set("/v1/agent/ask", () => ({ ok: true, json: async () => response }));
+  await ask(p);
+  const evidence = get(p, "ask-evidence");
+  const raw = tags(evidence, "details")[0];
+  assert.equal(evidence.children[0].children[0].textContent, "<em>Querying the graph</em>");
+  assert.ok(deepText(raw).length < 2048);
+  assert.equal(serialized, 0);
+  raw.open = true;
+  raw.dispatch("toggle");
+  assert.equal(serialized, 1);
+  assert.equal(JSON.parse(raw.children[1].textContent).result.rows[0][0], large);
+  assert.equal(p.innerHTMLWrites.length, 0);
+  raw.open = false;
+  raw.dispatch("toggle");
+  assert.ok(deepText(raw).length < 2048);
+});
+
 test("leaving structured mode restores All domains for text and re-entering auto-selects again", async () => {
   const p = await structured();
   assert.equal(get(p, "ask-domain").value, catalogue.id);

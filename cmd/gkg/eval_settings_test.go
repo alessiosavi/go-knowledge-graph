@@ -240,7 +240,7 @@ func TestEvalSettingsHashChangesWithPromptsAndCredentialMode(t *testing.T) {
 
 func TestEvalSettingsDescribedProductPromptSHA256(t *testing.T) {
 	settingsFixture(t)
-	const baseline = "c20a36f048cbff6636178513b71139241f9cae364b2fee65e3666abbbb412f07" // c38db32 system prompt
+	const baseline = "1f649189024f65203d7a69cfda73cae5af54879007df05425d2e7f745e3d372d"
 	t.Setenv("GKG_PRODUCT_TEXT_SEARCH", "off")
 	off, _ := readEvalSettings(t)
 	offAgent := off["projection"].(map[string]any)["agent"].(map[string]any)

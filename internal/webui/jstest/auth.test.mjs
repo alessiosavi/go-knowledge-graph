@@ -125,34 +125,44 @@ test("domain pickers scope search, JSON ask and streaming ask", async () => {
   for (const req of asks) assert.equal(JSON.parse(req.body).domain, "b");
 });
 
-test("ask renders find_products titles and graph IDs alongside search evidence", async () => {
+test("ask renders product and search evidence titles with graph IDs under Raw data", async () => {
   const p = await page(savedKey, { enabled: true, stream: false });
   p.elements.get("ask-input").value = "Find a product";
   p.replies.set("/v1/agent/ask", { evidence: [
-    { tool: "find_products", result: { hits: [{ product: { id: "p-1", title: "Blue Widget" } }] } },
-    { tool: "search", result: { hits: [{ kind: "entity", id: "e-1", title: "Widget Maker", snippet: "A manufacturer" }] } },
+    { tool: "find_products", label: "Finding products", result: { hits: [{ product: { id: "p-1", title: "Blue Widget" } }] } },
+    { tool: "search", label: "Searching the catalogue: Widget", result: { hits: [{ kind: "entity", id: "e-1", title: "Widget Maker", snippet: "A manufacturer" }] } },
   ] });
   await p.fire("ask-form", "submit");
   const [products, search] = p.elements.get("ask-evidence").children;
-  const texts = (element) => [element.textContent, ...element.children.flatMap(texts)].join(" ");
-  assert.match(texts(products), /Blue Widget.*p-1/);
-  assert.equal(search.children[1].children[0].textContent, "entity");
-  assert.equal(search.children[1].children[1].textContent, "Widget Maker");
-  assert.equal(search.children[1].children[2].textContent, "A manufacturer");
+  assert.equal(products.children[1].textContent, "Blue Widget");
+  const raw = products.children[2];
+  assert.equal(raw.tag, "details");
+  raw.open = true;
+  raw.dispatch("toggle");
+  assert.match(raw.children[1].textContent, /p-1/);
+  assert.equal(search.children[1].children[0].tag, "a");
+  assert.equal(search.children[1].children[0].textContent, "Widget Maker");
 });
 
-test("ask previews get_product and list_features as JSON", async () => {
+test("ask summarizes product and feature results and retains their raw data", async () => {
   const p = await page(savedKey, { enabled: true, stream: false });
   p.elements.get("ask-input").value = "Show product details and feature IDs";
   const detail = { id: "p-1", title: "Blue Widget", features: [], features_omitted: 2 };
   const listing = { active_release_id: "r1", features: [{ id: "color", stores: ["example.test"] }] };
   p.replies.set("/v1/agent/ask", { evidence: [
-    { tool: "get_product", result: detail }, { tool: "list_features", result: listing },
+    { tool: "get_product", label: "Reading a product", result: detail },
+    { tool: "list_features", label: "Listing features", result: listing },
   ] });
   await p.fire("ask-form", "submit");
   const [product, features] = p.elements.get("ask-evidence").children;
-  assert.equal(product.children[1].textContent, JSON.stringify(detail));
-  assert.equal(features.children[1].textContent, JSON.stringify(listing));
+  assert.equal(product.children[1].textContent, "Blue Widget");
+  assert.equal(features.children[1].textContent, "1 feature");
+  for (const row of [product, features]) {
+    row.children[2].open = true;
+    row.children[2].dispatch("toggle");
+  }
+  assert.deepEqual(JSON.parse(product.children[2].children[1].textContent).result, detail);
+  assert.deepEqual(JSON.parse(features.children[2].children[1].textContent).result, listing);
 });
 
 const markdown = "# Résumé\n\n| Key | Value |\n| --- | --- |\n| α | β |\n\n```go\nfmt.Println(\"🌱\")\n```\n";
@@ -178,7 +188,7 @@ for (const stream of [false, true]) {
       let finish;
       const body = new ReadableStream({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode(frame("delta", { text: "partial" })));
+          controller.enqueue(new TextEncoder().encode(frame("delta", { text: markdown })));
           finish = () => {
             controller.enqueue(new TextEncoder().encode(frame("done", complete)));
             controller.close();
@@ -188,7 +198,7 @@ for (const stream of [false, true]) {
       p.replies.set(path, () => ({ ok: true, body }));
       await p.fire("ask-form", "submit");
       assert.ok(download.hidden);
-      assert.equal(get("ask-answer").children[0].textContent, "partial");
+      assert.equal(get("ask-answer").children.length, 0);
       finish();
       await setImmediate();
     } else {

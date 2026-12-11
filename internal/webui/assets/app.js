@@ -620,101 +620,66 @@
     return link;
   }
 
-  // jsonPreview caps an evidence payload the UI cannot summarize nicely.
-  function jsonPreview(value) {
-    let text;
-    try {
-      text = JSON.stringify(value);
-    } catch (_) {
-      text = String(value);
-    }
-    if (!text) text = "";
-    if (text.length > 1200) text = text.slice(0, 1200) + "…";
-    return el("pre", null, text);
-  }
-
-  // evidenceDetails renders one evidence entry: click-through for entities
-  // and documents, capped summaries otherwise.
+  // Evidence shows names and counts, with links where a named result can be opened.
   function evidenceDetails(item) {
     const result =
       item.result && typeof item.result === "object" ? item.result : {};
-    const nodes = [];
+    const snippet = (text) => el("div", "snippet", text);
+    const count = (n, singular) => snippet(`${n} ${singular}${n === 1 ? "" : "s"}`);
     if (typeof result.error === "string") {
-      nodes.push(el("div", "snippet error", result.error));
-      return nodes;
+      return item.label === "Skipped (limit reached)" ? [] : [el("div", "snippet error", "Tool call failed")];
     }
-    if (item.tool === "find_products" && Array.isArray(result.hits)) {
-      for (const { product } of result.hits) {
-        if (!product) continue;
-        const line = el("div", "snippet");
-        line.append(el("span", "badge", "product"));
-        line.append(document.createTextNode([product.title, product.id].filter(Boolean).join(" · ")));
-        nodes.push(line);
-      }
-      return nodes.length ? nodes : [jsonPreview(result)];
+    if (item.tool === "get_product" && result.title) {
+      return [snippet(result.title)];
     }
     if (Array.isArray(result.hits)) {
-      for (const h of result.hits.slice(0, 8)) {
-        const line = el("div", "snippet");
-        line.append(el("span", "badge", h.kind || "hit"));
+      const nodes = [];
+      const hits = item.tool === "find_products" ? result.hits : result.hits.slice(0, 8);
+      for (const h of hits) {
+        const title = h.product?.title || h.title;
+        const line = snippet();
         if (h.kind === "entity" && h.id) {
-          line.append(entityLink(h.id, h.title || h.id));
+          line.append(entityLink(h.id, title || "Unnamed entity"));
         } else if (h.kind === "chunk" && h.document_id) {
-          line.append(documentLink(h.document_id, h.title || h.id || "chunk"));
-        } else {
-          line.append(document.createTextNode(h.title || h.id || ""));
-        }
-        if (h.snippet) line.append(el("div", null, h.snippet));
+          line.append(documentLink(h.document_id, title || "Untitled document"));
+        } else if (title) {
+          line.textContent = title;
+        } else continue;
         nodes.push(line);
       }
-      return nodes;
+      return nodes.length ? nodes : [count(result.hits.length, "result")];
     }
     if (result.name && result.id) {
-      const line = el("div", "snippet");
-      line.append(el("span", "badge", result.type || "entity"));
-      line.append(entityLink(result.id, result.name));
-      line.append(
-        document.createTextNode(
-          " · " + (result.mention_count || 0) + " mentions",
-        ),
-      );
-      nodes.push(line);
-      return nodes;
+      const line = snippet();
+      line.append(entityLink(result.id, result.name), document.createTextNode(` · ${result.mention_count || 0} mentions`));
+      return [line];
     }
     if (Array.isArray(result.edges) && Array.isArray(result.nodes)) {
+      const names = new Map(result.nodes.map((node) => [node.id, node.name]));
+      const nodes = [];
       for (const e of result.edges.slice(0, 8)) {
-        const line = el("div", "snippet");
-        line.append(entityLink(e.from, e.from));
-        line.append(document.createTextNode(" —" + e.rel + "→ "));
-        line.append(entityLink(e.to, e.to));
+        const line = snippet();
+        line.append(entityLink(e.from, names.get(e.from) || "Unnamed entity"),
+          document.createTextNode(` —${e.rel}→ `), entityLink(e.to, names.get(e.to) || "Unnamed entity"));
         nodes.push(line);
       }
-      if (!result.edges.length) {
-        nodes.push(el("div", "snippet", "no fact edges"));
-      }
-      return nodes;
+      return [count(result.edges.length, "relationship"), ...nodes];
     }
     if (Array.isArray(result.documents)) {
+      const nodes = [];
       for (const d of result.documents.slice(0, 8)) {
-        const line = el("div", "snippet");
-        line.append(el("span", "badge", d.status || "unknown"));
-        if (d.id) {
-          line.append(documentLink(d.id, d.title || d.source || d.id));
-          line.append(document.createTextNode(" · " + d.id));
-        } else {
-          line.append(document.createTextNode(d.title || d.source || ""));
-        }
+        const line = snippet();
+        if (d.id) line.append(documentLink(d.id, d.title || "Untitled document"));
+        else if (d.title) line.textContent = d.title;
+        else continue;
         nodes.push(line);
       }
-      return nodes;
+      return nodes.length ? nodes : [count(result.documents.length, "document")];
     }
-    if (Array.isArray(result.rows)) {
-      nodes.push(el("div", "snippet", result.rows.length + " row(s)"));
-      nodes.push(jsonPreview(result.rows.slice(0, 5)));
-      return nodes;
+    for (const [field, singular] of [["chunks", "passage"], ["features", "feature"], ["rows", "row"], ["candidates", "candidate"]]) {
+      if (Array.isArray(result[field])) return [count(result[field].length, singular)];
     }
-    nodes.push(jsonPreview(result));
-    return nodes;
+    return [];
   }
 
   // Only server-sanitized Markdown HTML reaches this insertion point.
@@ -743,7 +708,28 @@
     }
   }
 
+  function rawEvidence(item) {
+    function preview(value) {
+      if (typeof value === "string") return value.length > 200 ? value.slice(0, 200) + "…" : value;
+      if (Array.isArray(value)) return `${value.length} items`;
+      if (!value || typeof value !== "object") return String(value ?? "—");
+      const keys = Object.keys(value);
+      const shown = keys.slice(0, 6).map((key) => key.length > 60 ? key.slice(0, 60) + "…" : key);
+      return shown.join(", ") + (keys.length > shown.length ? ", …" : "");
+    }
+    const raw = el("details");
+    const payload = { arguments: item.arguments, result: item.result };
+    const short = `Arguments\n${preview(payload.arguments)}\nResult\n${preview(payload.result)}`;
+    const body = el("pre", null, short);
+    raw.append(el("summary", null, "Raw data"), body);
+    raw.addEventListener("toggle", () => {
+      body.textContent = raw.open ? JSON.stringify(payload, null, 2) : short;
+    });
+    return raw;
+  }
+
   function renderAnswer(res) {
+    // The server projects this Markdown before rendering the HTML or sending either field.
     setAnswerDownload(res.answer);
     const answer = $("ask-answer");
     answer.replaceChildren();
@@ -758,11 +744,8 @@
     list.replaceChildren();
     const evidence = res.evidence || [];
     for (const item of evidence) {
-      const li = el("li");
-      const head = el("div");
-      head.append(el("span", "badge", item.tool || "tool"));
-      li.append(head);
-      for (const node of evidenceDetails(item)) li.append(node);
+      const li = toolEventRow(item);
+      li.append(...evidenceDetails(item), rawEvidence(item));
       list.append(li);
     }
     if (evidence.length) {
@@ -794,23 +777,16 @@
     return data === null ? null : { name: name, data: data };
   }
 
-  // toolEventRow renders a provisional evidence row for a running tool call;
-  // the authoritative done payload replaces it.
   function toolEventRow(data) {
     const li = el("li");
-    const head = el("div");
-    head.append(el("span", "badge", (data && data.name) || "tool"));
-    li.append(head);
-    li.append(jsonPreview(data && data.arguments));
+    li.append(el("div", null, data?.label || "Tool call"));
     return li;
   }
 
-  // askViaStream runs one question against the SSE endpoint, rendering
-  // delta fragments as they arrive and tool calls as provisional rows; the
-  // done payload is authoritative and replaces everything. A classified
-  // error event (the ask itself failed server-side) throws with
-  // err.classified so ask() shows it; transport-level failures throw plain
-  // errors so ask() can fall back to the JSON endpoint.
+  // askViaStream runs one question against the SSE endpoint. It renders
+  // tool calls as provisional rows and uses the done payload for the answer.
+  // Ask failures throw with err.classified so ask() shows them. Transport
+  // failures throw plain errors so ask() can fall back to the JSON endpoint.
   async function askViaStream(request, statusNode) {
     const headers = Object.assign(
       { "Content-Type": "application/json" },
@@ -845,9 +821,7 @@
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const answer = $("ask-answer");
     const evidence = $("ask-evidence");
-    let answerNode = null;
     let buffer = "";
     let done = null;
     for (;;) {
@@ -868,13 +842,7 @@
         buffer = buffer.slice(idx + 2);
         const ev = parseSSEFrame(frame);
         if (!ev || done) continue;
-        if (ev.name === "delta") {
-          if (!answerNode) {
-            answerNode = el("p", "answer");
-            answer.replaceChildren(answerNode);
-          }
-          answerNode.textContent += (ev.data && ev.data.text) || "";
-        } else if (ev.name === "tool") {
+        if (ev.name === "tool") {
           evidence.append(toolEventRow(ev.data));
         } else if (ev.name === "done") {
           done = ev.data;

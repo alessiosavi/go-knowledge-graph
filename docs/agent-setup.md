@@ -35,11 +35,13 @@ retrieval loop and spends the server's LLM budget per call. Use `search`,
 `ask`, set `GKG_AGENT_ENABLED=true` and configure the agent's provider with
 `GKG_AGENT_BASE_URL`, `GKG_AGENT_API_KEY`, and `GKG_AGENT_MODEL`.
 
-Send a required `question` and optionally a `domain` slug. The response
-contains Markdown `answer` and `steps` (tool-requesting model turns). Set
-`include_evidence: true` to add evidence within a 32 KiB budget for one JSON
-copy of the result. The SDK sends that copy as both structured and text
-content. A `truncated` flag marks a shortened evidence list or item.
+Send a required `question` and optionally a `domain` slug. The response text
+contains the reader-facing Markdown. `structuredContent` contains `answer`
+and `steps` (tool-requesting model turns). Set `include_evidence: true` to
+add evidence to `structuredContent` within a 32 KiB JSON budget. A `truncated`
+flag marks a shortened evidence list or item. Clients that previously parsed
+JSON from `content[0].text` must read `structuredContent`. Use `content[0].text`
+for the projected Markdown.
 Shortened results can be JSON string previews. An answer that exhausts the
 budget is returned in full with `truncated: true` and no evidence. A client
 that sends a progress token receives one tool-name update per step. Progress

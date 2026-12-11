@@ -58,15 +58,9 @@ func TestBudgetFinalTurnStreams(t *testing.T) {
 	cfg.Agent.MaxSteps = 1
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
-	var deltas string
-	resp, err := s.run(context.Background(), "q", func(ev streamEvent) error {
-		if ev.Kind == "delta" {
-			deltas += ev.Text
-		}
-		return nil
-	})
-	if err != nil || deltas != "# Final" || resp.AnswerHTML != "<h1>Final</h1>\n" || resp.Steps != 1 {
-		t.Fatalf("response=%+v deltas=%q err=%v", resp, deltas, err)
+	resp, err := s.run(context.Background(), "q", noopEmit)
+	if err != nil || resp.Answer != "# Final" || resp.AnswerHTML != "<h1>Final</h1>\n" || resp.Steps != 1 {
+		t.Fatalf("response=%+v err=%v", resp, err)
 	}
 	if len(stub.requests) != 2 || stub.requests[1]["stream"] != true || stub.requests[1]["tools"] != nil {
 		t.Fatalf("requests=%v", stub.requests)

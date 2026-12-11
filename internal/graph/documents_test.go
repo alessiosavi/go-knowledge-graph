@@ -64,6 +64,7 @@ func TestChunkNeighbourhood(t *testing.T) {
 			}
 			wantCenter, err := st.ChunkByID(ctx, id)
 			wantCenter = graph.Chunk{ID: wantCenter.ID, DocID: wantCenter.DocID, Seq: wantCenter.Seq, Text: wantCenter.Text}
+			wantCenter.DocumentTitle = owner.Title
 			wantCenter.DocumentDate, wantCenter.DocumentDateSource = owner.DocumentDate, owner.DocumentDateSource
 			if err != nil || !reflect.DeepEqual(center, wantCenter) {
 				t.Fatalf("center=%+v, want=%+v, err=%v", center, wantCenter, err)
@@ -76,6 +77,7 @@ func TestChunkNeighbourhood(t *testing.T) {
 				seqs = append(seqs, c.Seq)
 				wantChunk, err := st.ChunkByID(ctx, c.ID)
 				wantChunk = graph.Chunk{ID: wantChunk.ID, DocID: wantChunk.DocID, Seq: wantChunk.Seq, Text: wantChunk.Text}
+				wantChunk.DocumentTitle = owner.Title
 				wantChunk.DocumentDate, wantChunk.DocumentDateSource = owner.DocumentDate, owner.DocumentDateSource
 				if err != nil || !reflect.DeepEqual(c, wantChunk) {
 					t.Fatalf("neighbour=%+v, want=%+v, err=%v", c, wantChunk, err)

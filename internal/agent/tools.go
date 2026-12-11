@@ -374,7 +374,10 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	req := chunkread.Request{IDs: args.IDs, Neighbours: args.Neighbours, Scope: requestScope(ctx), WithProducts: true}
+	req := chunkread.Request{
+		IDs: args.IDs, Neighbours: args.Neighbours, Scope: requestScope(ctx),
+		WithProducts: true, WithDocumentTitle: answerMode(ctx) == nil,
+	}
 	if answer := answerMode(ctx); answer != nil {
 		req.ProductStores = answer.stores
 	}

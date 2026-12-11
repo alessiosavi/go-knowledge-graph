@@ -760,7 +760,7 @@ func TestEvalAgentSSEMemoIsolation(t *testing.T) {
 	f.dispatch(t, 0)
 	rows := agentEvalRows(t, f, 2)
 	for i, row := range rows {
-		want := map[string]any{"tool": float64(1), "delta": float64(i), "done": float64(1), "error": float64(0), "last": "done"}
+		want := map[string]any{"tool": float64(1), "delta": float64(1), "done": float64(1), "error": float64(0), "last": "done"}
 		if !reflect.DeepEqual(row["sse"], want) || row["answer"] != []string{"fallback answer", "native answer"}[i] || row["steps"] != float64(1) {
 			t.Fatalf("unexpected SSE row: %v", row)
 		}
@@ -1185,7 +1185,8 @@ func TestEvalAgentAnswerFixtureShape(t *testing.T) {
 			agentEvalStream(w, agentEvalStreamAnswer, usage)
 		case 2:
 			http.Error(w, "rejected", 404)
-		case 3:
+		case 3, 4, 5:
+			// With no answer text forwarded, the in-band failure can be retried.
 			agentEvalStream(w, agentEvalStreamAnswer, `{"error":{"message":"in-band failure"}}`)
 		default:
 			agentEvalReply(w, "plain")
@@ -1199,9 +1200,13 @@ func TestEvalAgentAnswerFixtureShape(t *testing.T) {
 		t.Fatalf("model failure was not recorded: %v", rows[1])
 	}
 	if row := rows[2]; row["error_class"] != "provider_5xx" || row["answer"] != "" ||
-		!reflect.DeepEqual(row["sse"], map[string]any{"tool": float64(0), "delta": float64(1), "done": float64(0), "error": float64(1), "last": "error"}) ||
-		agentEvalCalls(t, row, 1)[0]["status"] != float64(200) {
+		!reflect.DeepEqual(row["sse"], map[string]any{"tool": float64(0), "delta": float64(0), "done": float64(0), "error": float64(1), "last": "error"}) {
 		t.Fatalf("SSE in-band failure was not recorded: %v", row)
+	}
+	for _, call := range agentEvalCalls(t, rows[2], 3) {
+		if call["status"] != float64(http.StatusOK) || call["stream"] != true {
+			t.Fatalf("in-band failure attempt = %v, want a streamed HTTP 200", call)
+		}
 	}
 	fixture := readJudgeEvalRows(t, "testdata/eval-agent-answer.jsonl")[0]
 	data, err := os.ReadFile(f.out)

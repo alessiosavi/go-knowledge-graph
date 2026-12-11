@@ -65,17 +65,20 @@ const promptCiteProductAndPassage = `Cite the record and at least one passage ab
 const promptCompareProductEvidence = `and say whether they agree; if no passage exists, say so — unless mentions_error, mentions_partial or pages_partial shows the check was incomplete; then say the passages could not be fully checked.`
 const promptBilingualSearch = `Documents may be Italian and product data English: search with Italian and English keywords`
 const promptBilingualSameStep = `, as two searches in the same step.`
-const promptAfterBilingualSearch = ` For product names and attributes, also search in English (product data is English), e.g. 'adesivo universale' → 'universal adhesive'. Search can return product hits (kind product) with an id for get_product. Pass a product page's chunk_ids to get_chunks to read its passages. If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits. Cite the chunk ids of the passages you used.`
+const promptAfterBilingualSearch = ` For product names and attributes, also search in English (product data is English), e.g. 'adesivo universale' → 'universal adhesive'. Search can return product hits (kind product) with an id for get_product. Pass a product page's chunk_ids to get_chunks to read its passages. If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits.`
 const promptSearchAndReadPassages = promptBilingualSearch + promptBilingualSameStep + promptAfterBilingualSearch
+const promptPassageIDs = ` Cite the chunk ids of the passages you used.`
 const promptDocumentDateRule = "- document_date_source 'caller' is the source's own date; 'ingest' is only when gkg received it and does not show how recent the content is. For a current-state question with conflicting comparable evidence, prefer the newest caller-dated source, cite its date, and mention any undated conflicting source.\n"
 
 const promptBeforeProductExample = "- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + promptProductIDBeforeExample
-const promptAfterProductExample = promptProductIDAfterExample + meaningCandidateRule + "\n" +
-	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages + "\n" + promptDocumentDateRule
+const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidateRule + "\n" +
+	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
+const promptAfterProductExample = promptReadAndGroundProduct + promptPassageIDs + "\n" + promptDocumentDateRule
 
+const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening +
-	"- Cite entity ids, chunk ids, document ids and product ids from the tool results in your answer. Cite a product by its store-prefixed product_id (for example " + askProductExample + "), not by its graph id.\n" +
-	promptBeforeProductExample + askProductExample + promptAfterProductExample +
+	"- " + plainCitationRule + "\n" +
+	promptBeforeProductExample + askProductExample + promptReadAndGroundProduct + " Cite the passages you used by document title.\n" + promptDocumentDateRule +
 	`- When the question names a period, pass since/until to search, get_entity, traverse or list_documents.
 
 Graph schema for Cypher queries:
@@ -124,7 +127,7 @@ get_chunks takes ids and optional with_products (boolean, default true) and prod
 
 const finalPromptOpening = `Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. `
 
-const planFinalPrompt = finalPromptOpening + `Cite entity ids, chunk ids, document ids and product ids; cite a product by its store-prefixed product_id, not by its graph id.`
+const planFinalPrompt = finalPromptOpening + plainCitationRule
 
 // NoAnswerText is the fallback when a final answer is unavailable.
 const NoAnswerText = "I could not reach a final answer within the step budget; the evidence below lists what the tools returned."
@@ -221,6 +224,7 @@ type AskResponse struct {
 // EvidenceItem is one executed (or budget-skipped) tool call.
 type EvidenceItem struct {
 	Tool      string          `json:"tool"`
+	Label     string          `json:"label,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 }
@@ -305,24 +309,23 @@ func rawOrNull(raw []byte) json.RawMessage {
 	return json.RawMessage(q)
 }
 
-// streamEvent is one progressive update emitted while an ask runs: a tool
-// call about to execute, or a fragment of the final answer.
+// streamEvent describes a tool call about to execute.
 type streamEvent struct {
-	Kind        string          // "tool" | "delta"
-	Tool        string          // tool name (Kind=tool)
-	Arguments   json.RawMessage // tool arguments (Kind=tool)
-	Text        string          // answer fragment (Kind=delta)
-	firstInStep bool            // first tool in a model turn (Kind=tool)
+	Arguments json.RawMessage `json:"arguments"`
+	Label     string          `json:"label"`
+	Tool      string          `json:"name"`
+
+	firstInStep bool
 }
 
 type askEvents struct {
-	tool, delta func(streamEvent) error
+	tool   func(streamEvent) error
+	stream bool
 }
 
 // runWithEvents drives tool-requesting model turns until the model answers
-// or a budget is reached. The delta callback opts into provider streaming
-// when supported. Tool events can also be delivered with plain provider
-// turns. Ask can fall back to the constrained JSON plan if tools are rejected.
+// or a budget is reached. The stream flag opts into provider streaming
+// when supported. Ask can fall back to the constrained JSON plan if tools are rejected.
 func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEvents) (resp AskResponse, err error) {
 	if o := evalObservation(ctx); o != nil {
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
@@ -351,7 +354,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 
 	steps := 0
 	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
-		reply, err := s.runTurn(ctx, turn, events.delta)
+		reply, err := s.runTurn(ctx, turn, events.stream)
 		if response != nil && errors.Is(err, errResponseTokenBudget) {
 			obs.AgentAsk(ctx).ReachContextBudget()
 			break
@@ -377,7 +380,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		}
 	}
 	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
-	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.delta)
+	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 }
 
 func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt string, roundStarts []int, responses bool) chatRequest {
@@ -393,14 +396,14 @@ func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt
 	return req
 }
 
-// runTurn performs one model turn. When emit is non-nil and the turn may
+// runTurn performs one model turn. When streaming is requested and the turn may
 // stream (see streamThisTurn), it tries the streamed client first and
 // retries non-streamed once after an empty turn, a payload rejection, or a
 // stream closed before its first event. Degradation is memoized only after
 // the retry proves it can complete non-streamed: an empty turn's retry must
 // return tool calls to memoize content-only streaming; a rejected or closed
 // stream's retry must succeed to memoize unsupported streaming.
-func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamEvent) error) (chatReply, error) {
+func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (chatReply, error) {
 	var response *responseRunState
 	if answer := answerMode(ctx); answer != nil {
 		response = answer.responses
@@ -410,10 +413,8 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamE
 			return chatReply{}, err
 		}
 	}
-	if emit != nil && s.streamThisTurn(len(req.Tools) > 0) {
-		reply, err := s.llm.chatStream(ctx, req, func(text string) error {
-			return emit(streamEvent{Kind: "delta", Text: text})
-		})
+	if stream && s.streamThisTurn(len(req.Tools) > 0) {
+		reply, err := s.llm.chatStream(ctx, req, nil)
 		if err == nil {
 			if reply.Content == "" && len(reply.ToolCalls) == 0 {
 				slog.Warn("agent: streamed turn returned no content and no tool calls; retrying non-streamed",
@@ -516,7 +517,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	}
 	req := s.chatRequest(ask.Generation, msgs)
 	req.ResponseFormat = map[string]string{"type": "json_object"}
-	reply, err := s.runTurn(ctx, req, nil)
+	reply, err := s.runTurn(ctx, req, false)
 	if err != nil {
 		return AskResponse{}, err
 	}
@@ -551,9 +552,9 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	}
 	msgs = append(msgs, chatMessage{Role: "user", Content: "Tool results:\n" + results.String() + planFinalPrompt})
 	if s.contextBudgetReached(transcript.bytes) {
-		return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, 1, events.delta)
+		return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, 1, events.stream)
 	}
-	reply, err = s.runTurn(ctx, s.chatRequest(ask.Generation, msgs), events.delta)
+	reply, err = s.runTurn(ctx, s.chatRequest(ask.Generation, msgs), events.stream)
 	if err != nil {
 		return AskResponse{}, err
 	}
@@ -564,8 +565,9 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 // answerResponse renders every successful path without making rendering a
 // prerequisite for answering. The plain answer remains the wire fallback.
 func answerResponse(answer string, evidence []EvidenceItem, steps int) AskResponse {
-	answer = strings.TrimSpace(answer)
-	if answer == "" {
+	// Drop leading blank lines and trailing whitespace, keeping a leading code indent.
+	answer = strings.TrimRight(strings.TrimLeft(projectPlainAnswer(answer, plainAnswerIDs(evidence)), "\r\n"), " \t\r\n")
+	if strings.TrimSpace(answer) == "" {
 		answer = NoAnswerText
 	}
 	resp := AskResponse{Answer: answer, Evidence: evidence, Steps: steps}
@@ -602,8 +604,8 @@ func (s *Server) contextBudgetReached(transcriptBytes int) bool {
 
 // budgetFinalAnswer makes one tools-less turn within the original ask
 // deadline. Ordinary provider failures fall back to the bounded notice.
-func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []EvidenceItem, steps int, emit func(streamEvent) error) (AskResponse, error) {
-	reply, err := s.runTurn(ctx, req, emit)
+func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []EvidenceItem, steps int, stream bool) (AskResponse, error) {
+	reply, err := s.runTurn(ctx, req, stream)
 	logFinalToolRefusals(ctx, reply.ToolCalls)
 	if ctx.Err() != nil {
 		return AskResponse{}, ctx.Err()

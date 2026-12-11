@@ -1187,8 +1187,9 @@ paths:
         under the byte budget. Continuation uses the same filters and effective
         limit. The agent's get_product defaults with_mentions to true and
         returns exact identifier matches in passages from done documents.
-        The agent's get_chunks defaults with_products to true and includes
-        products linked to each chunk's done document as well as exact
+        Plain Ask's get_chunks includes the owning document title in document_title
+        when available, capped at 512 UTF-8 bytes. It defaults with_products to
+        true and includes products linked to each chunk's done document and exact
         identifier matches. Document-linked products appear first. Both
         sources count toward products_total after deduplication and before
         products_limit. Each document contributes up to 50 URL owners across
@@ -1528,15 +1529,16 @@ paths:
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
         starts, HTTP status stays 200, including agent/provider errors.
-        Each named event has a JSON data payload: `tool` has name and arguments,
-        `delta` has text, `done` has the authoritative full AgentAnswer (including
-        answer_html when present), and `error` has error and detail. A terminal
+        Each named event has a JSON data payload. The stream opens with `status`
+        and a `Working` label after preflight. A `tool` event has name, arguments
+        and a human-readable label. On success, one `delta` carries the complete
+        projected answer text immediately before `done`, which has the authoritative
+        full AgentAnswer (including answer_html when present). `error` has error and detail. A terminal
         error is `agent_timeout` for deadline expiry, `auth_permanent` or
         `auth_transient` for a GCP auth failure, or `agent_error` for other failures.
         The stream sends `: ping` comment heartbeats every 15 seconds and stops
-        on disconnect. With provider streaming off it remains SSE and sends tool
-        and done events only, plus heartbeats or a terminal error. Clients should
-        replace accumulated delta text with the authoritative done answer.
+        on disconnect. The event sequence is the same when provider streaming is off.
+        Clients should use the authoritative done answer.
         Domain scope is enforced exactly as on the JSON ask endpoint.
       requestBody:
         $ref: "#/components/requestBodies/AskQuestion"
@@ -1554,18 +1556,26 @@ paths:
             text/event-stream:
               schema: { type: string }
               x-sse-events:
+                status:
+                  type: object
+                  required: [label]
+                  properties:
+                    label: { type: string, enum: [Working] }
                 tool:
                   type: object
-                  required: [name, arguments]
+                  required: [name, arguments, label]
                   properties:
                     name: { type: string }
                     arguments:
                       description: Raw JSON arguments, of any JSON type; invalid JSON is represented as a string. May be null.
+                    label:
+                      type: string
+                      description: Human-readable tool progress. Budget-refused calls use Skipped (limit reached).
                 delta:
                   type: object
                   required: [text]
                   properties:
-                    text: { type: string, description: Progressive answer fragment }
+                    text: { type: string, description: Complete projected answer text }
                 done:
                   $ref: "#/components/schemas/AgentAnswer"
                 error:
@@ -1577,10 +1587,13 @@ paths:
                       enum: [agent_error, agent_timeout, auth_permanent, auth_transient]
                     detail: { type: string }
               example: |
+                event: status
+                data: {"label":"Working"}
+
                 : ping
 
                 event: tool
-                data: {"name":"search","arguments":{"query":"Ada"}}
+                data: {"name":"search","arguments":{"query":"Ada"},"label":"Searching the catalogue: Ada"}
 
                 event: delta
                 data: {"text":"Ada"}
@@ -2922,7 +2935,7 @@ components:
       type: object
       required: [answer, evidence, steps]
       properties:
-        answer: { type: string }
+        answer: { type: string, description: Reader-facing Markdown with internal citation IDs and markers removed from prose. }
         answer_html:
           type: string
           description: Optional server-rendered Markdown answer with raw HTML omitted and unsafe destinations neutralized.
@@ -2939,6 +2952,9 @@ components:
       required: [tool]
       properties:
         tool: { type: string }
+        label:
+          type: string
+          description: Human-readable label on plain ask evidence, also sent in the corresponding tool event when streaming.
         arguments:
           description: Raw JSON tool arguments, of any JSON type; invalid JSON is represented as a string. May be null or omitted.
         result:

@@ -460,17 +460,20 @@ configuration examples.
   use `https://<host>/mcp` with `Authorization: Basic <base64 of login:password>`.
 
 Prefer `ask` for natural-language questions. Pass `question` and optionally
-`domain` to get a Markdown `answer` and `steps` in one call. Each call uses the
-server's LLM budget and the agent timeout. Request `include_evidence: true`
-to add evidence within a 32 KiB budget for one JSON copy of the result.
+`domain` to get the Markdown answer as text and `answer` and `steps` in
+`structuredContent`. Each call uses the server's LLM budget and the agent
+timeout. Request `include_evidence: true` to add evidence within a 32 KiB
+budget for `structuredContent`. Clients that previously parsed JSON from
+`content[0].text` must read `structuredContent`. Use `content[0].text` for the
+projected Markdown.
 `truncated: true` means evidence was shortened or omitted. An answer that
 exhausts the budget is returned in full with no evidence.
 Use `search`, `get_entity`, `get_chunks`, and `traverse` for targeted lookups.
 
-`get_chunks` includes `document_date` and `document_date_source` for each
-returned center or neighbour with an owning document, including center-only
-reads. It returns up to 4 KiB of text per chunk. The 24 KiB response budget may
-omit chunks, including neighbours, whose IDs are listed in
+`get_chunks` includes `document_title`, `document_date`, and `document_date_source`
+when available for each returned center or neighbour with an owning document.
+The title is capped at 512 UTF-8 bytes. A chunk carries up to 4 KiB of text.
+The 24 KiB response budget may omit chunks, including neighbours, whose IDs are listed in
 `meta.omitted_for_budget`.
 
 `get_chunks` accepts `with_products: true` to list products linked to each
@@ -589,26 +592,33 @@ effect in a given reasoning mode. The form keeps your choices until reload.
 JSON and streaming clients can send the same optional settings, for example
 `{"question":"Who owns Zorbo?","generation":{"temperature":0.3,"top_p":0.95,"reasoning_effort":"high"}}`.
 They apply to every provider turn for that question. After a completed answer,
-**Download Markdown** saves its original Markdown locally as `gkg-answer.md`.
+**Download Markdown** saves the reader-facing Markdown locally as `gkg-answer.md`.
+Text answers cite products, documents, and entities by name. The reader-facing
+prose removes internal citation IDs and markers and preserves fenced code.
 
 ```sh
 # in .env: GKG_AGENT_ENABLED=true plus GKG_AGENT_BASE_URL/API_KEY/MODEL
 curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
      -d '{"question":"What does the graph know about Ada Lovelace?"}'
-# → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","arguments":{...},"result":{...}}],"steps":2}
+# → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","label":"Searching the catalogue: Ada Lovelace","arguments":{...},"result":{...}}],"steps":2}
 ```
 
-**Streaming** (default on) extends the same answer with live progress: the
-panel consumes `POST /v1/agent/ask/stream`, an SSE surface emitting `tool`
-events when a read-only call is about to run, `delta` fragments of the
-answer as the model produces them, and one authoritative `done` event with
-the same `{"answer","answer_html","evidence","steps"}` payload (`error` events are
-classified). It disables proxy buffering (`X-Accel-Buffering: no`) and
-sends a `: ping` heartbeat every ~15s. With GCP auth, the stream obtains its first
+**Streaming** (default on) extends the same answer with live progress. The
+panel consumes `POST /v1/agent/ask/stream`. After preflight, the server flushes
+an opening `status` event with `{"label":"Working"}`. It sends `tool` events
+when a read-only call is about to run. On success a single `delta`
+carries the complete reader-facing answer immediately before the authoritative
+`done` event with the same `{"answer","answer_html","evidence","steps"}` payload
+(`error` events are classified). The stream disables proxy buffering
+(`X-Accel-Buffering: no`) and sends a `: ping` heartbeat every ~15s. With GCP auth, the stream obtains its first
 token before sending SSE headers. Token acquisition failure at that point returns
 JSON with HTTP 502. Once streaming starts, authentication failures arrive as
 `error` events. JSON asks return HTTP 502 for authentication failures. Both
 surfaces report `auth_permanent` or `auth_transient` in the `error` field.
+Each `tool` event carries `name`, raw `arguments`, and a human-readable
+`label` such as `Searching the catalogue: Ada Lovelace`. Budget-refused calls
+use `Skipped (limit reached)`. The UI shows the label during the ask and in
+the final evidence, where **Raw data** expands the arguments and result.
 
 ```sh
 curl -N -s localhost:8080/v1/agent/ask/stream -H 'Content-Type: application/json' \
@@ -618,12 +628,10 @@ curl -N -s localhost:8080/v1/agent/ask/stream -H 'Content-Type: application/json
 `GET /v1/agent/status` reports the capability as
 `{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]}}`
 for that deployment. An empty `reasoning_efforts` list disables that control. With `GKG_AGENT_STREAM=false` the stream
-endpoint still answers — SSE framing, tool and done events only, no deltas —
-and the panel uses the JSON endpoint; a provider that does not actually
-stream is detected automatically (with default generation settings the
-agent falls back to non-streamed answers for the process lifetime; an ask
-with explicit generation settings negotiates its own fallback and does not
-change what later asks remember).
+endpoint still sends the same SSE events and the panel uses the JSON endpoint.
+The agent detects providers that cannot stream. With default generation settings
+it remembers the fallback to non-streamed answers for the process lifetime.
+An ask with explicit generation settings negotiates its own fallback for that ask.
 
 Each ask is independent (no chat memory) and bounded:
 `GKG_AGENT_MAX_STEPS` model turns that request tools (default 6, hard cap
@@ -2151,10 +2159,9 @@ gkg eval-agent --route answer --questions answer-questions.jsonl \
 
 Each answer row includes the HTTP status, parsed JSON response, pre-cleaning
 reply, visible tool evidence, search leg hit counts per search call, provider
-call usage and elapsed milliseconds. The `chunk_bm25_cached` entry records
-passage recovery from rows already read by `chunk_bm25`. Failed responses
-carry an error class, including `final_turn_failed`, `no_answer`, and
-`truncated` for incomplete HTTP 200 responses.
+call usage and elapsed milliseconds. Failed responses carry an error class,
+including `final_turn_failed`, `no_answer`, and `truncated` for incomplete
+HTTP 200 responses.
 For an invalid JSON body, `response` is null and `response_text` retains any
 body that was received. The provider ledger still accounts for usage.
 

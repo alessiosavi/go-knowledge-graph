@@ -150,13 +150,20 @@ context.fetch = async (path, options) => {
  assert.equal(JSON.parse(options.body).domain, "a");
  return {ok:true,status:200,body:{getReader() { return {async read() {
  reads++;
- if (reads === 1) return {value:frame("delta", {text:"# Progress"})};
- if (reads === 2) {
-  assert.equal(nodes["ask-answer"].children[0].textContent, "# Progress");
-  assert.equal(nodes["ask-answer"].children[0].html, undefined);
+ if (reads === 1) return {value:frame("status", {label:"Working"})};
+ if (reads === 2) return {value:frame("tool", {name:"search", arguments:{query:"x"}, label:"Searching the catalogue: x"})};
+ if (reads === 3) {
+  // Progress shows the tool label, never the argument JSON, and no partial answer text.
+  const row = nodes["ask-evidence"].children[nodes["ask-evidence"].children.length - 1];
+  assert.equal(row.children[0].textContent, "Searching the catalogue: x");
+  assert.equal(nodes["ask-answer"].children[0].textContent, "<plain>");
+  return {value:frame("delta", {text:"# Answer"})};
+ }
+ if (reads === 4) {
+  assert.equal(nodes["ask-answer"].children[0].textContent, "<plain>");
   return {value:frame("done", {answer:"# Answer", answer_html:html})};
  }
- // The done frame must replace the progressive text before EOF.
+ // The done frame renders the final answer before EOF.
  assert.equal(nodes["ask-answer"].children[0].html, html);
  return {done:true};
 }}; }}}; };

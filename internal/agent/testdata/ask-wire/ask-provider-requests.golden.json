@@ -5,8 +5,8 @@
       {
         "role": "system",
         "content": {
-          "sha256": "4fb70b95068bc6293e837f8e86021f5818cdab8c6b93e7409d73fd8baf30ee8f",
-          "bytes": 3570
+          "sha256": "afd0a66f02aa67909e4d5aa10156f8056e02b912d181f57065cba188bc72356b",
+          "bytes": 3722
         }
       },
       {
@@ -375,8 +375,8 @@
       {
         "role": "system",
         "content": {
-          "sha256": "4fb70b95068bc6293e837f8e86021f5818cdab8c6b93e7409d73fd8baf30ee8f",
-          "bytes": 3570
+          "sha256": "afd0a66f02aa67909e4d5aa10156f8056e02b912d181f57065cba188bc72356b",
+          "bytes": 3722
         }
       },
       {

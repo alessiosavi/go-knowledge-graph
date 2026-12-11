@@ -24,11 +24,12 @@ const ToolDescription = "Read chunk text, up to 4 KiB per chunk; `truncated` mar
 	" Chunks with an owning document include its effective document_date and document_date_source (caller or ingest). The 24 KiB response budget can omit chunks."
 
 type Request struct {
-	IDs           []string
-	Neighbours    int
-	Scope         graph.Scope
-	WithProducts  bool
-	ProductsLimit *int
+	IDs               []string
+	Neighbours        int
+	Scope             graph.Scope
+	WithDocumentTitle bool
+	WithProducts      bool
+	ProductsLimit     *int
 	// ProductStores limits links to these stores and products in Scope.Root.
 	// Nil leaves links unscoped. An empty list or root yields no scoped links.
 	ProductStores []string
@@ -45,6 +46,7 @@ type Item struct {
 	ProductsTotal            *int            `json:"products_total,omitempty"`
 	ProductsOmittedForBudget int             `json:"products_omitted_for_budget,omitempty"`
 
+	DocumentTitle      string     `json:"document_title,omitempty"`
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
 }
@@ -64,7 +66,7 @@ type Result struct {
 }
 
 type Store interface {
-	// ChunkNeighbourhood returns the center and its neighbours with the owner's date metadata when available.
+	// ChunkNeighbourhood returns the center and its neighbours with the owner's title and date metadata when available.
 	ChunkNeighbourhood(ctx context.Context, id string, n int) (graph.Chunk, []graph.Chunk, error)
 }
 
@@ -75,10 +77,14 @@ type DocumentProductLinker interface {
 
 // BoundText applies the per-chunk byte limit on a UTF-8 boundary.
 func BoundText(text string) (string, bool) {
-	if len(text) <= ChunkTextCap {
+	return boundText(text, ChunkTextCap)
+}
+
+func boundText(text string, limit int) (string, bool) {
+	if len(text) <= limit {
 		return text, false
 	}
-	end := ChunkTextCap
+	end := limit
 	for end > 0 && !utf8.RuneStart(text[end]) {
 		end--
 	}
@@ -129,6 +135,9 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 		item := Item{
 			ID: c.ID, DocID: c.DocID, Seq: c.Seq, Text: c.Text, NeighbourOf: neighbourOf,
 			DocumentDate: c.DocumentDate, DocumentDateSource: c.DocumentDateSource,
+		}
+		if req.WithDocumentTitle {
+			item.DocumentTitle, _ = boundText(c.DocumentTitle, graph.ChunkDocumentTitleCap)
 		}
 		item.Text, item.Truncated = BoundText(item.Text)
 		if item.Truncated {

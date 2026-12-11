@@ -272,7 +272,8 @@ func TestGCPAgentAuthFailureBeforeAndAfterSSEHeaders(t *testing.T) {
 				t.Fatalf("status=%d provider requests=%d body=%s", rec.Code, requests.Load(), rec.Body)
 			}
 			if tc.firstSucceeds {
-				if calls.Load() != 2 || !strings.Contains(rec.Body.String(), "event: error") {
+				events := parseSSE(t, rec.Body.String())
+				if calls.Load() != 2 || len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
 					t.Fatalf("tokens=%d body=%s", calls.Load(), rec.Body)
 				}
 			} else if rec.Flushed || strings.Contains(rec.Header().Get("Content-Type"), "event-stream") {
@@ -319,11 +320,11 @@ func TestGCPAgentClassifiesVertexAuthAndRejectsRedirects(t *testing.T) {
 					t.Errorf("unexpected response status=%d body=%s", rec.Code, body)
 				}
 				if tc.code == http.StatusOK {
-					var ok bool
-					body, ok = strings.CutPrefix(body, "event: error\ndata: ")
-					if !ok {
-						t.Fatalf("expected SSE error event, got %s", body)
+					events := parseSSE(t, body)
+					if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
+						t.Fatalf("expected SSE status then error, got %s", body)
 					}
+					body = events[1].data
 				}
 				var failure errorBody
 				if err := json.Unmarshal([]byte(body), &failure); err != nil {

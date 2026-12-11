@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph/graphtest"
 )
@@ -17,6 +18,7 @@ func TestAgentTypedReadsHierarchy(t *testing.T) {
 	f := graphtest.DomainScope(t)
 	f.Link()
 	first, second, other := f.Documents[f.First], f.Documents[f.Second], f.Documents[f.Other]
+	firstChunk, secondChunk := first+"-c0", second+"-c0"
 	entityA := graph.EntityID(graph.DomainKey(f.First, f.Word))
 	entityB := graph.EntityID(graph.DomainKey(f.Second, f.Word))
 	entityOther := graph.EntityID(graph.DomainKey(f.Other, f.Word))
@@ -25,8 +27,8 @@ func TestAgentTypedReadsHierarchy(t *testing.T) {
 		want    []string
 		exclude string
 	}{
-		{scriptedCall{"search", "search", fmt.Sprintf(`{"query":%q,"kind":"chunk"}`, f.Word)}, []string{first, second}, other},
-		{scriptedCall{"chunks", "get_chunks", fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, first+"-c0", second+"-c0")}, []string{first, second}, other},
+		{scriptedCall{"search", "search", fmt.Sprintf(`{"query":%q,"kind":"chunk"}`, f.Word)}, []string{firstChunk, secondChunk}, other},
+		{scriptedCall{"chunks", "get_chunks", fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, firstChunk, secondChunk)}, []string{firstChunk, secondChunk}, other},
 		{scriptedCall{"name", "get_entity", fmt.Sprintf(`{"name":%q}`, f.Word)}, []string{entityA, entityB}, entityOther},
 		{scriptedCall{"entity", "get_entity", fmt.Sprintf(`{"id":%q}`, entityA)}, []string{entityA}, entityOther},
 		{scriptedCall{"traverse", "traverse", fmt.Sprintf(`{"entity":%q}`, entityB)}, []string{entityB}, entityOther},
@@ -38,17 +40,27 @@ func TestAgentTypedReadsHierarchy(t *testing.T) {
 	for _, tc := range cases {
 		calls = append(calls, tc.call)
 	}
-	stub := newLLMStub(t, toolCallsReply(calls...), contentReply(fmt.Sprintf("See %s-c0 and %s-c0.", first, second)))
+	stub := newLLMStub(t, toolCallsReply(calls...), contentReply("Both sources report the same finding."))
 	s := NewServer(enabledCfg(stub.srv.URL), f.Store, nil)
 	resp, err := s.Ask(t.Context(), AskRequest{Question: "What do the sources say?", Domain: f.Parent})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Evidence) != len(cases) || !strings.Contains(resp.Answer, first+"-c0") || !strings.Contains(resp.Answer, second+"-c0") {
+	if len(resp.Evidence) != len(cases) {
 		t.Fatalf("ask response = %+v", resp)
 	}
 	for i, tc := range cases {
 		result := string(resp.Evidence[i].Result)
+		if tc.call.name == "get_chunks" {
+			var read chunkread.Result
+			if err := json.Unmarshal(resp.Evidence[i].Result, &read); err != nil {
+				t.Fatalf("decode get_chunks evidence: %v", err)
+			}
+			if len(read.Chunks) != 2 || read.Chunks[0].ID != tc.want[0] || read.Chunks[1].ID != tc.want[1] {
+				t.Errorf("get_chunks did not return both passages: %s", result)
+			}
+			continue
+		}
 		for _, want := range tc.want {
 			if !strings.Contains(result, want) {
 				t.Errorf("%s did not return %s: %s", tc.call.id, want, result)
