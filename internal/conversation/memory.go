@@ -212,8 +212,10 @@ func (m *Memory) checkFence(rec ResponseRecord, now time.Time) error {
 		return nil
 	}
 	key := userBinding{rec.Access.Principal, rec.User}
-	if m.matchedFences.blocks(key, rec.StartedAt, now, deletionRetention) ||
-		m.shortFences.blocks(key, rec.StartedAt, now, m.opts.CreateWindow) {
+	// Evaluate both lookups: each one also reclaims its own expired entry.
+	matched := m.matchedFences.blocks(key, rec.StartedAt, now, deletionRetention)
+	short := m.shortFences.blocks(key, rec.StartedAt, now, m.opts.CreateWindow)
+	if matched || short {
 		return ErrConversationDeleted
 	}
 	// A delayed context timer must not allow a first turn to commit
