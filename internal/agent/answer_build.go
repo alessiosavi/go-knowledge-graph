@@ -104,7 +104,7 @@ func buildMarkedAnswer(run answerRun, marks markResult, cards graph.ProductCards
 	out := AnswerResponse{
 		Contract: "gkg-answer/1",
 		Domain:   domain,
-		Summary:  cleanSummary(run.Text, marks.Spans),
+		Summary:  marks.summary(run.Text),
 		Passages: make([]answerPassage, 0, len(marks.Chunks)),
 		Warnings: []string{},
 		Dropped:  answerDropped{NotReturned: marks.NotReturned},

@@ -26,14 +26,14 @@ import (
 )
 
 func TestResponsesStateJourneysJ1J2(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, stub := newAnswerHTTPServer(t, store, 3,
 		toolCallsReply(
 			scriptedCall{"search", "search", lampSearch},
-			scriptedCall{"chunks", "get_chunks", `{"ids":["chunk-b"],"with_products":false}`},
+			scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkB + `"],"with_products":false}`},
 		),
-		contentReply("Lamp A [["+lampA+"]] and Lamp B [["+lampB+"]]. See [[chunk-b]]."),
-		contentReply("The second one [["+lampB+"]] weighs 180 g [[chunk-b]]."),
+		contentReply("Lamp A [["+lampA+"]] and Lamp B [["+lampB+"]]. See [["+responseChunkB+"]]."),
+		contentReply("The second one [["+lampB+"]] weighs 180 g [["+responseChunkB+"]]."),
 	)
 	s.SetConversationStore(conversation.NewCache(conversation.NewMemory(conversation.MemoryOptions{}), 64, 1<<20))
 	first := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"history":[{"role":"assistant","text":"Host-only preference: warm light"}]}`)))
@@ -43,7 +43,7 @@ func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	second := checkResponse(t, postResponse(s, `{"input":"What does the second one weigh?","domain":"catalog","previous_response_id":`+string(first["id"])+`,"include":["passages","tool_calls"]}`))
 	if string(second["previous_response_id"]) != string(first["id"]) ||
 		string(second["conversation_id"]) != string(first["conversation_id"]) ||
-		!strings.Contains(string(second["products"]), lampB) || !strings.Contains(string(second["passages"]), "chunk-b") ||
+		!strings.Contains(string(second["products"]), lampB) || !strings.Contains(string(second["passages"]), responseChunkB) ||
 		string(second["tool_calls"]) != "[]" {
 		t.Fatalf("J2: continuation lost its parent or evidence: %v", second)
 	}
@@ -149,7 +149,7 @@ func TestResponsesStateJourneysJ4J5(t *testing.T) {
 	stub.srv.Close()
 	system := requestMessages(t, stub.requests[0])[0]["content"].(string)
 	if !strings.Contains(system, "Use one sentence.") || !strings.Contains(system, "These rules always apply") ||
-		!strings.Contains(system, "mark every fitting product, up to 10") ||
+		!strings.Contains(system, "mark every fitting product you opened") || !strings.Contains(system, "Mark at most 10 distinct products") ||
 		strings.Contains(system, answerLanguageRule) || strings.Contains(system, promptStyleRule) {
 		t.Fatalf("wrong replace prompt: %s", system)
 	}

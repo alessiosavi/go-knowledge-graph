@@ -209,7 +209,7 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					}
 				}
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Mark at most 1 distinct products", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
@@ -391,11 +391,16 @@ func TestResponsesSplitUsageKeepsLedgerReservation(t *testing.T) {
 	}
 }
 
+const (
+	responseChunkA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0"
+	responseChunkB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-c0"
+)
+
 func TestResponsesGoldens(t *testing.T) {
 	const includeAll = `,"include":["all"]`
 	populated := []stubResponse{
-		withResponseUsage(toolCallsReply(scriptedCall{"find", "search", lampSearch}, scriptedCall{"chunks", "get_chunks", `{"ids":["chunk-a"],"with_products":false}`}), `{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}`),
-		withResponseUsage(contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]. See [[chunk-a]]. [[!alt:"+lampC+"]]"), `{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}`),
+		withResponseUsage(toolCallsReply(scriptedCall{"find", "search", lampSearch}, scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `"],"with_products":false}`}), `{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}`),
+		withResponseUsage(contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]. See [["+responseChunkA+"]]. [[!alt:"+lampC+"]]"), `{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}`),
 	}
 	for _, fixture := range []struct {
 		name, fields, status string
@@ -410,7 +415,7 @@ func TestResponsesGoldens(t *testing.T) {
 		{"all", includeAll, "completed", 2, populated},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			s, _ := newAnswerHTTPServer(t, answerJourneyStore(), fixture.steps, fixture.replies...)
+			s, _ := newAnswerHTTPServer(t, answerJourneyStoreWithChunks(responseChunkA, responseChunkB), fixture.steps, fixture.replies...)
 			out := checkResponse(t, postResponse(s, responseBody(fixture.fields)))
 			if string(out["status"]) != `"`+fixture.status+`"` {
 				t.Errorf("status = %v, want %s", out["status"], fixture.status)
@@ -426,7 +431,7 @@ func TestResponsesGoldens(t *testing.T) {
 		"trace": {"trace"}, "usage": {"usage"}, "tool_calls": {"tool_calls"}, "complete": {"complete"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, populated...)
+			s, _ := newAnswerHTTPServer(t, answerJourneyStoreWithChunks(responseChunkA, responseChunkB), 2, populated...)
 			out := checkResponse(t, postResponse(s, responseBody(`,"include":["`+name+`"]`)))
 			wantTop := slices.Clone(responseBaseFields)
 			wantCard := []string{"product_id", "title"}

@@ -58,14 +58,14 @@
       "tool": "get_chunks",
       "arguments": {
         "ids": [
-          "chunk-a"
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0"
         ],
         "with_products": false
       },
       "result": {
         "chunks": [
           {
-            "id": "chunk-a",
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",
             "doc_id": "doc-a",
             "seq": 0,
             "text": "Lamp A weighs 120 g."

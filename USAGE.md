@@ -811,15 +811,17 @@ omitting prices.
 
 Fixed read-only, scope, tool, evidence and marker rules take precedence in both
 modes. The agent searches and opens candidate products when the tool budget
-allows, grounds the answer in the evidence and identifies gaps. For general
-recommendations, it selects every fitting product it opened up to the effective
-`max_products` unless the shopper asks for a specific count. The marker rules
-also govern named comparisons and exclusions. The model places each product
-marker immediately after the product name regardless of the prose format. The
-API removes markers from `output_text` and returns cards for eligible marked
-products. A requested length limit applies only to the prose. The budget-final
-turn uses the same answer and marker rules with the evidence gathered so far
-and has no tools.
+allows and covers the shopper's questions from the evidence within the caller's
+disclosure rules. For general recommendations, it selects every fitting product
+it opened up to the effective `max_products` unless the shopper asks for a
+specific count or the caller's format limits the count. A format with a fixed
+product count can reduce the number of cards. In named comparisons, the agent
+reports when the budget prevented a product lookup and leaves that product
+unmarked. The model places each product marker immediately after the product
+name in prose or in a value. The API removes markers from `output_text` and
+returns cards for eligible marked products. A requested length limit applies
+only to the prose. The budget-final turn uses the evidence gathered so far and
+has no tools.
 
 `products` always contains an array of slim cards with `product_id` and
 `title`. When caller-supplied `context.product_ids` resolve to a returned

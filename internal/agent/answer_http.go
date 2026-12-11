@@ -132,7 +132,12 @@ func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, r
 	if state != nil && len(state.requested) != 0 {
 		result.requested = slices.Concat(state.requested, result.requested)
 	}
-	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, result.requested, state != nil && state.save, start)
+	resolve := resolveMarks
+	if response != nil {
+		resolve = resolveResponseMarks
+	}
+	marks := resolve(run.Text, run.Seen, run.maxProducts)
+	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, marks, result.requested, state != nil && state.save, start)
 	return result, err
 }
 
@@ -183,8 +188,7 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 	return withScope(ctx, scope), stores, turnContext, nil
 }
 
-func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, requested []string, capture bool, start time.Time) (AnswerResponse, map[string]string, error) {
-	marks := resolveMarks(run.Text, run.Seen, run.maxProducts)
+func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, marks markResult, requested []string, capture bool, start time.Time) (AnswerResponse, map[string]string, error) {
 	productIDs := slices.Concat(marks.Products, marks.Alternatives)
 	if len(marks.Products) != 0 || capture {
 		productIDs = append(productIDs, requested...)
