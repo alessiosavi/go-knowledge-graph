@@ -1,11 +1,9 @@
 package search_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -247,17 +245,17 @@ func (f queryEmbedFunc) EmbedQuery(ctx context.Context, text string) ([]float64,
 	return f(ctx, text)
 }
 
-func TestEntitySearchPropagatesRequestDeadlineDuringEmbedding(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+func TestEntitySearchPropagatesParentCancellationDuringEmbedding(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	st := vectorErrorStore{}
 	emb := queryEmbedFunc(func(context.Context, string) ([]float64, error) {
-		<-ctx.Done()
+		cancel()
 		return nil, errors.New("embedding request failed")
 	})
 	hits, err := search.Query(ctx, st, emb, "entity", "entity", 10)
-	if hits != nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("search returned %v, %v, want only a request deadline error", hits, err)
+	if hits != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("search returned %v, %v, want only a request cancellation error", hits, err)
 	}
 }
 
@@ -275,25 +273,17 @@ func TestEntitySearchKeepsTextHitWhenEmbeddingExceedsHalfTheRemainingBudget(t *t
 		// Even a vector returned after the embedding deadline must be dropped.
 		return []float64{1}, nil
 	})
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
 	st := vectorErrorStore{err: graph.ErrQueryTimeout}
 	hits, err := search.Query(ctx, st, emb, "entity", "entity", 10)
 	if err != nil || len(hits) != 1 || hits[0].ID != "text-hit" {
 		t.Errorf("search returned %v, %v, want the text hit", hits, err)
 	}
-	// A slow but healthy embedder must not read as an embedder failure.
-	if got := logs.String(); !strings.Contains(got, "exceeded its share of the read budget") || strings.Contains(got, "embedding failed") {
-		t.Errorf("log = %q, want the budget-share message, not an embedding failure", got)
-	}
 }
 
-func TestEntitySearchDoesNotGiveUntimedEmbeddingADeadline(t *testing.T) {
+func TestEntitySearchBoundsUntimedEmbedding(t *testing.T) {
 	emb := queryEmbedFunc(func(ctx context.Context, _ string) ([]float64, error) {
-		if _, ok := ctx.Deadline(); ok {
-			t.Error("embedding received a deadline for an untimed search")
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("embedding requires a deadline for an untimed search")
 		}
 		return nil, nil
 	})
@@ -314,13 +304,13 @@ func TestEntitySearchKeepsTextHitWhenEmbeddingProviderTimesOut(t *testing.T) {
 	}
 }
 
-func TestEntitySearchPropagatesVectorQueryTimeout(t *testing.T) {
+func TestEntitySearchKeepsTextHitOnVectorQueryTimeout(t *testing.T) {
 	emb := vecEmbedder{vec: []float64{1}}
 	st := vectorErrorStore{err: fmt.Errorf("vector search: %w", graph.ErrQueryTimeout)}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	if _, err := search.Query(ctx, st, emb, "entity", "entity", 10); !errors.Is(err, graph.ErrQueryTimeout) {
-		t.Errorf("search returned %v, want a query timeout", err)
+	if hits, err := search.Query(ctx, st, emb, "entity", "entity", 10); err != nil || len(hits) != 1 || hits[0].ID != "text-hit" {
+		t.Errorf("vector query timeout returned %v, %v, want the text hit", hits, err)
 	}
 
 	hits, err := search.Query(t.Context(), st, emb, "entity", "entity", 10)

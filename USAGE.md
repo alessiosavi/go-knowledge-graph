@@ -1810,11 +1810,12 @@ Names go only to `--out`. Stdout contains aggregates.
   The default is 15000 ms and applies when the value is zero or negative. Cypher uses
   `limits.cypher_timeout_ms` (`GKG_LIMITS_CYPHER_TIMEOUT_MS`, default 10000 ms).
   MCP `ask` uses `GKG_AGENT_TIMEOUT_S`, with the normal tool budgets inside the loop.
-  A search's embedding call gets at most half of the remaining read budget.
-  If the embedder exceeds its share while the read budget is still active,
-  search returns text-only results. Memgraph receives the remaining budget
-  for each query. A timed-out REST query returns HTTP 504 with code
-  `query_timeout`. MCP and agent tools return a tool error.
+  A standalone search caps its question embedding at 500 ms and half of the
+  remaining read budget. The agent shares one bounded question embedding
+  across eligible vector legs. Optional vector failures keep lexical hits
+  and usable results from completed reads. Memgraph receives a transaction
+  budget for each query. A REST request that reaches its read deadline returns
+  HTTP 504 with code `query_timeout`. MCP and agent tools return a tool error.
 - Set `server.pprof_addr` or `GKG_SERVER_PPROF_ADDR` to a loopback
   host and port to expose `/debug/pprof/` there. An empty address disables
   profiling. Only the loopback listener serves profiles.
@@ -1918,6 +1919,80 @@ retired selector and `resolved_via: "merged"` when a redirect reaches a live
 entity in scope. A redirect whose survivor is missing or outside the request
 scope returns not found.
 
+### Dense passage search
+
+Chunk and mixed search can fuse BM25 and cosine rankings over stored passage
+embeddings. Entity-only and product-only lookups keep their dedicated search
+paths. Mixed search puts an exact entity name first, then alternates passages
+and entities by rank within each kind. The agent reserves the best fused
+passage when it has room for evidence alongside product hits. An exact entity
+takes priority in a one-hit search. Without an exact entity, a one-hit agent
+search prefers the passage when dense retrieval contributes.
+
+Set `GKG_CHUNK_VECTORS` on the gkg process, or `chunk_vectors.mode` in YAML.
+
+| Mode | Worker | Dense reads |
+| --- | --- | --- |
+| `off` (default) | Idle | Disabled |
+| `backfill` | Embeds approved chunks | Disabled for regular searches |
+| `on` | Embeds approved chunks | Enabled after validation |
+| `paused` | Idle | Enabled for the last ready generation |
+
+`GKG_CHUNK_VECTORS_DOMAINS` lists approved exact slugs, separated by commas.
+An empty list disables chunk embedding and dense passage retrieval. Add each
+approved child explicitly. Search still resolves the requested domain and its
+immediate children, and applies the effective date window before dense ranks.
+The worker checks the owning domain at selection, dispatch and commit.
+Run one `gkg serve` process per database. It alone runs the chunk-vector
+worker and provisions chunk-vector metadata. Standalone `gkg mcp` and eval
+can read a ready generation using their configured domain list. Give REST,
+MCP and eval the same list for consistent results. Restart serve to apply
+a domain approval change. Stop the old instance before starting its
+replacement. The Compose deployment runs one gkg service per database.
+
+Use the configured shared embedder and provide a measured initial index
+capacity with `GKG_CHUNK_VECTORS_CAPACITY`. Set
+`GKG_CHUNK_VECTORS_MEMORY_LIMIT_MIB` to the Memgraph container's memory limit.
+The provisional admission model checks total tracked store memory plus a
+reserve before index creation, gkg startup with an existing index, and each
+batch and commit. It uses 75% of the supplied limit and defaults to 4 KiB plus
+eight bytes per dimension per estimated entry. Set
+`GKG_CHUNK_VECTORS_BYTES_PER_VECTOR` to a calibrated reserve in bytes.
+Lifecycle measurements for
+index creation, resize, restart and drop are required before rollout.
+The gkg startup check runs after Memgraph has recovered its own indexes.
+
+1. Start in `backfill` with the approved domains and watch
+   `gkg_chunk_vector_coverage` for eligible, embedded, pending and parked
+   counts. Check failures, estimated embedded tokens and admission refusals
+   at `/metrics`. While the ingest queue has jobs, backfill processes at
+   most one input per five seconds. Empty polls slow down to once per minute.
+   Backfill advances through `backfilling`, `validating` and `ready` after
+   reaching 99% coverage. Transient errors and ambiguous batch rejections
+   back off across restarts. An unchanged input parks after three specific
+   rejections. An ambiguous singleton must be rejected in three separate
+   worker steps with backoff between them. Changing the title or text makes
+   the input pending again.
+2. Run the eval against a frozen, ready snapshot before switching to `on`.
+   Use `paused` to stop embedding while serving the ready index. Use
+   `backfill` or `off` to turn off dense reads.
+3. For a prefix change, stop gkg writers, record the current `chunk_vectors`
+   marker on `:GkgMeta`, and set its `target_generation` to the new binary's
+   prefix-generation hash and its `phase` to `clearing`. Clear
+   `retry_at` and `transient_failures` in the same maintenance update.
+   Restart with the new binary in `backfill`. It clears old vectors in batches
+   and resumes the persisted phase on restart. The index is reused when its
+   configuration matches. Any drop or recreation needs a separate measured
+   maintenance window. The generation is SHA-256 over the versioned prefix
+   rule, a NUL delimiter and the embedding-space identifier. Changing the
+   shared model or dimension requires a migration of all embedding indexes.
+
+The worker sends the document title, one newline and the chunk text to the
+embeddings service, truncated at a UTF-8 boundary. Furls document-side text
+may stay in its content-hash cache indefinitely, including after a chunk is
+rewritten, moved or deleted. See the retention and admission limits in
+[known limitations](docs/known-limitations.md#dense-chunk-vectors-optional).
+
 ### Evaluate retrieval on a frozen graph
 
 Author a schema-2 JSON object with a `questions` array. Use the full stored
@@ -1957,9 +2032,9 @@ supplied ID. Validate once and reuse the resulting manifest for every arm.
 gkg eval-retrieval validate --questions gold.json --snapshot corpus-2026-12-10 \
   --out valid-rows.json
 gkg eval-retrieval --questions gold.json --manifest valid-rows.json \
-  --snapshot corpus-2026-12-10 --arm baseline --k 5,10,20 --out baseline.json
+  --snapshot corpus-2026-12-10 --arm baseline --leg chunk_dense=false --k 5,10,20 --out baseline.json
 gkg eval-retrieval --questions gold.json --manifest valid-rows.json \
-  --snapshot corpus-2026-12-10 --arm candidate --k 5,10,20 --out candidate.json
+  --snapshot corpus-2026-12-10 --arm candidate --leg chunk_dense=true --k 5,10,20 --out candidate.json
 gkg eval-retrieval compare --manifest valid-rows.json --baseline baseline.json \
   --treatment candidate.json --min-families 8 --seed 13 --out comparison.json
 ```
@@ -1972,17 +2047,20 @@ children, like the agent. Use `--exact-scope` on validation and both runs to
 restrict them to the root. `--domain` overrides every row's domain when
 supplied consistently at validation and run time.
 
-Each requested K gets its own search. To hold the search limit constant, pass
+Each requested K uses the REST and MCP ranking with that limit. For a
+fixed-depth experiment, pass
 `--candidate-depth N` with N at least as large as the largest K. The run then
 searches once at N and scores each K from that list. Reports include anchor
 recall, ranks and the hit counts for index reads that ran at each K. The
-current legs are `entity_text`, `entity_vector` and `chunk_bm25`. An attempted
-leg with zero hits has a count of zero. Multi-hop `evidence_recall` is one
+legs are `entity_text`, `entity_vector`, `chunk_bm25` and `chunk_dense`.
+An attempted leg with zero hits has a count of zero. Multi-hop `evidence_recall` is one
 when every gold anchor is retrieved by K and zero otherwise.
 
-Arm names label the reports. Repeat `--leg name=true|false` to attach
-request-local read overrides. The current legs ignore these overrides. The
-dense chunk leg can consume its own key when it is implemented.
+Arm names label the reports. Set `--leg chunk_dense=true` to enable dense
+reads for the eval against a ready snapshot while regular reads stay in
+`backfill`. The eval opens the index read-only, checks the embedding space and
+applies the same scope, date and admission rules. Set
+`--leg chunk_dense=false` for the lexical passage baseline.
 
 Comparison reports treatment-minus-baseline recall deltas and paired
 percentile 95% confidence intervals by slice, kind, query variant and K.

@@ -85,6 +85,10 @@ func (o *OpenAI) Space() string {
 // every response: a mismatch is an error, not a silently broken vector
 // index. Dim = 0 accepts the provider's native dimension.
 func (o *OpenAI) EmbedDocuments(ctx context.Context, texts []string) ([][]float64, error) {
+	return o.embed(ctx, texts, false)
+}
+
+func (o *OpenAI) embed(ctx context.Context, texts []string, once bool) ([][]float64, error) {
 	if len(texts) == 0 {
 		return nil, fmt.Errorf("embed: no texts to embed")
 	}
@@ -104,7 +108,12 @@ func (o *OpenAI) EmbedDocuments(ctx context.Context, texts []string) ([][]float6
 	if o.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+o.apiKey)
 	}
-	resp, err := o.client.Do(req)
+	client := o.client
+	if once {
+		req.GetBody = nil
+		client = withoutRedirects(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}
@@ -149,7 +158,7 @@ func (o *OpenAI) EmbedDocuments(ctx context.Context, texts []string) ([][]float6
 // EmbedQuery embeds exactly one query text through the same single-call
 // path; a response that does not carry exactly one vector is an error.
 func (o *OpenAI) EmbedQuery(ctx context.Context, text string) ([]float64, error) {
-	vecs, err := o.EmbedDocuments(ctx, []string{text})
+	vecs, err := o.embed(ctx, []string{text}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -157,4 +166,10 @@ func (o *OpenAI) EmbedQuery(ctx context.Context, text string) ([]float64, error)
 		return nil, fmt.Errorf("embed: query response has %d vectors, want 1", len(vecs))
 	}
 	return vecs[0], nil
+}
+
+func withoutRedirects(client *http.Client) *http.Client {
+	copy := *client
+	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &copy
 }

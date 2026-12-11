@@ -371,7 +371,7 @@ reported total counts the available associations when either status is set.
   vector searches error until Memgraph reclaims them (observed within about
   a minute); searches degrade to text-only meanwhile (never dropping text
   recall) — rebuild the index after such maintenance.
-- **Embedding-space switches are warn-only**: vectors from different
+- **Entity embedding-space switches warn when there is no chunk vector marker**: vectors from different
   providers/models live in different spaces, and two 768d spaces are
   indistinguishable to the store. At startup gkg records the active space
   (`provider|model|dim`) in a `:GkgMeta` marker node and logs a prominent
@@ -385,6 +385,42 @@ reported total counts the available associations when either status is set.
 - Vector search is approximate: entities whose distances are exactly tied
   (for example, distinct entities that share an identical embedding) may be
   selected arbitrarily among the tied set.
+
+## Dense chunk vectors (optional)
+
+- Dense passage search defaults off. The index uses one shared model,
+  dimension and prefix generation. In an enabled mode, an established chunk
+  vector marker blocks shared model and dimension changes until migration
+  support exists. Prefix
+  changes require a fenced backfill. See the [switch procedure](../USAGE.md#dense-passage-search).
+- The first version uses the deterministic document title and passage text.
+  It budgets 8,192 UTF-8 bytes per input, 32,768 input bytes per request and
+  at most 32 entries on furls. A crashed worker may resubmit an entry after
+  provider success. Token metrics estimate successful input volume.
+- Furls keeps document-side inputs in a content-hash cache without a TTL.
+  Domain approval controls future dispatches. A move, rewrite, deletion or
+  pause affects graph records and future requests. Provider-side deletion
+  requires a separate retention capability.
+- Run one `gkg serve` process per database. Serve binds its REST listener
+  before starting the worker. Instances on different addresses can dispatch
+  independently. A replacement can also bind after the old listener closes
+  while the old worker is shutting down. The Compose deployment stops the old
+  container before starting its replacement.
+- The worker compares the approval snapshot with the serving process's
+  mutation counter before dispatch. A move or deletion after the check can
+  race with the start of the request, and an in-flight request cannot be
+  recalled. The worker discards the result at commit if the document has
+  been deleted or is outside the configured approval list.
+- The 75% memory admission ceiling and resize reserve are provisional.
+  Pinned-image measurements and deployment admission before Memgraph
+  recovery belong to T6a2. Size the initial index for the approved corpus.
+  Index drops can materialize vectors as properties and require a maintenance
+  window. The worker leaves existing index configuration in place.
+- Global ANN underfills when many nearest candidates fall outside the resolved
+  scope or date window. Retrieval starts at five times the requested limit and
+  grows up to 640 candidates per round within the read budget. A later timeout
+  preserves usable earlier rounds. BM25 and entity results remain available
+  through optional vector failures.
 
 ## Text search and aliases
 

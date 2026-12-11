@@ -36,7 +36,7 @@ func TestSearchQueryEmbeddingIndependentWaiters(t *testing.T) {
 				short, cancelShort := context.WithTimeout(ctx, 10*time.Millisecond)
 				defer cancelShort()
 				emb := &timedQueryEmbedder{}
-				future := StartQueryEmbedding(ctx, emb, "ceramic")
+				future := NewQueryEmbedding(ctx, emb, "ceramic")
 				entityCtx, meaningCtx := ctx, short
 				if first == "entity" {
 					entityCtx, meaningCtx = short, ctx
