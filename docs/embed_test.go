@@ -87,7 +87,8 @@ func TestOpenAPILegacyAnswerDeprecation(t *testing.T) {
 	if !answer.Deprecated || !strings.Contains(answer.Description, "POST /v1/agent/responses") {
 		t.Fatal("POST /v1/agent/answer must be deprecated and name its successor")
 	}
-	for _, status := range []string{"200", "400", "401", "413", "501", "502", "504"} {
+	// A 401 comes from the route-agnostic auth layer, before the handler sets the headers.
+	for _, status := range []string{"200", "400", "413", "501", "502", "504"} {
 		h := answer.Responses[status].Headers
 		if h["Deprecation"].Ref != "#/components/headers/AnswerDeprecation" || h["Link"].Ref != "#/components/headers/AnswerSuccessor" {
 			t.Errorf("POST /v1/agent/answer %s deprecation headers = %v", status, h)

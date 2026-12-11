@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { deepText, holdJSONReply, page } from "./page.mjs";
+import { deepText, holdTextReply, page } from "./page.mjs";
 
 const path = "/v1/agent/responses";
 const status = { enabled: true, answer: true };
@@ -322,6 +322,28 @@ test("structured asks share generation settings and keep an explicit domain", as
   });
 });
 
+test("structured and text asks require a positive safe integer for sampling top-k", async () => {
+  for (const [modeName, endpoint] of [["structured", path], ["text", "/v1/agent/ask"]]) {
+    const p = await structured({ ...status, generation: { top_k: true } });
+    await mode(p, modeName);
+    p.replies.set("/v1/agent/ask", { answer: "Text answer" });
+    const topK = get(p, "ask-top-k");
+    const posts = () => p.requests.filter((r) => r.method === "POST");
+    for (const value of ["1e21", "0", "1.5"]) {
+      topK.value = value;
+      await ask(p);
+      assert.equal(posts().length, 0, `${modeName} accepted top-k ${value}`);
+      assert.equal(get(p, "ask-status").className, "muted error");
+      assert.match(get(p, "ask-status").textContent, /Sampling top-k.*positive safe integer/);
+    }
+    topK.value = "40";
+    await ask(p);
+    assert.equal(posts().length, 1);
+    assert.equal(posts()[0].path, endpoint);
+    assert.deepEqual(JSON.parse(posts()[0].body).generation, { top_k: 40 });
+  }
+});
+
 test("answer settings are stateless, persist through a reset and stay out of text requests", async () => {
   const p = await structured({ ...status, stream: true });
   const settings = get(p, "ask-answer-settings");
@@ -515,24 +537,43 @@ test("empty alternatives and null or rowless comparisons are omitted", async () 
   ]);
 });
 
-test("incomplete replies keep prose, and failed replies show an error without adding a turn", async () => {
+test("failed replies keep the previous answer and editable products without adding a turn", async () => {
   const p = await structured();
   p.replies.set(path, answer({ status: "incomplete", output_text: "Some usable prose.", warnings: ["truncated"] }));
   await ask(p, "Partial question.");
   assert.equal(deepText(withClass(result(p), "answer-status-pill")), "Partial: reply cut short");
   assert.match(deepText(reading(p)), /Some usable prose/);
+  const previous = reading(p);
+  const selected = checkboxes(p)[0];
+  tick(selected);
   const failed = answer({ status: "failed", warnings: ["final_turn_failed", "budget_final"], output_text: "" });
-  p.replies.set(path, failed);
+  const raw = JSON.stringify(failed);
+  respond(p, 200, raw);
   await ask(p, "Failed question.");
   assert.equal(get(p, "ask-status").className, "muted error");
   assert.match(get(p, "ask-status").textContent, /No usable answer.*final model turn failed.*tool budget reached/);
-  assert.ok(!descendants(result(p)).some((node) => node.classList.contains("answer-model")));
-  assert.equal(deepText(withClass(result(p), "answer-json")), JSON.stringify(failed, null, 2));
+  assert.ok(descendants(result(p)).includes(previous));
+  assert.equal(previous.hidden, false);
+  assert.equal(checkboxes(p)[0], selected);
+  assert.equal(selected.checked, true);
+  assert.deepEqual(latestBody(p).context.product_ids, [selected.value]);
+  const details = tags(get(p, "ask-failure-data"), "details")[0];
+  assert.ok(details);
+  assert.ok(!details.open);
+  assert.equal(deepText(withClass(details, "answer-json")), raw);
+  const previousURL = tags(withClass(result(p), "answer-data"), "a")[0].href;
+  const failedURL = tags(details, "a")[0].href;
+  assert.ok(resolveObjectURL(previousURL));
+  assert.equal(await resolveObjectURL(failedURL).text(), raw);
+  tick(selected, false);
   p.replies.set(path, answer());
   await ask(p, "Try again.");
-  assert.deepEqual(latestBody(p).context.history, [
+  assert.deepEqual(latestBody(p).context, { history: [
     { role: "user", text: "Partial question." }, { role: "assistant", text: "Some usable prose." },
-  ]);
+  ] });
+  assert.equal(get(p, "ask-failure-data").children.length, 0);
+  assert.equal(resolveObjectURL(previousURL), undefined);
+  assert.equal(resolveObjectURL(failedURL), undefined);
 });
 
 test("follow-ups send checked product identities in display order with prior turns", async () => {
@@ -676,9 +717,9 @@ for (const [action, reset, nextDomain] of [
   test(`${action} ignores a stale successful body while the next ask is pending`, async () => {
     const p = await structured();
     await ask(p);
-    const replyA = holdJSONReply(p, path);
+    const replyA = holdTextReply(p, path);
     await ask(p, "Ask A.");
-    assert.equal(replyA.bodyRequested, true, "A must receive headers and start reading JSON before reset");
+    assert.equal(replyA.bodyRequested, true, "A must receive headers and start reading the body before reset");
     const signalA = requests(p).at(-1).signal;
     const submit = get(p, "ask-submit");
 
@@ -689,7 +730,7 @@ for (const [action, reset, nextDomain] of [
     assert.deepEqual(latestBody(p), { input: "Ask B.", domain: nextDomain.id, store: false, include: ["all"] });
     assert.equal(submit.disabled, true);
 
-    replyA.sendBody(answer({ output_text: "Superseded answer A.", products: [] }));
+    replyA.sendBody(JSON.stringify(answer({ output_text: "Superseded answer A.", products: [] })));
     await setImmediate();
     assert.doesNotMatch(deepText(result(p)), /Superseded answer A/, "the superseded body must never render");
     assert.equal(get(p, "ask-context-note").textContent, "");
@@ -812,6 +853,11 @@ test("structured request errors keep prior turns and ticks for a retry", async (
     assert.equal(get(p, "ask-status").className, "muted error");
     assert.equal(checkboxes(p)[0].checked, true);
     assert.equal(get(p, "ask-context-note").textContent, "Follow-up: 1 product(s) selected (max 10) · 2 earlier turn(s)");
+    const failure = get(p, "ask-failure-data");
+    assert.equal(failure.children.length, 1);
+    const [details] = tags(failure, "details");
+    assert.ok(!details.open);
+    assert.equal(deepText(withClass(details, "answer-json")), typeof body === "string" ? body : JSON.stringify(body));
   }
   p.replies.set(path, answer());
   await ask(p, "Retry me.");
@@ -821,11 +867,12 @@ test("structured request errors keep prior turns and ticks for a retry", async (
   });
 });
 
-test("501 or agent_disabled hides structured mode and clears the conversation", async () => {
+test("501 or agent_disabled hides structured mode and keeps the previous cards editable", async () => {
   for (const [code, body] of [[501, "<html>disabled</html>"], [502, { error: "agent_disabled" }]]) {
     const p = await structured();
     await ask(p);
-    tick(checkboxes(p)[0]);
+    const selected = checkboxes(p)[0];
+    tick(selected);
     respond(p, code, body);
     await ask(p, "Another question.");
     assert.equal(get(p, "ask-status").textContent, "Structured answers are not enabled on this server.");
@@ -834,16 +881,22 @@ test("501 or agent_disabled hides structured mode and clears the conversation", 
     assert.equal(get(p, "ask-mode").value, "text");
     assert.equal(get(p, "ask-context-note").textContent, "");
     assert.equal(get(p, "ask-new-conversation").hidden, true);
+    assert.ok(checkboxes(p).includes(selected));
+    assert.equal(selected.checked, true);
+    tick(selected, false);
+    assert.equal(selected.checked, false);
   }
 });
 
 test("structured 401 uses the existing bearer sign-in flow", async () => {
   const p = await structured();
-  respond(p, 401, "");
+  const raw = '{"error":"unauthorized"}\n';
+  respond(p, 401, raw);
   await ask(p);
   assert.equal(get(p, "auth-bar").hidden, false);
   assert.equal(get(p, "ask-status").textContent, "unauthorized — provide the API key");
   assert.equal(get(p, "ask-new-conversation").hidden, true);
+  assert.equal(deepText(withClass(get(p, "ask-failure-data"), "answer-json")), raw);
 });
 
 test("structured Markdown renders the safe subset without HTML writes", async () => {
@@ -1570,9 +1623,13 @@ test("Markdown math preserves same-line prices around links", async () => {
 
 test("Data view preserves selections, copies and downloads exact JSON, and resets on a new answer", async () => {
   const p = await structured();
-  const payload = answer({ output_text: 'A "quoted" résumé with {"braces": true}.', Extra: { "a\"b": null, value: -1.25e-8 } });
-  const expected = JSON.stringify(payload, null, 2);
-  p.replies.set(path, payload);
+  const payload = answer({
+    output_text: 'A "quoted" résumé with {"braces": true}.',
+    Extra: { "a\"b": null, value: -1.25e-8 },
+    tool_calls: [{ tool: "search", arguments: { limit: "unsafe-integer" } }],
+  });
+  const expected = ` ${JSON.stringify(payload, null, 2).replace('"unsafe-integer"', "9007199254740993")}\r\n`;
+  respond(p, 200, expected);
   await ask(p);
   const view = reading(p);
   const buttons = tags(result(p), "button");
