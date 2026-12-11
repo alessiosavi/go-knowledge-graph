@@ -3437,7 +3437,7 @@ components:
         deprecated_routes:
           type: object
           nullable: true
-          description: Persisted usage, normally written at most once per minute per route and flushed during graceful shutdown. Null if the read failed.
+          description: Persisted usage, written at most once per minute per route by a call to that route. last_call_at can lag the latest call by about a minute and count is approximate (calls pending at shutdown are not written). Null if the read failed.
           additionalProperties:
             type: object
             required: [last_call_at, count]
