@@ -214,3 +214,26 @@ func TestPlainAskChunkCitationContext(t *testing.T) {
 		t.Fatal(reply.Body.String())
 	}
 }
+
+func TestPlainAnswerKeepsEntityKeyWords(t *testing.T) {
+	evidence := []EvidenceItem{{Tool: "get_entity", Arguments: json.RawMessage(`{"id":"warranty"}`), Result: json.RawMessage(`{"id":"` + plainFixtureID + `","name":"Warranty"}`)}}
+	const answer = "The warranty covers two years."
+	if got := projectPlainAnswer(answer, plainAnswerIDs(evidence)); got != answer {
+		t.Fatalf("projection = %q, want %q", got, answer)
+	}
+}
+
+func TestToolLabelTruncatesLongQuery(t *testing.T) {
+	query := strings.Repeat("è", 300)
+	label := toolLabel("search", `{"query":"`+query+`"}`, false)
+	if !utf8.ValidString(label) || utf8.RuneCountInString(label) > utf8.RuneCountInString("Searching the catalogue: ")+121 {
+		t.Fatalf("label not truncated rune-safely: %d runes", utf8.RuneCountInString(label))
+	}
+}
+
+func TestPlainAnswerRemovesGraphIDPassedToGetEntity(t *testing.T) {
+	evidence := []EvidenceItem{{Tool: "get_entity", Arguments: json.RawMessage(`{"id":"` + plainFixtureID + `"}`), Result: json.RawMessage(`{"error":"entity not found"}`)}}
+	if got := projectPlainAnswer("See (`"+plainFixtureID+"`).", plainAnswerIDs(evidence)); strings.Contains(got, plainFixtureID) {
+		t.Fatalf("projection kept the graph id: %q", got)
+	}
+}

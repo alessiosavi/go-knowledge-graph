@@ -203,6 +203,9 @@ func toolLabel(tool, arguments string, refused bool) string {
 		var args struct{ Query string }
 		if json.Unmarshal([]byte(arguments), &args) == nil {
 			if query := strings.TrimSpace(args.Query); query != "" {
+				if r := []rune(query); len(r) > 120 {
+					query = string(r[:120]) + "…"
+				}
 				return "Searching the catalogue: " + query
 			}
 		}
