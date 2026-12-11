@@ -24,9 +24,12 @@ const (
 	ChunkVectorReady       ChunkVectorPhase = "ready"
 	chunkVectorPrefix                       = "title-newline-text/v1"
 	chunkVectorMarker                       = "(m:GkgMeta {id:'chunk_vectors'})"
-	chunkVectorMeta                         = "MATCH " + chunkVectorMarker
 	chunkIndexName                          = "chunk_vec"
 )
+
+// Project the marker with WITH m before a separate MATCH. Memgraph can
+// otherwise plan a hash join that drops valid rows from independent patterns.
+const chunkVectorMeta = "MATCH " + chunkVectorMarker
 
 type ChunkVectorState struct {
 	Space, TargetGeneration, IndexedGeneration string

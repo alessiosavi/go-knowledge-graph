@@ -64,6 +64,7 @@ func (s *Store) ChunkDenseEligible(ctx context.Context, override *bool, space st
 		params, filters := s.chunkReadParams(scope, w)
 		rows, err := s.runRead(ctx, chunkVectorMeta+`
 WHERE `+chunkReadable+`
+WITH m
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE `+filters+`
 RETURN ch.id AS id LIMIT 1`, params)

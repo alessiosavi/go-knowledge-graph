@@ -66,6 +66,7 @@ func (s *Store) PendingChunkVectors(ctx context.Context, generation, after strin
 	params["after"], params["limit"] = after, limit
 	rows, err := s.runRead(ctx, chunkVectorMeta+`
 WHERE `+chunkWritable+`
+WITH m
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE ch.id > $after AND `+chunkEligible+` AND NOT (`+chunkIndexed+`) AND NOT (`+chunkParked+`)
 RETURN `+chunkInputColumns+` ORDER BY id LIMIT $limit`, params)
@@ -234,6 +235,7 @@ func (s *Store) ClearChunkVectorBatch(ctx context.Context, generation string, li
 	err := s.runChunkInputMutation(ctx, func(tx neo4j.ManagedTransaction) error {
 		rows, err := txRows(ctx, tx, chunkVectorMeta+`
 WHERE m.phase='clearing' AND m.target_generation=$generation
+WITH m
 MATCH (ch:Chunk)
 WHERE `+chunkHasVectorState+`
 WITH ch LIMIT $limit
@@ -252,6 +254,7 @@ func (s *Store) ChunkVectorStats(ctx context.Context, generation string) (ChunkV
 }
 
 const chunkStatsQuery = chunkVectorMeta + `
+WITH m
 MATCH (d:Document)-[:HAS_CHUNK]->(ch:Chunk)
 WHERE ` + chunkEligible + `
 WITH CASE WHEN ` + chunkIndexed + ` THEN 1 ELSE 0 END AS embedded,
