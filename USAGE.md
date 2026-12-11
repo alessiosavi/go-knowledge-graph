@@ -802,10 +802,24 @@ to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 (`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
 
 `instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
-(the default), gkg adds the caller instructions after its answering policy.
-With `"replace"`, the caller supplies the answering policy. Fixed tool,
-marker, read-only and domain rules take precedence in both modes, including
-the final turn after a tool budget is reached.
+(the default), gkg adds caller instructions after its prose defaults. With
+`"replace"`, the caller instructions take the place of those defaults, which
+are the language of the shopper's question and GitHub-flavoured Markdown
+without raw HTML. In either mode, callers can set the language, tone, prose
+length and format, supply a domain persona and add business rules such as
+omitting prices.
+
+Fixed read-only, scope, tool, evidence and marker rules take precedence in both
+modes. The agent searches and opens candidate products when the tool budget
+allows, grounds the answer in the evidence and identifies gaps. For general
+recommendations, it selects every fitting product it opened up to the effective
+`max_products` unless the shopper asks for a specific count. The marker rules
+also govern named comparisons and exclusions. The model places each product
+marker immediately after the product name regardless of the prose format. The
+API removes markers from `output_text` and returns cards for eligible marked
+products. A requested length limit applies only to the prose. The budget-final
+turn uses the same answer and marker rules with the evidence gathered so far
+and has no tools.
 
 `products` always contains an array of slim cards with `product_id` and
 `title`. When caller-supplied `context.product_ids` resolve to a returned

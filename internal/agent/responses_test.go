@@ -209,13 +209,13 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					}
 				}
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers.", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
 				}
-				if got := strings.Contains(prompt, "unless the shopper asks for a number of products"); got != (mode == "append") {
-					t.Errorf("turn %d policy present = %v", idx, got)
+				if got := strings.Contains(prompt, "Write the answer in GitHub-flavoured Markdown"); got != (mode == "append") {
+					t.Errorf("turn %d default style present = %v", idx, got)
 				}
 				const wantUser = "Conversation so far (reference only)\n\nNew question:\nFind lamps"
 				if len(msgs) < 2 || msgs[1]["role"] != "user" || msgs[1]["content"] != wantUser ||

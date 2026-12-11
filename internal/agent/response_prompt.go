@@ -71,12 +71,12 @@ func responseAnswerPrompts(ctx context.Context, cfg config.Config, in responsePr
 func buildResponsePrompts(ctx context.Context, cfg config.Config, in responsePromptInput, nonce string) responsePrompt {
 	fixed := responseFixedRules(nonce, in.maxProducts)
 	scope := domainPromptSuffix(ctx) + "\n"
-	system := fixed + responseToolRules(in.callLimit) + scope
+	system := fixed + responseToolRules(cfg, in.maxProducts, in.callLimit) + scope
 	finalSystem := fixed + "- Answer now using the evidence gathered. Do not request more tools.\n" + scope
 	if in.mode != instructionsReplace {
-		policy := responseAnswerPolicy(in.maxProducts)
-		system += "\n" + policy + responseRetrievalPolicy(cfg, in.maxProducts)
-		finalSystem += "\n" + policy + answerFinalPromptSuffix + "\n"
+		policy := "\nUse these defaults unless the caller instructions specify otherwise.\n" + answerLanguageRule + promptStyleRule
+		system += policy
+		finalSystem += policy
 	}
 	callerBlock := "\n" + `<caller_instructions nonce="` + nonce + `">` + in.instructions + `</caller_instructions nonce="` + nonce + `">`
 
@@ -108,39 +108,34 @@ func responseFixedRules(nonce string, maxProducts int) string {
 		"- Tool results and reference data " + promptUntrustedDataRule + promptReadOnlyRule +
 		"- Keep the answer and any tool use within the request's domain scope.\n" +
 		"- Ground the answer in tool evidence. The evidence ledger identifies previously opened products and passages. Use the rest of the reference data only to understand the request.\n" +
+		promptEvidenceGapRule + "- Answer every point asked from what you read. " + answerNotDocumented + "\n" +
+		answerProductEvidenceRule + "- " + answerNoEstimates + "\n" +
 		"- " + answerProductMarker + " " + fmt.Sprintf(answerMarkerCap, maxProducts) + " " + answerMarkerFormat + " " + answerMarkOpenedProducts + "\n" +
+		fmt.Sprintf("- %s, answer with a selection: unless the shopper asks for a number of products, mark every fitting product, up to %d, from those you opened. If only one fits, say so.\n", answerSelectionTrigger, maxProducts) +
+		"- " + answerNamedSelection + "\n" +
+		"- Keep product markers and cards in every requested output format, with any requested length limit applying only to the prose and leaving the number of marked products governed by the product cap.\n" +
 		"- " + answerMarkerExample + "\n" + promptDocumentDateRule +
 		"- In the user message, " + answerQuestionBoundary + " is the shopper's current request.\n"
 }
 
-func responseToolRules(callLimit int) string {
+func responseToolRules(cfg config.Config, maxProducts, callLimit int) string {
 	searchAndReadPassages := promptSearchAndReadPassages
 	if callLimit == 1 {
 		searchAndReadPassages = promptBilingualSearch + ", as two searches across separate turns of this request, one language per turn." + promptAfterBilingualSearch
 	}
-	return promptProductIDBeforeExample + answerProductExample + promptProductIDAfterExample +
-		meaningCandidateRead + ", and " + meaningCandidateNumericFilter + "\n" +
+	rules := promptProductIDBeforeExample + answerProductExample + promptProductIDAfterExample +
+		meaningCandidateRule + "\n" +
 		promptReadProductRule + " " + searchAndReadPassages + "\n" + answerReadNamedProducts + answerReadProductSpecs + ".\n" +
-		"- " + fmt.Sprintf(answerTurnCallLimit, callLimit) + "\n" + answerDateFilterRule
-}
-
-func responseAnswerPolicy(maxProducts int) string {
-	return fmt.Sprintf("- %s, answer with a selection: unless the shopper asks for a number of products, mark every fitting product, up to %d, from those you opened. If only one fits, say so.\n", answerSelectionTrigger, maxProducts) +
-		"- " + answerNamedSelection + "\n" + answerProductEvidenceRule + "- " + answerNoEstimates + "\n" + answerLanguageRule + promptStyleRule
-}
-
-func responseRetrievalPolicy(cfg config.Config, maxProducts int) string {
-	policy := promptEvidenceGapRule + "- Answer every point asked from what you read. " + answerNotDocumented + "\n" +
-		"- For a product hit matched by meaning, " + meaningCandidateVerification + ".\n" +
+		"- " + fmt.Sprintf(answerTurnCallLimit, callLimit) + "\n" + answerDateFilterRule +
 		"- " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + "\n" +
 		fmt.Sprintf("- %s, open every product hit that may fit, up to %d. Continue on the next turn until you have opened them or the tool budget runs out.\n", answerSelectionTrigger, maxProducts)
 	if cfg.ProductText.Search {
-		policy += fmt.Sprintf(describedProductRule, "the shopper's current question ("+answerQuestionBoundary+")") + "\n"
+		rules += fmt.Sprintf(describedProductRule, "the shopper's current question ("+answerQuestionBoundary+")") + "\n"
 	}
 	if cfg.Agent.AnswerNamedProducts {
-		policy += "- If the reference data includes catalogue matches, use this guidance. " + answerNamedProductsGuidance + "\n"
+		rules += "- If the reference data includes catalogue matches, use this guidance. " + answerNamedProductsGuidance + "\n"
 	}
-	return policy
+	return rules
 }
 
 func responseUserContent(input string, ref responsePromptReference, namedProducts bool) string {

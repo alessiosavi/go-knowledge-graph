@@ -2999,12 +2999,23 @@ components:
           $ref: "#/components/schemas/AnswerQuestion/properties/domain"
         instructions:
           type: string
-          description: Up to 32 KiB of UTF-8. Fixed tool, marker, safety and scope rules take precedence.
+          description: Up to 32 KiB of UTF-8. Callers can set language, tone, prose length and format, supply a domain persona and add business rules. Fixed rules take precedence.
         instructions_mode:
           type: string
           enum: [append, replace]
           default: append
-          description: Append adds caller instructions after gkg policy. Replace uses caller instructions in place of gkg policy. Fixed rules apply in both modes.
+          description: >-
+            Append adds caller instructions after gkg's prose defaults. Replace uses caller instructions
+            in place of those defaults, which are the language of the shopper's question and GitHub-flavoured
+            Markdown without raw HTML. Both modes keep fixed read-only, scope, tool, evidence and marker
+            rules. The agent searches and opens candidate products when the tool budget allows, grounds
+            the answer in evidence and identifies gaps. For general recommendations, it selects every
+            fitting opened product up to the effective max_products unless the shopper requests a specific
+            count. Fixed marker rules also govern named comparisons and exclusions. Product markers go
+            immediately after product names in any format. The API removes them from output_text and
+            returns cards for eligible marked products. A requested length limit applies only to the prose.
+            The budget-final turn uses the same answer and marker rules with the evidence gathered so far
+            and has no tools.
         context:
           type: object
           additionalProperties: false

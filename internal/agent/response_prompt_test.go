@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -66,33 +67,54 @@ func TestResponsePromptsInstructionsModes(t *testing.T) {
 				"Request at most 3 get_product calls per turn", "find_products", "list_features", "list_documents",
 				"get_product needs the graph product id, or store plus the full product_id", "chunk_ids", "get_chunks",
 				"document_date_source 'caller'", "since/until",
+				"open every product hit that may fit, up to 2", wantResponseMeaningQuery,
+				"open the product that best matches what they asked", "say whether the value is checked",
 			} {
-				if !strings.Contains(strings.ToLower(system[:callerStart]), strings.ToLower(rule)) {
+				if !strings.Contains(strings.ToLower(system[:fixedEnd]), strings.ToLower(rule)) {
 					t.Errorf("system FIXED missing %q", rule)
 				}
 			}
 			if strings.Count(strings.ToLower(system[:callerStart]), "for numeric limits") != 1 {
 				t.Error("system FIXED must state the numeric limits rule once")
 			}
-			for _, rule := range []string{
-				"every fitting product, up to 2", "say it is not documented", "Do not estimate or round numbers",
-				"Answer in the language", "GitHub-flavoured Markdown", wantResponseMeaningQuery,
-				"open the product that best matches what they asked", "say whether the value is checked",
-			} {
-				pos := strings.Index(system, rule)
-				if mode == instructionsReplace && pos >= 0 || mode != instructionsReplace && (pos <= fixedEnd || pos >= callerStart) {
-					t.Errorf("system POLICY %q in wrong place for mode %q (offset %d)", rule, mode, pos)
+			for _, system := range []string{system, got.finalSystem} {
+				fixed, policy, ok := strings.Cut(system, "Domain scope: catalog (includes subdomains: lighting).")
+				if !ok {
+					t.Fatal("system prompt is missing the domain scope")
 				}
-			}
-			for _, rule := range []string{"every fitting product, up to 2", "Answer in the language", "GitHub-flavoured Markdown", "say it could not be verified"} {
-				if strings.Contains(got.finalSystem, rule) != (mode != instructionsReplace) {
-					t.Errorf("budget-final POLICY %q in wrong mode %q", rule, mode)
+				for _, rule := range []string{
+					"Place each product marker right after its name", "Mark only products you opened",
+					"unless the shopper asks for a number of products, mark every fitting product, up to 2, from those you opened",
+					"Keep product markers and cards in every requested output format",
+					"any requested length limit applying only to the prose",
+					"If the tools cannot answer the question, say so plainly instead of guessing",
+					"Answer every point asked from what you read. If a point is not in what you read, say it is not documented",
+					"products the shopper excludes by name only, without a marker",
+				} {
+					if !strings.Contains(fixed, rule) {
+						t.Errorf("system FIXED missing %q", rule)
+					}
+				}
+				for _, rule := range []string{"Use these defaults unless the caller instructions specify otherwise", "Answer in the language", "GitHub-flavoured Markdown"} {
+					if strings.Contains(fixed, rule) || strings.Contains(policy, rule) != (mode != instructionsReplace) {
+						t.Errorf("system POLICY %q in wrong place for mode %q", rule, mode)
+					}
 				}
 			}
 			if strings.Contains(got.messages[1].Content, answerNamedProductsGuidance) {
 				t.Error("v2 reference data contains named-products policy")
 			}
 		})
+	}
+}
+
+func TestResponseFixedRulesGolden(t *testing.T) {
+	want, err := os.ReadFile("testdata/response_fixed_rules.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := responseFixedRules("0000000000000000", 2); got != string(want) {
+		t.Errorf("fixed rules differ from golden\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
 
@@ -158,11 +180,6 @@ func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
 			_, wantCaller, _ := strings.Cut(got.messages[0].Content, `<caller_instructions nonce="`)
 			if caller == "" || caller != wantCaller {
 				t.Error("budget-final must carry the same caller block and nonce as the initial system prompt")
-			}
-			for _, rule := range []string{"every fitting product, up to 2", "Answer in the language", "say it could not be verified"} {
-				if strings.Contains(rules, rule) != (mode == instructionsAppend) {
-					t.Errorf("budget-final answer policy %q in wrong mode %q", rule, mode)
-				}
 			}
 		})
 	}

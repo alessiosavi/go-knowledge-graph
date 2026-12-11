@@ -149,7 +149,8 @@ func TestResponsesStateJourneysJ4J5(t *testing.T) {
 	stub.srv.Close()
 	system := requestMessages(t, stub.requests[0])[0]["content"].(string)
 	if !strings.Contains(system, "Use one sentence.") || !strings.Contains(system, "These rules always apply") ||
-		strings.Contains(system, responseAnswerPolicy(10)) {
+		!strings.Contains(system, "mark every fitting product, up to 10") ||
+		strings.Contains(system, answerLanguageRule) || strings.Contains(system, promptStyleRule) {
 		t.Fatalf("wrong replace prompt: %s", system)
 	}
 	ctx := t.Context()
