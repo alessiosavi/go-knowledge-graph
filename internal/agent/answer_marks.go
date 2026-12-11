@@ -115,12 +115,19 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 				} else if nextOpen < 0 || nextOpen > closeAt {
 					// A group closes at its own "]]"; a later group's close leaves it unterminated.
 					end := pos + closeAt
-					tokens := strings.FieldsFuncSeq(content[pos:end], markSeparator)
+					group := content[pos:end]
+					if strict {
+						group = stripMarkerLabels(group)
+					}
+					tokens := strings.FieldsFuncSeq(group, markSeparator)
 					pos = end + 2
 					if strict && !validResponseMarkerGroup(tokens) {
 						continue
 					}
 					for token := range tokens {
+						if strict {
+							token = responseMarkerID(token, seen)
+						}
 						if !cite(token, alternative) {
 							result.NotReturned++
 						}
@@ -164,6 +171,35 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 	result.Products = result.Products[:min(len(result.Products), maxProducts)]
 	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
 	return result
+}
+
+// stripMarkerLabels drops a "|name" label after each id of a marker group, as
+// in [[id|name]]; the label runs to the next comma and may hold spaces.
+func stripMarkerLabels(group string) string {
+	if !strings.Contains(group, "|") {
+		return group
+	}
+	items := strings.Split(group, ",")
+	for i, item := range items {
+		items[i], _, _ = strings.Cut(item, "|")
+	}
+	return strings.Join(items, ",")
+}
+
+// responseMarkerID maps a marker token to an id the tools returned. Models put a
+// store before a graph id or copy a placeholder store before a product_id, so the
+// longest ':'-separated suffix the tools returned is the id; a token no suffix
+// resolves stays as written.
+func responseMarkerID(token string, seen *seenIndex) string {
+	for id := token; ; {
+		if _, ok := seen.Product(id); ok || seen.Chunk(id) {
+			return id
+		}
+		var found bool
+		if _, id, found = strings.Cut(id, ":"); !found {
+			return token
+		}
+	}
 }
 
 func validResponseMarkerGroup(tokens iter.Seq[string]) bool {

@@ -251,6 +251,32 @@ func TestResponseMarksGrammar(t *testing.T) {
 	}
 }
 
+func TestResponseMarksModelVariants(t *testing.T) {
+	const graphA = "5d95ba070428d5b1d4938b9078f0bd8d"
+	const graphB = "9649747e0d762784b439076eb6c1779e"
+	const graphC = "ddc2d3cf1df518b4cbb3fa443b997cf4"
+	const graphD = "b045f6e6b27adf0828d0f58b396432c0"
+	const unseen = "00000000000000000000000000000000"
+	seen := newSeenIndex()
+	seen.addProduct(graphA, "dentalica.com:5")
+	seen.addProduct(graphB, "dentalica.com:6919")
+	seen.addProduct(graphC, "dentalica.com:4611686018427388028")
+	seen.addProduct(graphD, "dentalica.com:4611686018427388007")
+	// Shapes seen live on gkg-gcp (2026-12-11): a store before a graph id, the
+	// prompt's placeholder store before a product_id, and a label inside the brackets.
+	input := "A [[dentalica.com:" + graphA + "]], B [[shop.example:dentalica.com:6919]], " +
+		"C [[dentalica.com:4611686018427388028|Sonda]], D [[dentalica.com:4611686018427388007|Explorer Sonde 2]], " +
+		"E [[dentalica.com:" + unseen + "]]."
+	marks := resolveResponseMarks(input, seen, config.MaxAnswerProducts)
+	want := []string{"dentalica.com:5", "dentalica.com:6919", "dentalica.com:4611686018427388028", "dentalica.com:4611686018427388007"}
+	if !slices.Equal(marks.Products, want) || marks.NotReturned != 1 {
+		t.Fatalf("marks = %+v, want products %v and one unseen marker", marks, want)
+	}
+	if got, wantSummary := marks.summary(input), "A, B, C, D, E."; got != wantSummary {
+		t.Errorf("summary = %q, want %q", got, wantSummary)
+	}
+}
+
 func TestResolveAlternativeMarks(t *testing.T) {
 	seen := newSeenIndex()
 	seen.addProduct("graph1", "shop.example:1")
