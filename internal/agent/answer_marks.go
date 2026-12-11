@@ -115,16 +115,8 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 				} else if nextOpen < 0 || nextOpen > closeAt {
 					// A group closes at its own "]]"; a later group's close leaves it unterminated.
 					end := pos + closeAt
-					group := content[pos:end]
+					tokens := strings.FieldsFuncSeq(content[pos:end], markSeparator)
 					pos = end + 2
-					if strict {
-						if id, ok := recoverResponseMarker(group, seen); ok {
-							cite(id, alternative)
-							result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
-							continue
-						}
-					}
-					tokens := strings.FieldsFuncSeq(group, markSeparator)
 					if strict && !validResponseMarkerGroup(tokens) {
 						continue
 					}
@@ -172,46 +164,6 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 	result.Products = result.Products[:min(len(result.Products), maxProducts)]
 	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
 	return result
-}
-
-// recoverResponseMarker resolves a one-id group in two shapes models write that
-// the strict grammar drops: an id followed by a "|name" label without brackets
-// or commas, and a graph id prefixed with its own product's store. It applies
-// only when the id resolves; an exact id is left to the normal path.
-func recoverResponseMarker(group string, seen *seenIndex) (string, bool) {
-	id := strings.TrimSpace(group)
-	if seenMarker(id, seen) {
-		return "", false
-	}
-	if before, label, found := strings.Cut(id, "|"); found {
-		if strings.ContainsAny(label, "[],") {
-			return "", false
-		}
-		id = strings.TrimSpace(before)
-	}
-	if id == "" || strings.ContainsFunc(id, markSeparator) {
-		return "", false
-	}
-	if seenMarker(id, seen) {
-		return id, true
-	}
-	store, graphID, found := strings.Cut(id, ":")
-	if !found || !responseGraphProductID.MatchString(graphID) {
-		return "", false
-	}
-	product, ok := seen.Product(graphID)
-	if !ok {
-		return "", false
-	}
-	if owner, err := productobs.ProductStoreFromID(product); err != nil || owner != store {
-		return "", false
-	}
-	return graphID, true
-}
-
-func seenMarker(id string, seen *seenIndex) bool {
-	_, ok := seen.Product(id)
-	return ok || seen.Chunk(id)
 }
 
 func validResponseMarkerGroup(tokens iter.Seq[string]) bool {
@@ -270,8 +222,6 @@ const answerGraphMarkerPattern = `[[:xdigit:]]{32}(?:-c[0-9]+)?`
 var (
 	standaloneAnswerID    = regexp.MustCompile(answerGraphMarkerPattern)
 	responseGraphMarkerID = regexp.MustCompile(`^` + answerGraphMarkerPattern + `$`)
-	// A graph product id: a graph marker without the chunk suffix.
-	responseGraphProductID = regexp.MustCompile(`^[[:xdigit:]]{32}$`)
 )
 
 func (m markResult) summary(text string) string {
