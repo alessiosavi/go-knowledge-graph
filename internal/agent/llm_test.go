@@ -374,6 +374,43 @@ func TestChatStreamAssemblesFragmentedToolCalls(t *testing.T) {
 	}
 }
 
+// sseToolWhole is one complete tool call in one frame without an index, the
+// shape Gemini's OpenAI-compatible stream uses for parallel calls.
+func sseToolWhole(id, name, args string) string {
+	call := map[string]any{"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": args}}
+	return sseDelta(map[string]any{"tool_calls": []map[string]any{call}}, "")
+}
+
+func TestChatStreamSplitsParallelToolCallsWithoutIndex(t *testing.T) {
+	stub := newLLMStub(t).withStream(
+		sseToolWhole("call_a", "get_product", `{"id":"a1"}`),
+		sseToolWhole("call_b", "get_product", `{"id":"b2"}`),
+		sseToolWhole("call_c", "search", `{"query":"c3"}`),
+		sseFinish("stop"),
+		sseDone,
+	)
+	c := testClient(t, stub.srv.URL)
+
+	reply, err := c.chatStream(context.Background(), chatRequest{Messages: []chatMessage{{Role: "user", Content: "hi"}}}, nil)
+	if err != nil {
+		t.Fatalf("chatStream: %v", err)
+	}
+	want := []struct{ id, name, args string }{
+		{"call_a", "get_product", `{"id":"a1"}`},
+		{"call_b", "get_product", `{"id":"b2"}`},
+		{"call_c", "search", `{"query":"c3"}`},
+	}
+	if len(reply.ToolCalls) != len(want) {
+		t.Fatalf("ToolCalls = %+v, want %d separate calls", reply.ToolCalls, len(want))
+	}
+	for i, w := range want {
+		got := reply.ToolCalls[i]
+		if got.ID != w.id || got.Function.Name != w.name || got.Function.Arguments != w.args {
+			t.Errorf("call %d = %+v, want %s/%s/%s", i, got, w.id, w.name, w.args)
+		}
+	}
+}
+
 func TestChatStreamErrorFrameClassified(t *testing.T) {
 	stub := newLLMStub(t).withStream(sseError("boom"))
 	c := testClient(t, stub.srv.URL)
