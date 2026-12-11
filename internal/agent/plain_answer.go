@@ -12,11 +12,12 @@ import (
 	"github.com/yuin/goldmark/v2/text"
 )
 
+// plainGraphID matches a graph or document id (32 lowercase hex).
+var plainGraphID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // plainAnswerIDs takes IDs from the evidence for this ask. Plain Ask has no
 // separate ID-bearing request fields. Free text such as a query, title, SKU
 // or feature key does not establish an internal identifier.
-var plainGraphID = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
 func plainAnswerIDs(evidence []EvidenceItem) map[string]bool {
 	ids := make(map[string]bool)
 	for _, item := range evidence {
