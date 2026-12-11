@@ -35,6 +35,7 @@ type deprecatedRouteRecorder struct {
 type deprecatedRouteState struct {
 	pending   graph.DeprecatedRouteUsage
 	lastWrite time.Time
+	writing   bool
 }
 
 func (s *deprecatedRouteState) add(batch graph.DeprecatedRouteUsage) {
@@ -68,12 +69,13 @@ func (d *deprecatedRouteRecorder) record(route string) {
 	}
 	now := d.now()
 	state.add(graph.DeprecatedRouteUsage{Count: 1, LastCallAt: now.UTC()})
-	if !state.lastWrite.IsZero() && now.Sub(state.lastWrite) < time.Minute {
+	if state.writing || (!state.lastWrite.IsZero() && now.Sub(state.lastWrite) < time.Minute) {
 		d.mu.Unlock()
 		return
 	}
 	pending := state.pending
 	state.pending = graph.DeprecatedRouteUsage{}
+	state.writing = true
 	d.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), deprecatedRouteIO)
@@ -81,6 +83,7 @@ func (d *deprecatedRouteRecorder) record(route string) {
 	cancel()
 
 	d.mu.Lock()
+	state.writing = false
 	if err == nil {
 		state.lastWrite = d.now()
 		d.mu.Unlock()

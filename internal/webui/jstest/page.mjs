@@ -96,13 +96,13 @@ export function deepText(node) {
   return node.textContent + node.children.map(deepText).join("");
 }
 
-export function holdJSONReply(page, path) {
+export function holdTextReply(page, path) {
   let sendBody;
   let bodyRequested = false;
   const body = new Promise((resolve) => { sendBody = resolve; });
-  // Once fetch returns the response, the test controls when JSON parsing finishes.
+  // Once fetch returns the response, the test controls when the body arrives.
   const response = Object.assign(new Response(), {
-    json() {
+    text() {
       bodyRequested = true;
       return body;
     },
@@ -193,6 +193,7 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
         ok: status === 200,
         headers: new Headers({ "Content-Type": "application/json", "WWW-Authenticate": challenge || "" }),
         json: async () => reply ?? {},
+        text: async () => JSON.stringify(reply ?? {}),
       };
     },
   });

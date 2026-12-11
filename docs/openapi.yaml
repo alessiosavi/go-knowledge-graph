@@ -1339,7 +1339,8 @@ paths:
       summary: Get a structured answer for a domain
       description: |
         Deprecated since 2026-12-11. Use POST /v1/agent/responses.
-        Replies from gkg carry Deprecation and a successor-version Link header.
+        After authentication, replies from the /v1/agent/answer handler carry
+        Deprecation and a successor-version Link header.
         Runs the read-only agent for an existing domain. A parent domain
         includes its subdomains for typed graph reads. The summary is
         unverified model text. Cards and passages contain graph facts and
@@ -1378,16 +1379,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "401":
-          description: Missing or invalid bearer token directly to gkg. The edge challenges for Basic login before proxying.
-          headers:
-            Deprecation:
-              $ref: "#/components/headers/AnswerDeprecation"
-            Link:
-              $ref: "#/components/headers/AnswerSuccessor"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/Unauthorized"
         "413":
           description: JSON body exceeds 1 MiB (error body_too_large).
           headers: *legacyAnswerHeaders
@@ -1630,7 +1622,8 @@ paths:
       summary: Ask the agent with Server-Sent Events
       description: |
         Send Accept: text/event-stream to POST /v1/agent/ask for new callers.
-        This route sends Deprecation and a successor-version Link header.
+        After authentication, replies from the /v1/agent/ask/stream handler carry
+        Deprecation and a successor-version Link header.
         Same question and limits as /v1/agent/ask. Disabled-agent and request
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
