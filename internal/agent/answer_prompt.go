@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
-	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 const answerProductExample = "shop.example:123"
@@ -63,32 +62,18 @@ const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNa
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
 const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents."
 
-func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, answer *answerLoopState, callLimit int) ([]chatMessage, string, error) {
+func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, answer *answerLoopState, callLimit int) ([]chatMessage, string) {
 	var catalogue string
 	if s.cfg.Agent.AnswerNamedProducts {
-		var candidates []graph.Product
-		catalogue, candidates = s.answerNamedProducts(ctx, question)
-		if answer.responses == nil {
-			answer.Seen.recordProducts(candidates)
-		}
-	}
-	if response := answer.responses; response != nil {
-		ref, err := s.responseReference(ctx, answer, catalogue)
-		if err != nil {
-			return nil, "", fmt.Errorf("%w: %w", errAnswerGraphRead, err)
-		}
-		prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{
-			input: question, instructions: response.instructions, mode: response.instructionsMode,
-			maxProducts: answer.maxProducts, callLimit: callLimit,
-			reference: ref,
-		})
-		return prompt.messages, prompt.finalSystem, err
+		prompt, candidates := s.answerNamedProducts(ctx, question)
+		catalogue = prompt
+		answer.Seen.recordProducts(candidates)
 	}
 	system, final := configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
 	return []chatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: answerUserContent(question, answer.conversation, catalogue)},
-	}, final, nil
+	}, final
 }
 
 func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int) (string, string) {

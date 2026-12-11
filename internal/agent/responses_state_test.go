@@ -705,7 +705,7 @@ func TestResponseReplayBatchesPassageReads(t *testing.T) {
 	seen := newSeenIndex()
 	ref := responsePromptReference{}
 	c := &responseConversation{parent: &conversation.Replay{Turns: turns}}
-	if err := s.rehydrateResponse(ctx, &answerLoopState{Seen: seen}, c, &ref); err != nil {
+	if err := s.rehydrateResponse(ctx, &answerLoopState{Seen: seen}, c, *c.parent, &ref); err != nil {
 		t.Fatal(err)
 	}
 	if store.documentReads != 1 || store.textReads != 1 || store.pointReads != 0 {

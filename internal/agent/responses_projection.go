@@ -87,20 +87,26 @@ type responseResult struct {
 	Complete     *bool              `json:"complete,omitempty"`
 }
 
+func responseStatus(answer AnswerResponse) string {
+	if answer.Complete {
+		return "completed"
+	}
+	if slices.Contains(answer.Warnings, string(outcomeTruncated)) {
+		return "incomplete"
+	}
+	return "failed"
+}
+
 func projectResponse(answer AnswerResponse, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
 	out := responseResult{
 		Contract: "gkg-answer/2", ID: id, Object: "agent.response", CreatedAt: createdAt,
-		Status: "completed", Domain: answer.Domain, ConversationID: conversationID, OutputText: answer.Summary,
+		Status: responseStatus(answer), Domain: answer.Domain, ConversationID: conversationID, OutputText: answer.Summary,
 		Products: make([]responseProduct, 0, len(answer.Products)), Warnings: answer.Warnings,
 	}
 	stored := false
 	out.Stored = &stored
-	if !answer.Complete {
-		if slices.Contains(answer.Warnings, "truncated") {
-			out.Status = "incomplete"
-		} else {
-			out.Status, out.OutputText = "failed", ""
-		}
+	if out.Status == "failed" {
+		out.OutputText = ""
 	}
 	if includes["usage"] && run.usage != nil {
 		usage := *run.usage

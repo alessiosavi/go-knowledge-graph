@@ -869,6 +869,34 @@ creates with the same parent make separate branches in the same
 `conversation_id`. The first turn selects the optional `user` key, which
 continuations inherit. A supplied key on a continuation must match.
 
+Responses estimates input tokens before each model call from the rendered
+request, including tool definitions and results. The estimate starts at three
+bytes per token. For requests of at least 8 KiB, it keeps a per-model median
+of up to 16 reported samples, each limited to 3–4.5 bytes per token. The input
+ceiling is `GKG_AGENT_COMPACT_TOKENS` (default 256,000).
+Set `GKG_AGENT_CONTEXT_WINDOW_TOKENS` to the endpoint's context window when
+known. The input ceiling then also accounts for 1,024 tokens of headroom and
+`GKG_AGENT_MAX_TOKENS` (8,000 tokens when unset). Responses sends the reserved
+output limit on answer and final turns. A window of 0 uses the compaction
+ceiling alone. The YAML keys are `agent.compact_tokens` and
+`agent.context_window_tokens`.
+
+If a model turn would exceed the ceiling, the agent stops tool execution and
+tries a final answer with the conversation and the tool rounds that fit.
+When replay prevents even the tools-less final request from fitting, or exceeds
+the SQLite replay read budget, the agent summarizes it in up to eight
+oldest-first windows. Compaction leaves about 30% of the request deadline for
+the answer. The summary uses up to 8,000 output tokens and carries scoped
+evidence and the latest ordered cards. A saved continuation stores the
+checkpoint on its new branch. Summarizer tokens count toward `usage`, and
+agent logs identify each compaction window. A continuation returns
+`502 compaction_failed` if replay is needed and the compacted final request
+still cannot fit or compaction cannot finish within its limits. A compacted
+continuation whose final answer fails or is empty returns `502 agent_error`
+and stores nothing (no new record, no checkpoint), so the caller can retry
+from the same `previous_response_id`; an uncompacted turn with no answer keeps
+returning `200` with `status: failed`.
+
 - `GET /v1/agent/responses/{id}` returns the stored snapshot. Repeat
   `include` in the query, for example `?include=products.details&include=passages`.
   The same includes yield the same body as the create even after graph changes.

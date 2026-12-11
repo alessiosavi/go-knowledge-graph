@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,9 +20,14 @@ import (
 
 type responseConversation struct {
 	id, user, requestedUser string
+	previousID              string
 	access                  conversation.Access
 	save                    bool
 	parent                  *conversation.Replay
+	paged                   bool
+	nextReplayPage          conversation.ReplayCursor
+	started                 time.Time
+	checkpoint              *conversation.Checkpoint
 	requested               []string
 }
 
@@ -55,9 +61,10 @@ func rejectUnattestedResponseCaller(w http.ResponseWriter) error {
 	return errAskRejected
 }
 
-func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState) error {
+func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState, started time.Time) error {
 	c := &responseConversation{
-		user: req.userKey, requestedUser: req.userKey, access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false",
+		user: req.userKey, requestedUser: req.userKey, previousID: req.previousID,
+		access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false", started: started,
 	}
 	if req.previousID == "" {
 		c.id = obs.NewConversationID()
@@ -68,6 +75,24 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 		}
 	} else {
 		replay, err := s.conversations.Replay(ctx, c.access, req.previousID)
+		if errors.Is(err, conversation.ErrReplayLimit) {
+			pageCtx, cancel := c.compactionContext(ctx)
+			page, pageErr := s.conversations.ReplayPage(pageCtx, c.access, req.previousID, conversation.ReplayCursor{})
+			deadlineReached := compactionDeadlineReached(ctx, pageCtx)
+			cancel()
+			if deadlineReached {
+				return s.writeAnswerRunError(w, ctx, fmt.Errorf("%w: %w", errCompactionFailed, errCompactionTimeBudget))
+			}
+			if errors.Is(pageErr, conversation.ErrReplayLimit) && page.Head.ConversationID != "" {
+				// Authorize the returned scope before reporting an oversized turn.
+				pageErr = nil
+			}
+			replay, err = page.Replay, pageErr
+			c.paged, c.nextReplayPage = true, page.Next
+		}
+		if errors.Is(err, conversation.ErrReplayLimit) {
+			return s.writeAnswerRunError(w, ctx, errCompactionFailed)
+		}
 		if err != nil {
 			return writeConversationError(w, ctx, err)
 		}
@@ -84,6 +109,9 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 	if c == nil {
 		return writeJSON(w, http.StatusOK, projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
 			result.requested, result.resolved, includes, run))
+	}
+	if c.checkpoint != nil && responseStatus(result.answer) == "failed" {
+		return s.writeAnswerRunError(w, ctx, errors.New("compacted continuation returned no answer"))
 	}
 	if c.save {
 		out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, allResponseIncludes, run)
@@ -137,7 +165,7 @@ func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult
 		ID: askID, ConversationID: c.id, PreviousID: req.previousID,
 		Access: c.access, User: c.user, StartedAt: started, CreatedAt: started,
 		Model: s.llm.model, InstructionsMode: string(mode), InstructionsSHA256: hex.EncodeToString(digest[:]),
-		AuthorizationScope: result.scope, Rendered: rendered,
+		AuthorizationScope: result.scope, Rendered: rendered, Checkpoint: c.checkpoint,
 		Turn: conversation.Turn{Input: req.Input, Output: output},
 	}
 	if s.cfg.Agent.Log == config.AgentLogFull {

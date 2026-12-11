@@ -312,6 +312,15 @@ func (m *Memory) Replay(ctx context.Context, access Access, id string) (Replay, 
 	return replay, nil
 }
 
+func (m *Memory) ReplayPage(ctx context.Context, access Access, id string, after ReplayCursor) (ReplayPage, error) {
+	if after != (ReplayCursor{}) {
+		return ReplayPage{}, ErrConflict
+	}
+	// The memory adapter already caps the size of the whole store.
+	replay, err := m.Replay(ctx, access, id)
+	return ReplayPage{Replay: replay}, err
+}
+
 func (m *Memory) Touch(ctx context.Context, access Access, id string) error {
 	if err := m.lock(ctx, OpTouch); err != nil {
 		return err

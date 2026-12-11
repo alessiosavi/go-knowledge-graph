@@ -1335,6 +1335,8 @@ paths:
         earlier response in the same caller and domain scope. Sibling
         continuations form independent branches. The default is to store the
         response when state is enabled.
+        Long replays are summarized before the answer. A stored continuation
+        that compacts its replay carries a checkpoint for its own branch.
         Requires GKG_AGENT_ENABLED and GKG_AGENT_ANSWER_ENABLED. Uses the same
         bearer policy, 1 MiB request limit and deadline as /v1/agent/answer.
         Every reply from gkg carries X-Gkg-Ask-Id. For a successful HTTP request
@@ -1406,7 +1408,12 @@ paths:
         "501":
           $ref: "#/components/responses/AgentDisabled"
         "502":
-          description: Provider, agent, credential, graph hydration or conversation storage failure.
+          description: |
+            Provider, agent, credential, graph hydration or conversation storage failure.
+            compaction_failed means the replay could not be summarized within budget
+            or the tools-less final request was still too large after compaction.
+            agent_error on a compacted continuation means its final answer failed or
+            was empty; nothing was stored and the same previous_response_id can be retried.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"

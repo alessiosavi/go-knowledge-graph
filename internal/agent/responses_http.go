@@ -126,7 +126,7 @@ func (s *Server) ResponsesHandler() http.Handler {
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()
 			if !unattested {
-				if err := s.prepareResponseConversation(w, ctx, req, &state); err != nil {
+				if err := s.prepareResponseConversation(w, ctx, req, &state, started); err != nil {
 					return err
 				}
 			}

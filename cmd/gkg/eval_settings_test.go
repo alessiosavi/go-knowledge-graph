@@ -25,7 +25,7 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	assertSettingsKeys(t, proj["judge"].(map[string]any), "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_effort", "prompt_version", "prompt_sha256")
 	agentFields := proj["agent"].(map[string]any)
 	assertSettingsKeys(t, agentFields, "auth", "base_url", "model", "temperature", "max_tokens", "reasoning_efforts", "stream", "max_steps",
-		"timeout_s", "context_budget_kb", "top_k_enabled", "search_products", "answer_max_products", "max_calls_per_step", "parallel_tools", "system_prompt_sha256")
+		"timeout_s", "context_budget_kb", "compact_tokens", "context_window_tokens", "top_k_enabled", "search_products", "answer_max_products", "max_calls_per_step", "parallel_tools", "system_prompt_sha256")
 	if agentFields["answer_max_products"] != float64(10) || agentFields["max_calls_per_step"] != float64(16) {
 		t.Errorf("projected agent limits = %v and %v, want 10 and 16", agentFields["answer_max_products"], agentFields["max_calls_per_step"])
 	}
@@ -159,6 +159,8 @@ func TestEvalSettingsHashChangesWithProjectedFields(t *testing.T) {
 		{"agent.max_steps", "GKG_AGENT_MAX_STEPS", "7"},
 		{"agent.timeout_s", "GKG_AGENT_TIMEOUT_S", "73"},
 		{"agent.context_budget_kb", "GKG_AGENT_CONTEXT_BUDGET_KB", "777"},
+		{"agent.compact_tokens", "GKG_AGENT_COMPACT_TOKENS", "64000"},
+		{"agent.context_window_tokens", "GKG_AGENT_CONTEXT_WINDOW_TOKENS", "128000"},
 		{"agent.top_k_enabled", "GKG_AGENT_TOP_K_ENABLED", "true"},
 		{"agent.search_products", "GKG_AGENT_SEARCH_PRODUCTS", "5"},
 		{"agent.answer_max_products", "GKG_AGENT_ANSWER_MAX_PRODUCTS", "3"},

@@ -9,23 +9,6 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 )
 
-func (s *Server) responseReference(ctx context.Context, answer *answerLoopState, catalogue string) (responsePromptReference, error) {
-	ref := responsePromptReference{context: answer.conversation, catalogue: catalogue}
-	if c := answer.responses.conversation; c != nil {
-		if c.parent != nil {
-			if err := s.rehydrateResponse(ctx, answer, c, &ref); err != nil {
-				return responsePromptReference{}, err
-			}
-		}
-		if c.save {
-			// Start collecting this ask's evidence after loading the parent's.
-			answer.Seen.observedProducts = make(map[string]struct{})
-			answer.Seen.observedChunks = make(map[string]string)
-		}
-	}
-	return ref, nil
-}
-
 type replayLedger struct {
 	productIDs  []string
 	aliases     map[string][]string
@@ -64,16 +47,19 @@ func (l *replayLedger) addProduct(id string) {
 	}
 }
 
-func (s *Server) rehydrateResponse(ctx context.Context, answer *answerLoopState, c *responseConversation, ref *responsePromptReference) error {
+func (s *Server) rehydrateResponse(ctx context.Context, answer *answerLoopState, c *responseConversation, replay conversation.Replay, ref *responsePromptReference) error {
 	ledger := replayLedger{
 		aliases: make(map[string][]string), documentIDs: make(map[string]string), citedChunks: make(map[string]bool),
 	}
-	if cp := c.parent.Checkpoint; cp != nil {
+	if cp := replay.Checkpoint; cp != nil {
 		ref.checkpointSummary = cp.Summary
 		ref.cardOrders = append(ref.cardOrders, cp.Cards)
 		ledger.add(cp.Evidence)
+		for _, product := range cp.Evidence.Products {
+			c.requested = append(c.requested, product.Aliases...)
+		}
 	}
-	for _, turn := range c.parent.Turns {
+	for _, turn := range replay.Turns {
 		ref.replayedTurns = append(ref.replayedTurns, turn.History...)
 		ref.replayedTurns = append(ref.replayedTurns,
 			HistoryTurn{Role: "user", Text: turn.Input},
@@ -82,26 +68,46 @@ func (s *Server) rehydrateResponse(ctx context.Context, answer *answerLoopState,
 		ref.cardOrders = append(ref.cardOrders, turn.Cards)
 		ledger.add(turn.Evidence)
 	}
-	if err := s.rehydrateProducts(ctx, answer, c, ref, ledger); err != nil {
+	if err := s.rehydrateProducts(ctx, answer, c, replay, ref, ledger); err != nil {
 		return err
 	}
 	return s.rehydratePassages(ctx, answer.Seen, ref, ledger)
 }
 
-func (s *Server) rehydrateProducts(ctx context.Context, answer *answerLoopState, c *responseConversation, ref *responsePromptReference, ledger replayLedger) error {
-	if len(ledger.productIDs) == 0 {
-		ref.cardOrders = nil
-		return nil
-	}
+func (s *Server) rehydrateProducts(ctx context.Context, answer *answerLoopState, c *responseConversation, replay conversation.Replay, ref *responsePromptReference, ledger replayLedger) error {
 	ids := slices.Clone(ledger.productIDs)
 	for _, id := range ledger.productIDs {
 		ids = append(ids, ledger.aliases[id]...)
 	}
-	cards, err := s.store.ProductCards(ctx, c.access.Domain, ids, 0)
+	if len(ids) != 0 {
+		if err := s.loadReplayProducts(ctx, answer, c.access.Domain, ref, ledger, ids); err != nil {
+			return err
+		}
+	}
+	if len(ids) == 0 && len(answer.Seen.products) == 0 {
+		ref.cardOrders = nil
+	}
+	for i, order := range ref.cardOrders {
+		// Keep original positions when a product is no longer available.
+		order = slices.Clone(order)
+		for j, id := range order {
+			if _, valid := answer.Seen.Product(id); !valid {
+				order[j] = ""
+			}
+		}
+		ref.cardOrders[i] = order
+	}
+	for _, turn := range replay.Turns {
+		c.requested = append(c.requested, turn.ContextProductIDs...)
+	}
+	return nil
+}
+
+func (s *Server) loadReplayProducts(ctx context.Context, answer *answerLoopState, domain string, ref *responsePromptReference, ledger replayLedger, ids []string) error {
+	cards, err := s.store.ProductCards(ctx, domain, ids, 0)
 	if err != nil {
 		return err
 	}
-	validAliases := make(map[string]bool)
 	for _, id := range ledger.productIDs {
 		card, found := cards.Cards[id]
 		if !found || !slices.Contains(answer.stores, card.Store) {
@@ -113,37 +119,9 @@ func (s *Server) rehydrateProducts(ctx context.Context, answer *answerLoopState,
 			if cards.Resolved[alias] == id {
 				product.requestedAliases = append(product.requestedAliases, alias)
 				answer.Seen.addProduct(alias, id)
-				validAliases[alias] = true
 			}
 		}
 		ref.products = append(ref.products, product)
-	}
-	for i, order := range ref.cardOrders {
-		// Keep original positions. A removed product must not change which
-		// card "the second one" refers to.
-		order = slices.Clone(order)
-		for j, id := range order {
-			if _, valid := answer.Seen.Product(id); !valid {
-				order[j] = ""
-			}
-		}
-		ref.cardOrders[i] = order
-	}
-	if cp := c.parent.Checkpoint; cp != nil {
-		for _, product := range cp.Evidence.Products {
-			for _, alias := range product.Aliases {
-				if validAliases[alias] {
-					c.requested = append(c.requested, alias)
-				}
-			}
-		}
-	}
-	for _, turn := range c.parent.Turns {
-		for _, id := range turn.ContextProductIDs {
-			if validAliases[id] {
-				c.requested = append(c.requested, id)
-			}
-		}
 	}
 	return nil
 }
@@ -179,7 +157,7 @@ func (s *Server) rehydratePassages(ctx context.Context, seen *seenIndex, ref *re
 		}
 		text, truncated := chunkread.BoundText(chunk.Text)
 		seen.addExcerpt(id, Excerpt{Tool: "get_chunks", Text: text, Truncated: truncated})
-		ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentTitle: doc.Title})
+		ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentID: doc.DocumentID, documentTitle: doc.Title})
 	}
 	return nil
 }

@@ -189,6 +189,24 @@ func (l *AgentAskLog) ReachContextBudget() {
 	}
 }
 
+// CompactionWindow logs a summarizer turn under its continuation's ask ID.
+func (l *AgentAskLog) CompactionWindow(ctx context.Context, window int, duration time.Duration, summary string, err error) {
+	if !l.enabled() {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("ask_id", l.ID),
+		slog.String("route", l.route),
+		slog.Int("window", window),
+		slog.Int64("duration_ms", duration.Milliseconds()),
+		slog.String("outcome", ToolOutcome(err)),
+	}
+	if l.full && err == nil {
+		attrs = append(attrs, slog.String("summary", l.redact(summary)))
+	}
+	l.logger.LogAttrs(ctx, slog.LevelInfo, "agent compaction window", attrs...)
+}
+
 type AgentToolCall struct {
 	Step, Call      int
 	Tool, Arguments string

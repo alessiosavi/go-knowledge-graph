@@ -215,6 +215,14 @@ func (s *Server) writeAnswerRunError(w http.ResponseWriter, ctx context.Context,
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, errCompactionFailed) {
+		s.warnAnswerFailure(ctx, "agent: conversation compaction failed", "compaction_failed", err)
+		writeError(w, http.StatusBadGateway, "compaction_failed", "conversation could not be compacted within the model input budget")
+		return err
+	}
+	if errors.Is(err, errResponseReplayRead) {
+		return writeConversationError(w, ctx, err)
+	}
 	if errors.Is(err, errAnswerGraphRead) {
 		return writeAnswerReadError(w, ctx, err)
 	}
