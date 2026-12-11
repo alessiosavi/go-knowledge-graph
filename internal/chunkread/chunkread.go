@@ -73,6 +73,18 @@ type DocumentProductLinker interface {
 	DocumentProductLinks(context.Context, []string) (map[string]graph.DocumentProductLinks, error)
 }
 
+// BoundText applies the per-chunk byte limit on a UTF-8 boundary.
+func BoundText(text string) (string, bool) {
+	if len(text) <= ChunkTextCap {
+		return text, false
+	}
+	end := ChunkTextCap
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end], true
+}
+
 // Validate checks request bounds before resolving the domain scope or reading chunks.
 func (req Request) Validate() error {
 	if !req.Scope.All() && !graph.ValidDomain(req.Scope.Root) {
@@ -118,12 +130,8 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 			ID: c.ID, DocID: c.DocID, Seq: c.Seq, Text: c.Text, NeighbourOf: neighbourOf,
 			DocumentDate: c.DocumentDate, DocumentDateSource: c.DocumentDateSource,
 		}
-		if len(item.Text) > ChunkTextCap {
-			end := ChunkTextCap
-			for end > 0 && !utf8.RuneStart(item.Text[end]) {
-				end--
-			}
-			item.Text, item.Truncated = item.Text[:end], true
+		item.Text, item.Truncated = BoundText(item.Text)
+		if item.Truncated {
 			result.Meta.Truncated = append(result.Meta.Truncated, item.ID)
 		}
 		result.Chunks = append(result.Chunks, item)

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
@@ -103,25 +104,35 @@ type answerHTTPResult struct {
 	answer    AnswerResponse
 	requested []string
 	resolved  map[string]string
+	scope     []string
+	context   *AnswerContext
+	seen      *seenIndex
 }
 
 func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerHTTPResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	ctx, stores, conversation, err := s.prepareAnswer(w, ctx, req.Domain, input)
+	var state *responseConversation
+	if response != nil {
+		state = response.conversation
+	}
+	ctx, stores, turnContext, err := s.prepareAnswer(w, ctx, req.Domain, input, state)
 	if err != nil {
 		return answerHTTPResult{}, err
 	}
-	req.Context = conversation
+	req.Context = turnContext
 	run, err := s.runStructuredAnswer(ctx, req, stores, response)
-	if err := writeAnswerRunError(w, ctx, err); err != nil {
+	if err := s.writeAnswerRunError(w, ctx, err); err != nil {
 		return answerHTTPResult{}, err
 	}
-	var result answerHTTPResult
-	if response != nil && conversation != nil {
-		result.requested = conversation.ProductIDs
+	result := answerHTTPResult{scope: requestScope(ctx).Domains, context: turnContext, seen: run.Seen}
+	if response != nil && turnContext != nil {
+		result.requested = turnContext.ProductIDs
 	}
-	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, result.requested, start)
+	if state != nil && len(state.requested) != 0 {
+		result.requested = slices.Concat(state.requested, result.requested)
+	}
+	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, result.requested, state != nil && state.save, start)
 	return result, err
 }
 
@@ -136,7 +147,7 @@ func agentRequestLimit(raw json.RawMessage, field string, cap int) (int, error) 
 	return limit, nil
 }
 
-func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *answerHTTPContext) (context.Context, []string, *AnswerContext, error) {
+func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *answerHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, error) {
 	if s.store == nil {
 		return ctx, nil, nil, writeAnswerReadError(w, ctx, errors.New("graph store is unavailable"))
 	}
@@ -145,10 +156,13 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 		return ctx, nil, nil, err
 	}
 	if !exists {
+		if state != nil && state.parent != nil {
+			return ctx, nil, nil, writeConversationError(w, ctx, conversation.ErrNotFound)
+		}
 		writeError(w, http.StatusBadRequest, "invalid_request", "unknown_domain")
 		return ctx, nil, nil, errAskRejected
 	}
-	conversation, err := input.validate(stores)
+	turnContext, err := input.validate(stores)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
 		return ctx, nil, nil, err
@@ -157,13 +171,22 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 	if err := writeAnswerReadError(w, ctx, err); err != nil {
 		return ctx, nil, nil, err
 	}
-	return withScope(ctx, scope), stores, conversation, nil
+	if state != nil && state.parent != nil {
+		if !responseScopeContains(scope, state.parent.AuthorizationScope) {
+			return ctx, nil, nil, writeConversationError(w, ctx, conversation.ErrNotFound)
+		}
+		if state.requestedUser != "" && state.requestedUser != state.user {
+			writeError(w, http.StatusBadRequest, "invalid_request", "user must match the conversation")
+			return ctx, nil, nil, errAskRejected
+		}
+	}
+	return withScope(ctx, scope), stores, turnContext, nil
 }
 
-func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, requested []string, start time.Time) (AnswerResponse, map[string]string, error) {
+func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, requested []string, capture bool, start time.Time) (AnswerResponse, map[string]string, error) {
 	marks := resolveMarks(run.Text, run.Seen, run.maxProducts)
 	productIDs := slices.Concat(marks.Products, marks.Alternatives)
-	if len(marks.Products) != 0 {
+	if len(marks.Products) != 0 || capture {
 		productIDs = append(productIDs, requested...)
 	}
 	cards, err := s.store.ProductCards(ctx, domain, productIDs, maxAnswerFeatures)
@@ -185,15 +208,18 @@ func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domai
 	return answer, cards.Resolved, nil
 }
 
-func writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
+func (s *Server) writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
 	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
 		return timeout
 	}
 	if err == nil {
 		return nil
 	}
-	slog.WarnContext(ctx, "agent: answer failed", "err", err)
+	if errors.Is(err, errAnswerGraphRead) {
+		return writeAnswerReadError(w, ctx, err)
+	}
 	kind, detail := classifyStreamError(err)
+	s.warnAnswerFailure(ctx, "agent: answer failed", kind, err)
 	writeError(w, http.StatusBadGateway, kind, detail)
 	return err
 }
@@ -257,6 +283,10 @@ func (c *answerHTTPContext) validate(stores []string) (*AnswerContext, error) {
 }
 
 // A graph read can return an unrelated error after its context expires.
+// errAnswerGraphRead marks graph reads that fail inside the agent run (replay
+// rehydration), so they answer like every other graph read on the route.
+var errAnswerGraphRead = errors.New("answer graph read failed")
+
 func writeAnswerReadError(w http.ResponseWriter, ctx context.Context, err error) error {
 	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
 		return timeout

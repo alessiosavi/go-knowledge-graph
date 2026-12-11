@@ -32,10 +32,12 @@ type Link struct {
 }
 
 type seenIndex struct {
-	products map[string]string
-	texts    map[string][]answerCardText
-	excerpts map[string][]Excerpt
-	links    map[string][]Link
+	products         map[string]string
+	texts            map[string][]answerCardText
+	excerpts         map[string][]Excerpt
+	links            map[string][]Link
+	observedProducts map[string]struct{}
+	observedChunks   map[string]string
 }
 
 func newSeenIndex() *seenIndex {
@@ -71,6 +73,9 @@ func (s *seenIndex) KnownIDs() []string {
 func (s *seenIndex) addProduct(id, productID string) {
 	if productID == "" {
 		return
+	}
+	if s.observedProducts != nil {
+		s.observedProducts[productID] = struct{}{}
 	}
 	s.products[productID] = productID
 	if id != "" {
@@ -108,6 +113,13 @@ func (s *seenIndex) addExcerpt(id string, excerpt Excerpt) {
 	s.excerpts[id] = append(s.excerpts[id], excerpt)
 }
 
+func (s *seenIndex) recordExcerpt(id, docID string, excerpt Excerpt) {
+	s.addExcerpt(id, excerpt)
+	if s.observedChunks != nil && id != "" {
+		s.observedChunks[id] = docID
+	}
+}
+
 func (s *seenIndex) addLink(chunkID string, link Link) {
 	if chunkID == "" || link.ProductID == "" {
 		return
@@ -143,7 +155,7 @@ func (s *seenIndex) record(tool string, result any) {
 				}
 			case "chunk":
 				if hit.Snippet != nil {
-					s.addExcerpt(hit.ID, Excerpt{Tool: tool, Text: *hit.Snippet})
+					s.recordExcerpt(hit.ID, hit.DocumentID, Excerpt{Tool: tool, Text: *hit.Snippet})
 				}
 			}
 		}
@@ -184,13 +196,13 @@ func (s *seenIndex) record(tool string, result any) {
 		}
 		if out.ProductMentionFields != nil {
 			for _, mention := range out.Mentions {
-				s.addExcerpt(mention.ChunkID, Excerpt{Tool: tool, Text: mention.Excerpt})
+				s.recordExcerpt(mention.ChunkID, mention.DocID, Excerpt{Tool: tool, Text: mention.Excerpt})
 				s.addLink(mention.ChunkID, Link{ProductID: out.ProductID, Kind: "mention"})
 			}
 		}
 	case chunkread.Result:
 		for _, chunk := range out.Chunks {
-			s.addExcerpt(chunk.ID, Excerpt{Tool: tool, Text: chunk.Text, Truncated: chunk.Truncated})
+			s.recordExcerpt(chunk.ID, chunk.DocID, Excerpt{Tool: tool, Text: chunk.Text, Truncated: chunk.Truncated})
 			if chunk.Products == nil {
 				continue
 			}

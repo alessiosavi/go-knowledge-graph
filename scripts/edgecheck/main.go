@@ -320,14 +320,33 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	history[5]["text"] = wafText
 	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
 		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": history},
+		"user": "edge-check-visitor",
 	}), "-H", "X-Gkg-Caller: forged", "-H", "X-Gkg-Edge-Assertion: forged")
 	expect(r.code == http.StatusOK, fmt.Sprintf("responses free text reaches gkg (HTTP %d)", r.code))
 	result := object(r.body)
 	askID := r.headers.Get("X-Gkg-Ask-Id")
 	expect(strings.HasPrefix(askID, "ask_") && result["id"] == askID && result["contract"] == "gkg-answer/2" &&
-		result["status"] == "completed" && result["stored"] == false && result["output_text"] == offlineStubSummary,
-		"responses returns a stateless gkg-answer/2 with its ask ID")
+		result["status"] == "completed" && result["stored"] == nil && result["output_text"] == offlineStubSummary,
+		"responses stores a gkg-answer/2 with its ask ID")
 	write(filepath.Join(p.dir, "responses-ask-id"), []byte(askID))
+
+	responsePath := path + "/" + askID
+	got := p.check("retrieve stored response", http.MethodGet, responsePath, nil, http.StatusOK)
+	expect(bytes.Equal(r.body, got.body), "retrieve returns the original projection")
+	got = p.check("retrieve with include", http.MethodGet, responsePath+"?include=usage", nil, http.StatusOK)
+	expect(object(got.body)["usage"] != nil, "retrieve projects stored usage")
+	next := p.check("continue stored response", http.MethodPost, path, encode(map[string]any{
+		"domain": domain, "input": "Summarize that result", "previous_response_id": askID,
+	}), http.StatusOK)
+	expect(object(next.body)["conversation_id"] == result["conversation_id"], "continuation uses the stored conversation")
+	p.check("delete stored conversation", http.MethodDelete, responsePath, nil, http.StatusNoContent)
+	got = p.check("retrieve deleted response", http.MethodGet, responsePath, nil, http.StatusNotFound)
+	expect(object(got.body)["error"] == "response_not_found", "deleted response is unavailable")
+	newReply := p.check("create response for user", http.MethodPost, path, encode(map[string]string{
+		"domain": domain, "input": "Find evidence again", "user": "edge-check-visitor",
+	}), http.StatusOK)
+	p.check("delete responses by user", http.MethodDelete, path+"?user=edge-check-visitor", nil, http.StatusNoContent)
+	p.check("retrieve forgotten response", http.MethodGet, path+"/"+newReply.headers.Get("X-Gkg-Ask-Id"), nil, http.StatusNotFound)
 
 	started := time.Now()
 	r = p.request(http.MethodPost, path, "auth.curl", body("edge-check answer timeout"))
@@ -400,6 +419,21 @@ func (p *probe) auth(mode string) {
 			expect((method == "POST" && r.code == 200) || (method == "DELETE" && r.code == 400), "CSRF permitted "+method)
 		}
 	}
+	const responses = "/v1/agent/responses"
+	const responseID = responses + "/ask_0123456789abcdef01234567"
+	for _, route := range [][2]string{{"GET", responseID}, {"DELETE", responseID}, {"DELETE", responses + "?user=edge-check-visitor"}} {
+		r := p.request(route[0], route[1], "", nil)
+		expect(r.code == 401 && strings.HasPrefix(r.headers.Get("WWW-Authenticate"), "Basic "), "Responses Basic challenge "+route[0]+" "+route[1])
+		if route[0] == "DELETE" {
+			r = p.request(route[0], route[1], "auth.curl", nil, "-H", "Sec-Fetch-Site: cross-site")
+			expect(r.code == 403, "Responses cross-site deletion refused "+route[1])
+		}
+	}
+	for _, route := range [][2]string{{"POST", responseID}, {"PUT", responseID}, {"DELETE", responseID + "/extra"}} {
+		r := p.request(route[0], route[1], "auth.curl", nil)
+		expect(closedRouteResponse(mode, r), "Responses method and path allowlist "+route[0]+" "+route[1])
+	}
+
 	r := p.request("POST", "/v1/ingest", "auth.curl", nil, "-H", "Sec-Fetch-Site: cross-site", "-F", "file=@deploy/edge/testdata/design.md")
 	expect(r.code == 403, "cross-site multipart refused")
 	for _, pair := range [][2]string{{"GET", "/metrics"}, {"GET", "/readyz"}, {"POST", "/v1/cypher"}, {"POST", "/v1/admin/domains/move"}, {"POST", "/v1/admin/domains/merge"}, {"POST", "/v1/admin/domains/rename"}, {"POST", "/v1/admin/domains/undo"}, {"PUT", "/v1/ingest"}, {"OPTIONS", "/v1/search"}, {"GET", "/v1/unknown"}, {"GET", "/ui/../metrics"}} {

@@ -9,6 +9,9 @@ key=${GKG_API_KEY:-}
 case "$key" in ''|*[!A-Za-z0-9._~+/=-]*) fail GKG_API_KEY ;; esac
 [ "${#key}" -ge 16 ] && [ "${#key}" -le 256 ] || fail GKG_API_KEY
 GKG_EDGE_ASSERTION_KEY=${GKG_EDGE_ASSERTION_KEY:-}
+if [ "${GKG_AGENT_STATE:-off}" != off ] && [ -z "$GKG_EDGE_ASSERTION_KEY" ]; then
+ fail 'GKG_EDGE_ASSERTION_KEY (required when GKG_AGENT_STATE is enabled)'
+fi
 if [ -n "$GKG_EDGE_ASSERTION_KEY" ]; then
  case "$GKG_EDGE_ASSERTION_KEY" in *[!A-Za-z0-9._~+/=-]*) fail GKG_EDGE_ASSERTION_KEY ;; esac
  [ "${#GKG_EDGE_ASSERTION_KEY}" -ge 16 ] && [ "${#GKG_EDGE_ASSERTION_KEY}" -le 256 ] || fail GKG_EDGE_ASSERTION_KEY

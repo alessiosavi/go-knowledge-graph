@@ -745,7 +745,7 @@ to neither count. Unknown citation tokens still count in `dropped.not_returned`.
 Graph read failures return `502 hydration_error`. The agent timeout covers validation reads, model
 turns and graph reads. An expired deadline returns `504 agent_timeout`.
 
-### Stateless agent Responses
+### Agent Responses
 
 `POST /v1/agent/responses` requires `GKG_AGENT_ENABLED=true` and
 `GKG_AGENT_ANSWER_ENABLED=true`. Use the same bearer or edge Basic login as
@@ -753,7 +753,13 @@ for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
 The edge forwards the authenticated login and attests it with
 `GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
 from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
-Without a valid assertion the request principal is `direct`.
+The key is required on the edge when conversation state is enabled. A request
+with `X-Gkg-Caller` and an absent or invalid assertion gets
+`403 {"error":"caller_unattested"}` when it would store, continue, fetch, or
+delete a conversation. Such callers can still use stateless POST with
+`store: false` and no `previous_response_id`. Direct requests without
+`X-Gkg-Caller` use the `direct` principal, which is distinct from an attested
+login named `direct`.
 
 The simulated `not_stored` fixture uses this request.
 
@@ -781,7 +787,7 @@ The simulated `not_stored` fixture uses this request.
 existing slug. `context` accepts up to 10 store-prefixed `product_ids` and up
 to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 1,000 characters per turn and 4 KiB total). The context is reference data.
-`user` is accepted for future use and uses 1–128 characters from
+`user` is an optional caller-scoped deletion key of 1–128 characters from
 `A-Z a-z 0-9 . _ : -`. `generation` accepts the settings from agent status.
 `max_products` is 1–10 and can lower the combined product and alternative cap.
 `max_tool_calls` can lower the total executed-tool cap
@@ -818,14 +824,53 @@ answer route, including empty arrays and explicit nulls.
 | `tool_calls` | Executed tools with their arguments and model-facing results, in order |
 | `all` | Every include |
 
-`store` defaults to `false`. A `conversation_id` is returned for each call.
-Keep any history you need and send it as `context.history`. This release
-returns `400 store_unavailable` for `store: true` and `400 invalid_request`
-with `previous_response_id is not supported yet` for replay requests.
-Unknown fields or invalid limits return `400 invalid_request`, invalid
-context returns `400 invalid_context`, and unknown include names return
-`400 invalid_include`. Other errors follow the structured answer route
-(`401`, `413`, `501`, `502`, `504`).
+With `GKG_AGENT_STATE=off` (default), `store` defaults to `false`.
+`store: true` returns `400 store_unavailable` and any `previous_response_id`
+returns `400 invalid_request`. Send any needed history as `context.history`.
+
+`GKG_AGENT_STATE=memory` enables process-local state. Restart loses all
+responses. Memory mode provides up to 4,096 live responses and 64 MiB of
+decoded record and rendered payload storage. A create that exceeds either
+limit returns `stored: false` and a `not_stored`
+warning. The replay cache is capped at 1,024 entries and
+`GKG_AGENT_STATE_HOT_MB` MiB (default 64). Idle conversations expire after
+`GKG_AGENT_STATE_RETENTION` (Go duration, default `720h`, or 30 days).
+A successful GET or continuation, including an unstored continuation, renews
+the idle period. Expiry is checked on
+access and swept hourly. The server rejects
+`GKG_AGENT_STATE=sqlite` at startup in this release.
+
+In memory mode, `store` defaults to `true`. The `stored` field appears only
+when false. Pass `previous_response_id` with the same domain to continue a
+stored response. Send only the history delta in `context.history`. Multiple
+creates with the same parent make separate branches in the same
+`conversation_id`. The first turn selects the optional `user` key, which
+continuations inherit. A supplied key on a continuation must match.
+
+- `GET /v1/agent/responses/{id}` returns the stored snapshot. Repeat
+  `include` in the query, for example `?include=products.details&include=passages`.
+  The same includes yield the same body as the create even after graph changes.
+- `DELETE /v1/agent/responses/{id}` deletes every branch of the conversation.
+  The original caller can repeat the deletion while its marker is retained.
+- `DELETE /v1/agent/responses?user=<key>` deletes that caller's conversations
+  across domains and prevents earlier in-flight creates for the key from
+  saving. Both deletions confirm success with `204`.
+
+ID lookups return `404 response_not_found` for missing, expired or out-of-scope
+responses. GET and continuation recheck the stored domain scope. Deletion by
+ID stays available to the original caller after a domain or scope change.
+A create that encounters a deletion fence returns `409 conversation_deleted`.
+Response deletion markers and fences for user deletions that remove a
+stored conversation last 30 days. A user deletion with no stored match
+fences earlier creates for the same caller and user key for
+`GKG_AGENT_TIMEOUT_S` plus five seconds for hydration and commit.
+Creates that start after the fence proceed normally. Text already emitted
+under `GKG_AGENT_LOG` follows log rotation independently of response storage.
+
+Unknown fields, query parameters, or invalid limits return
+`400 invalid_request`, invalid context returns `400 invalid_context`, and
+unknown include names return `400 invalid_include`. Other errors follow the
+structured answer route (`401`, `413`, `501`, `502`, `504`).
 
 ### Judge and agent provider configuration
 

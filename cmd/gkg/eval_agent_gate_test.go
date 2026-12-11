@@ -255,7 +255,7 @@ func TestEvalAgentResponsesForwardsProductionFieldsAndPersistsAttempt(t *testing
 		t.Fatalf("read responses: %v", err)
 	}
 	q := questions[0]
-	handler := newAPIServer(cfg, nil, nil, nil, nil).Handler()
+	handler := newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler()
 	direct := httptest.NewRecorder()
 	handler.ServeHTTP(direct, httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader(request)))
 	row, err := evalAgentAnswerRow(t.Context(), handler, nil, q, evalAgentMetadata{ID: q.id})

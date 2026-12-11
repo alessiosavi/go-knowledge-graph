@@ -26,26 +26,27 @@ func TestEdgeAllowlist(t *testing.T) {
 	// These expressions are the complete public method/path contract. Named
 	// locations can only be reached through try_files, after Basic auth.
 	want := map[string]string{
-		"^(GET|HEAD):/docs(/.*)?$":                          "@edge_default",
-		"^(GET|HEAD):/ui(/.*)?$":                            "@edge_default",
-		"^(GET|HEAD):/v1/entities/[^/]+$":                   "@edge_default",
-		"^(GET|HEAD):/v1/products(/[^/]+)?$":                "@edge_default",
-		"^(PUT|DELETE):/v1/products$":                       "@edge_default",
-		"^(GET|HEAD):/v1/features$":                         "@edge_default",
-		"^POST:/v1/products/search$":                        "@edge_default",
-		"^(GET|HEAD):/v1/domains$":                          "@edge_default",
-		"^(GET|HEAD):/v1/documents$":                        "@edge_default",
-		"^(GET|HEAD|DELETE):/v1/documents/[^/]+$":           "@edge_default",
-		"^(GET|HEAD):/v1/documents/[^/]+/(status|content)$": "@edge_default",
-		"^(GET|HEAD):/v1/agent/status$":                     "@edge_default",
-		"^POST:/v1/(search|traverse)$":                      "@edge_default",
-		"^POST:/v1/ingest$":                                 "@edge_ingest",
-		"^POST:/v1/agent/ask$":                              "@edge_ask",
-		"^POST:/v1/agent/ask/stream$":                       "@edge_stream",
-		"^POST:/v1/agent/responses$":                        "@edge_ask",
-		"^POST:/v1/agent/answer$":                           "@edge_ask",
-		"^(GET|POST|DELETE):/mcp$":                          "@edge_mcp",
-		"^(GET|HEAD):/$":                                    "@edge_root",
+		"^(GET|HEAD):/docs(/.*)?$":                                 "@edge_default",
+		"^(GET|HEAD):/ui(/.*)?$":                                   "@edge_default",
+		"^(GET|HEAD):/v1/entities/[^/]+$":                          "@edge_default",
+		"^(GET|HEAD):/v1/products(/[^/]+)?$":                       "@edge_default",
+		"^(PUT|DELETE):/v1/products$":                              "@edge_default",
+		"^(GET|HEAD):/v1/features$":                                "@edge_default",
+		"^POST:/v1/products/search$":                               "@edge_default",
+		"^(GET|HEAD):/v1/domains$":                                 "@edge_default",
+		"^(GET|HEAD):/v1/documents$":                               "@edge_default",
+		"^(GET|HEAD|DELETE):/v1/documents/[^/]+$":                  "@edge_default",
+		"^(GET|HEAD):/v1/documents/[^/]+/(status|content)$":        "@edge_default",
+		"^(GET|HEAD):/v1/agent/status$":                            "@edge_default",
+		"^POST:/v1/(search|traverse)$":                             "@edge_default",
+		"^POST:/v1/ingest$":                                        "@edge_ingest",
+		"^POST:/v1/agent/ask$":                                     "@edge_ask",
+		"^POST:/v1/agent/ask/stream$":                              "@edge_stream",
+		"^(POST|DELETE):/v1/agent/responses$":                      "@edge_ask",
+		"^(GET|HEAD|DELETE):/v1/agent/responses/ask_[0-9a-f]{24}$": "@edge_ask",
+		"^POST:/v1/agent/answer$":                                  "@edge_ask",
+		"^(GET|POST|DELETE):/mcp$":                                 "@edge_mcp",
+		"^(GET|HEAD):/$":                                           "@edge_root",
 	}
 	got := map[string]string{}
 	routes := regexp.MustCompile(`(?m)^\s*"~([^"\n]+)"\s+(@edge_\w+);`).FindAllStringSubmatch(template, -1)
@@ -360,7 +361,7 @@ func TestEdgeMaintenanceMode(t *testing.T) {
 				rendered = strings.ReplaceAll(rendered, "${"+key+"}", values[i])
 			}
 			if flag != "1" {
-				const baseline = "f42c6e70c85fa23741a7e10e78545c8ca0dd1b9d7ce4f49ece6033e145eae672"
+				const baseline = "057c5386d21ff372d9f43d0f1b2d8f94b9e8060fe3addcfcd201cd08dade8fe7"
 				if got := fmt.Sprintf("%x", sha256.Sum256([]byte(rendered))); got != baseline {
 					t.Errorf("default edge config SHA-256 = %s, want %s", got, baseline)
 				}
@@ -786,17 +787,21 @@ func TestEdgeAssertionValidation(t *testing.T) {
 	script := filepath.Join(repoRoot(t), "deploy/edge/15-validate-env.sh")
 	const bearer = "synthetic-test-bearer"
 	for _, tc := range []struct {
-		name, value string
-		valid       bool
+		name, value, state string
+		valid              bool
 	}{
-		{"optional", "", true},
-		{"shared", "synthetic-edge-assertion", true},
-		{"bearer reuse", bearer, false},
-		{"invalid characters", "synthetic-edge-assertion\nnewline", false},
+		{"optional", "", "", true},
+		{"off", "", "off", true},
+		{"memory requires key", "", "memory", false},
+		{"memory with key", "synthetic-edge-assertion", "memory", true},
+		{"shared", "synthetic-edge-assertion", "", true},
+		{"bearer reuse", bearer, "", false},
+		{"invalid characters", "synthetic-edge-assertion\nnewline", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("sh", script)
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SERVER_NAME=localhost", "GKG_API_KEY=" + bearer, "GKG_EDGE_ASSERTION_KEY=" + tc.value}
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SERVER_NAME=localhost", "GKG_API_KEY=" + bearer,
+				"GKG_EDGE_ASSERTION_KEY=" + tc.value, "GKG_AGENT_STATE=" + tc.state}
 			out, err := cmd.CombinedOutput()
 			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(string(out), "invalid GKG_EDGE_ASSERTION_KEY")) {
 				t.Fatalf("edge assertion validation did not match expected result: %v", err)

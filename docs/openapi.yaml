@@ -1327,10 +1327,14 @@ paths:
     post:
       tags: [agent]
       operationId: createAgentResponse
-      summary: Create a stateless agent response
+      summary: Create or continue an agent response
       description: |
         Runs the read-only agent for an existing domain and returns the slim
         gkg-answer/2 contract. Use include to select extra evidence fields.
+        With conversation storage enabled, previous_response_id continues an
+        earlier response in the same caller and domain scope. Sibling
+        continuations form independent branches. The default is to store the
+        response when state is enabled.
         Requires GKG_AGENT_ENABLED and GKG_AGENT_ANSWER_ENABLED. Uses the same
         bearer policy, 1 MiB request limit and deadline as /v1/agent/answer.
         Every reply from gkg carries X-Gkg-Ask-Id. For a successful HTTP request
@@ -1357,9 +1361,10 @@ paths:
         "400":
           description: |
             invalid_request for malformed or unrecognized fields, bad limits,
-            domain or generation settings, or a supplied previous_response_id.
-            invalid_context for invalid history or product IDs. invalid_include
-            for unknown include values. store_unavailable for store=true.
+            domain, generation settings or conversation user. invalid_context
+            for invalid history or product IDs. invalid_include for unknown
+            include values. With state off, previous_response_id returns
+            invalid_request and store=true returns store_unavailable.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -1369,6 +1374,19 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           description: Missing or invalid bearer token directly to gkg.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
+        "404":
+          $ref: "#/components/responses/AgentResponseNotFound"
+        "409":
+          description: The conversation was deleted during the create or the create preceded a user deletion fence (conversation_deleted).
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -1388,7 +1406,7 @@ paths:
         "501":
           $ref: "#/components/responses/AgentDisabled"
         "502":
-          description: Provider, agent, credential or graph hydration failure.
+          description: Provider, agent, credential, graph hydration or conversation storage failure.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -1405,6 +1423,94 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    delete:
+      tags: [agent]
+      operationId: deleteAgentResponsesByUser
+      summary: Forget all conversations for a user key
+      description: Deletes the authenticated caller's conversations with this key across all domains. Creates started before the deletion cannot store a response for that key. Unknown query parameters return 400.
+      parameters:
+        - name: user
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      responses:
+        "204":
+          $ref: "#/components/responses/AgentResponseDeleted"
+        "400":
+          $ref: "#/components/responses/AgentResponseInvalidQuery"
+        "401":
+          $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
+        "501":
+          $ref: "#/components/responses/AgentResponseStateDisabled"
+        "502":
+          $ref: "#/components/responses/AgentResponseStateError"
+        "504":
+          $ref: "#/components/responses/AgentResponseStateTimeout"
+  /v1/agent/responses/{id}:
+    get:
+      tags: [agent]
+      operationId: getAgentResponse
+      summary: Retrieve a stored response
+      description: Reads the stored response for the authenticated caller and revalidates its authorization scope against its stored domain. Unknown query parameters return 400.
+      parameters:
+        - $ref: "#/components/parameters/AgentResponseID"
+        - name: include
+          in: query
+          style: form
+          explode: true
+          description: Repeat for additional fields. include[] is accepted as an alias.
+          schema:
+            $ref: "#/components/schemas/AgentResponseRequest/properties/include"
+      responses:
+        "200":
+          description: A stored response projected with the requested includes.
+          headers:
+            X-Gkg-Ask-Id:
+              $ref: "#/components/headers/AskId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentResponse"
+        "400":
+          $ref: "#/components/responses/AgentResponseInvalidQuery"
+        "401":
+          $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
+        "404":
+          $ref: "#/components/responses/AgentResponseNotFound"
+        "501":
+          $ref: "#/components/responses/AgentResponseStateDisabled"
+        "502":
+          $ref: "#/components/responses/AgentResponseStateError"
+        "504":
+          $ref: "#/components/responses/AgentResponseStateTimeout"
+    delete:
+      tags: [agent]
+      operationId: deleteAgentResponse
+      summary: Delete the conversation that contains a response
+      description: Deletes every branch for this response's conversation and caller. A repeated deletion is acknowledged while the deletion marker is retained. Unknown query parameters return 400.
+      parameters:
+        - $ref: "#/components/parameters/AgentResponseID"
+      responses:
+        "204":
+          $ref: "#/components/responses/AgentResponseDeleted"
+        "400":
+          $ref: "#/components/responses/AgentResponseInvalidQuery"
+        "401":
+          $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
+        "404":
+          $ref: "#/components/responses/AgentResponseNotFound"
+        "501":
+          $ref: "#/components/responses/AgentResponseStateDisabled"
+        "502":
+          $ref: "#/components/responses/AgentResponseStateError"
+        "504":
+          $ref: "#/components/responses/AgentResponseStateTimeout"
   /v1/agent/ask/stream:
     post:
       tags: [agent]
@@ -1657,16 +1763,92 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+    AgentResponseID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^ask_[0-9a-f]{24}$' }
   headers:
     AskId:
       description: |
         Correlation ID of this ask (`ask_` + 24 hex). gkg sets it when a request
         reaches the agent handler, including errors such as a backend 413.
-        POST /v1/agent/responses also sets it for gkg bearer authentication failures.
+        The Responses routes also set it for gkg bearer authentication failures.
         Edge rejections take place before the request reaches gkg. The same value
         is the `ask_id` of any `agent ask` and `agent tool call` log records.
       schema: { type: string, pattern: "^ask_[0-9a-f]{24}$" }
   responses:
+    AgentResponseDeleted:
+      description: Deletion committed, or no conversations matched the user key.
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+    AgentResponseInvalidQuery:
+      description: Invalid query parameters (invalid_request) or an unknown include (invalid_include).
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AgentResponseUnauthorized:
+      description: Missing or invalid bearer token directly to gkg.
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AgentResponseUnattested:
+      description: This stateful request carried X-Gkg-Caller without a valid edge assertion.
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string, enum: [caller_unattested] }
+    AgentResponseNotFound:
+      description: Response is missing, deleted, expired, or outside the current caller or domain scope (response_not_found).
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AgentResponseStateDisabled:
+      description: Structured answers are disabled (agent_disabled) or conversation storage is off (store_unavailable).
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AgentResponseStateError:
+      description: Conversation storage or graph read failed (storage_error or hydration_error).
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AgentResponseStateTimeout:
+      description: Agent deadline exceeded or request cancelled (agent_timeout).
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
     DomainOpConflict:
       description: >-
         domain_linked if an affected domain has a subdomain link, domain_has_products if
@@ -2826,7 +3008,7 @@ components:
             history:
               type: array
               maxItems: 6
-              description: At most 4 KiB of turn text in total.
+              description: Only new turns since previous_response_id when continuing. At most 4 KiB of turn text in total.
               items:
                 type: object
                 required: [role, text]
@@ -2841,9 +3023,9 @@ components:
           items:
             type: string
             enum: [products.details, products.features, products.texts, products.passage_ids, alternatives, comparison, passages, sources, as_of, dropped, trace, usage, tool_calls, complete, all]
-        store: { type: boolean, default: false, description: Only false is supported. True returns store_unavailable. }
-        previous_response_id: { type: string, description: Reserved for conversation replay. A supplied value returns invalid_request in this release. }
-        user: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$', description: Optional opaque caller-scoped key accepted for future use. }
+        store: { type: boolean, description: Defaults to true when state is enabled and false when state is off. }
+        previous_response_id: { type: string, minLength: 1, description: A stored response ID for replay within its caller and domain. }
+        user: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$', description: Optional opaque caller-scoped key for deletion. Continuations inherit the conversation key. }
         max_products:
           $ref: "#/components/schemas/AnswerQuestion/properties/max_products"
         max_tool_calls:
@@ -2854,15 +3036,15 @@ components:
           $ref: "#/components/schemas/AgentGeneration"
     AgentResponse:
       type: object
-      required: [contract, id, object, created_at, status, domain, conversation_id, output_text, products, warnings, stored]
+      required: [contract, id, object, created_at, status, domain, conversation_id, output_text, products, warnings]
       properties:
         contract: { type: string, enum: [gkg-answer/2] }
-        id: { type: string, pattern: '^ask_[0-9a-f]{24}$', description: Same ID as the X-Gkg-Ask-Id response header. }
+        id: { type: string, pattern: '^ask_[0-9a-f]{24}$', description: Matches the X-Gkg-Ask-Id header on creation. }
         object: { type: string, enum: [agent.response] }
         created_at: { type: integer, format: int64, description: Unix timestamp in seconds. }
         status: { type: string, enum: [completed, incomplete, failed] }
         domain: { type: string }
-        conversation_id: { type: string, pattern: '^conv_[0-9a-f]{24}$', description: Fresh ID for this stateless response. }
+        conversation_id: { type: string, pattern: '^conv_[0-9a-f]{24}$', description: Stable ID for the conversation across continuations. }
         output_text: { type: string, description: Unverified model text with citation markers removed. May be empty. }
         products:
           type: array
@@ -2871,7 +3053,8 @@ components:
             $ref: "#/components/schemas/AgentResponseProduct"
         warnings:
           $ref: "#/components/schemas/AgentStructuredAnswer/properties/warnings"
-        stored: { type: boolean, enum: [false] }
+        previous_response_id: { type: string, description: Present when the create specified a parent response. }
+        stored: { type: boolean, enum: [false], description: Present only when the response was not stored. }
         alternatives:
           $ref: "#/components/schemas/AgentStructuredAnswer/properties/alternatives"
         comparison:

@@ -13,7 +13,7 @@ import (
 func TestResponsesRouteBearerAndEnablePolicy(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Server.APIKey = "fixture-key"
-	h := newAPIServer(cfg, nil, nil, nil, nil).Handler()
+	h := newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler()
 	for _, tc := range []struct {
 		name, auth, code string
 		status           int
@@ -33,5 +33,26 @@ func TestResponsesRouteBearerAndEnablePolicy(t *testing.T) {
 				t.Errorf("unexpected ask id %q", id)
 			}
 		})
+	}
+}
+
+func TestResponsesStateRoutePolicy(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Server.APIKey = "fixture-key"
+	h := newAPIServer(t.Context(), cfg, nil, nil, nil, nil).Handler()
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/agent/responses/ask_0123456789abcdef01234567"},
+		{http.MethodDelete, "/v1/agent/responses/ask_0123456789abcdef01234567"},
+		{http.MethodDelete, "/v1/agent/responses?user=visitor"},
+	} {
+		for auth, want := range map[string]int{"": http.StatusUnauthorized, "Bearer fixture-key": http.StatusNotImplemented} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(route.method, route.path, nil)
+			r.Header.Set("Authorization", auth)
+			h.ServeHTTP(w, r)
+			if w.Code != want || w.Header().Get("X-Gkg-Ask-Id") == "" {
+				t.Errorf("%s %s: got %d %s, want %d with ask ID", route.method, route.path, w.Code, w.Body, want)
+			}
+		}
 	}
 }

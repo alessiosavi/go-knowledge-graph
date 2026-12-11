@@ -2,10 +2,16 @@
 
 ## Agent Responses conversations
 
-- `POST /v1/agent/responses` is stateless until T3a. Callers keep their history
-  and can send it in `context.history` within the normal context limits.
-  Conversation IDs are generated per call. Replay, stored response reads,
-  deletion and forget are unavailable. The web UI still uses `/v1/agent/answer`.
+- `GKG_AGENT_STATE=off` (the default) keeps `POST /v1/agent/responses`
+  stateless: callers keep their history and send it in `context.history`.
+- `GKG_AGENT_STATE=memory` stores conversations in process memory only
+  (bounded slots and bytes): a restart loses every stored conversation. The
+  durable SQLite store is not available yet (`sqlite` is rejected at startup).
+- Replayed history is not compacted yet: every stored turn of the path is
+  replayed on a continuation, so long conversations grow the prompt.
+- Stateful requests through the edge need `GKG_EDGE_ASSERTION_KEY`; a caller
+  header without a valid assertion gets `403 caller_unattested`.
+- The web UI still uses `/v1/agent/answer`.
 
 ## Document dates and windows
 

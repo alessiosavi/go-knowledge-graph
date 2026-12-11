@@ -57,9 +57,7 @@ type AgentAskLog struct {
 }
 
 func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (context.Context, *AgentAskLog) {
-	var random [12]byte
-	rand.Read(random[:])
-	l := &AgentAskLog{ID: "ask_" + hex.EncodeToString(random[:])}
+	l := &AgentAskLog{ID: newAgentID("ask_")}
 	if logger := slog.Default(); cfg.Agent.Log != config.AgentLogOff && logger.Enabled(ctx, slog.LevelInfo) {
 		l.logger, l.full = logger, cfg.Agent.Log == config.AgentLogFull
 		l.start, l.route, l.model = time.Now(), route, cfg.Agent.Model
@@ -71,6 +69,22 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 		l.redact = agentLogRedactor(l.credentials...)
 	}
 	return context.WithValue(ctx, agentAskKey{}, l), l
+}
+
+func newAgentID(prefix string) string {
+	var random [12]byte
+	rand.Read(random[:])
+	return prefix + hex.EncodeToString(random[:])
+}
+
+func NewConversationID() string { return newAgentID("conv_") }
+
+// Conversation attaches the Responses identity to this ask's log lines.
+func (l *AgentAskLog) Conversation(id, previousID string, caller ResponsePrincipal) {
+	if l.enabled() {
+		l.logger = l.logger.With("conversation_id", id, "previous_response_id", previousID,
+			"caller", l.redact(caller.Name), "caller_source", string(caller.Source))
+	}
 }
 
 func AgentAsk(ctx context.Context) *AgentAskLog {

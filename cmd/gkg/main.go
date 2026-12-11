@@ -26,6 +26,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/convert"
 	"github.com/alessiosavi/go-knowledge-graph/internal/dedup"
 	"github.com/alessiosavi/go-knowledge-graph/internal/embed"
@@ -576,7 +577,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	rest := newAPIServer(cfg, st, pipe, emb, metrics)
+	rest := newAPIServer(ctx, cfg, st, pipe, emb, metrics)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
@@ -641,10 +642,20 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 // newAPIServer is the HTTP wiring used by serve and the OpenAPI drift guard.
 // Keeping every extra mount here lets the guard inspect the real route table
 // without opening Memgraph or starting the ingestion workers.
-func newAPIServer(cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
+func newAPIServer(ctx context.Context, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
 	rest := api.NewServer(cfg, st, pipe)
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
+	if cfg.Agent.State == config.AgentStateMemory {
+		state := conversation.NewCache(
+			conversation.NewMemory(conversation.MemoryOptions{
+				Retention: cfg.Agent.StateRetention, CreateWindow: agentSrv.ResponseCreateWindow(),
+			}),
+			1024, cfg.Agent.StateHotMB<<20,
+		)
+		agentSrv.SetConversationStore(state)
+		go expireAgentState(ctx, state, cfg.Agent.StateRetention)
+	}
 	rest.SetEmbedder(emb)
 	mcpSrv.SetEmbedder(emb)
 	rest.SetMetrics(metrics)
@@ -656,9 +667,27 @@ func newAPIServer(cfg config.Config, st *graph.Store, pipe api.Submitter, emb se
 	rest.Mount("POST /v1/agent/ask", agentSrv.AskHandler())
 	rest.Mount("POST /v1/agent/answer", agentSrv.AnswerHandler())
 	rest.Mount("POST "+api.ResponsesPath, agentSrv.ResponsesHandler())
+	rest.Mount("GET "+api.ResponsesPath+"/{id}", agentSrv.GetResponseHandler())
+	rest.Mount("DELETE "+api.ResponsesPath+"/{id}", agentSrv.DeleteResponseHandler())
+	rest.Mount("DELETE "+api.ResponsesPath, agentSrv.DeleteResponseHandler())
 	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
 	rest.Mount("GET /v1/agent/status", agentSrv.StatusHandler())
 	return rest
+}
+
+func expireAgentState(ctx context.Context, store conversation.ConversationStore, retention time.Duration) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if _, err := store.Expire(ctx, now.Add(-retention)); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "agent: conversation expiry failed", "err", err)
+			}
+		}
+	}
 }
 
 type mcpAsker struct{ server *agent.Server }

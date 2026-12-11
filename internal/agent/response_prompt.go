@@ -30,6 +30,7 @@ type responsePromptInput struct {
 type responsePromptReference struct {
 	checkpointSummary string
 	replayedTurns     []HistoryTurn
+	cardOrders        [][]string
 	products          []responsePromptProduct
 	passages          []responsePromptPassage
 	context           *AnswerContext
@@ -148,6 +149,20 @@ func responseUserContent(input string, ref responsePromptReference, namedProduct
 		content.WriteString("\nCheckpoint summary: " + quoteAnswerContext(ref.checkpointSummary))
 	}
 	writeResponseTurns(&content, "Replayed turns:", ref.replayedTurns)
+	if len(ref.cardOrders) != 0 {
+		content.WriteString("\nProduct cards shown in previous replies (oldest reply first, in card order, null for an unavailable card):")
+		for _, order := range ref.cardOrders {
+			ids := make([]string, len(order))
+			for i, id := range order {
+				if id == "" {
+					ids[i] = "null"
+				} else {
+					ids[i] = quoteAnswerContext(id)
+				}
+			}
+			content.WriteString("\n- [" + strings.Join(ids, ", ") + "]")
+		}
+	}
 	if len(ref.products)+len(ref.passages) > 0 {
 		content.WriteString("\nEvidence ledger:")
 	}

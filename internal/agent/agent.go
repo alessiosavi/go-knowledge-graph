@@ -20,6 +20,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
 	"github.com/alessiosavi/go-knowledge-graph/internal/markdown"
@@ -153,18 +154,20 @@ type graphStore interface {
 	ListProductStores(context.Context) (graph.ProductStores, error)
 	ProductCards(context.Context, string, []string, int) (graph.ProductCards, error)
 	ChunkDocuments(context.Context, graph.Scope, []string) (map[string]graph.ChunkDocument, error)
+	ChunkExcerpts(context.Context, graph.Scope, []string, int) (map[string]graph.Chunk, error)
 	DomainStores(context.Context, string) (bool, []string, error)
 }
 
 // Server owns the ask loop and its HTTP surface.
 type Server struct {
-	cfg      config.Config
-	store    graphStore
-	emb      search.QueryEmbedder
-	llm      *client
-	maxSteps int
-	timeout  time.Duration
-	metrics  *obs.Metrics
+	cfg           config.Config
+	store         graphStore
+	emb           search.QueryEmbedder
+	llm           *client
+	maxSteps      int
+	timeout       time.Duration
+	metrics       *obs.Metrics
+	conversations conversation.ConversationStore
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search
@@ -714,7 +717,8 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 		answer.BudgetFinal = true
 	}
 	if err != nil {
-		slog.Warn("agent: budget final turn failed", "err", err)
+		kind, _ := classifyStreamError(err)
+		s.warnAnswerFailure(ctx, "agent: budget final turn failed", kind, err)
 		obs.AgentAsk(ctx).Answer("", string(outcomeFinalTurnFailed))
 		if answer != nil {
 			answer.Outcome = outcomeFinalTurnFailed
