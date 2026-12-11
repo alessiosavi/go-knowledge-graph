@@ -340,12 +340,12 @@ func structuredEvalQuestion(id string) map[string]any {
 func TestEvalAgentAnswerRouteRow(t *testing.T) {
 	const (
 		product = "shop.example:eval-answer-lamp"
-		reply   = "Pick the lamp [[" + product + "]] [[eval-answer-c0]]."
+		reply   = "Pick the lamp [[" + product + "]] [[e0a1e0a1e0a1e0a1e0a1e0a1e0a1e0a1-c0]]."
 	)
 	srv, script := startAgentEvalProvider(t, func(w http.ResponseWriter, i int, _ agentEvalWireRequest) {
 		if i == 0 {
 			agentEvalReply(w, "", agentEvalTool("product", "get_product", `{"id":"`+productobs.ProductID("shop.example", product)+`"}`),
-				agentEvalTool("passage", "get_chunks", `{"ids":["eval-answer-c0"],"with_products":false}`))
+				agentEvalTool("passage", "get_chunks", `{"ids":["e0a1e0a1e0a1e0a1e0a1e0a1e0a1e0a1-c0"],"with_products":false}`))
 			return
 		}
 		agentEvalReply(w, reply)
@@ -365,7 +365,7 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 	seedEvalAnswerDomain(t)
 	migrationQuery(t, `CREATE (:Product:EvalAnswerFixture {id:$id, domain:$domain, store:'shop.example', product_id:$product, title:'Fixture Lamp'}),
 		(d:Document:EvalAnswerFixture {id:'eval-answer-doc', domain:$domain, title:'Fixture Manual', source:'manual'}),
-		(d)-[:HAS_CHUNK]->(:Chunk:EvalAnswerFixture {id:'eval-answer-c0', doc_id:d.id, domain:$domain, seq:0, text:$text})`,
+		(d)-[:HAS_CHUNK]->(:Chunk:EvalAnswerFixture {id:'e0a1e0a1e0a1e0a1e0a1e0a1e0a1e0a1-c0', doc_id:d.id, domain:$domain, seq:0, text:$text})`,
 		map[string]any{"id": productobs.ProductID("shop.example", product), "domain": evalAnswerTestDomain,
 			"product": product, "text": strings.Repeat("x", 5<<10)})
 
@@ -383,8 +383,8 @@ func TestEvalAgentAnswerRouteRow(t *testing.T) {
 	response := row["response"].(map[string]any)
 	if response["output_text"] != "Pick the lamp." || response["contract"] != "gkg-answer/2" ||
 		response["domain"] != evalAnswerTestDomain || response["status"] != "completed" || response["stored"] != false {
-		t.Fatal("capture does not contain the full cleaned answer response")
-	}
+		t.Fatalf("capture does not contain the full cleaned answer response: output_text=%q contract=%v domain=%v status=%v stored=%v warnings=%v",
+			response["output_text"], response["contract"], response["domain"], response["status"], response["stored"], response["warnings"])	}
 	if sources, ok := response["sources"].([]any); !ok || len(sources) != 1 || sources[0].(map[string]any)["kind"] != "passage" {
 		t.Fatalf("sources = %v, want one ordinary passage source", response["sources"])
 	}
