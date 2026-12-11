@@ -89,6 +89,12 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				continue
 			}
 			workers.Go(func() error {
+				// A call that waited for a worker slot must not start once the ask
+				// is canceled; it gets the cancellation as its own result.
+				if err := ctx.Err(); err != nil {
+					call.Err = err
+					return nil
+				}
 				toolCtx := ctx
 				var localEval EvalObservation
 				if eval != nil {

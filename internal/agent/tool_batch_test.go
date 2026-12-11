@@ -163,3 +163,80 @@ func TestToolBatchSerialParallelParity(t *testing.T) {
 		})
 	}
 }
+
+// Calls still waiting for a worker slot must not start after the ask is canceled.
+func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
+	const workers = 4
+	const total = 8
+	var cfg config.Config
+	cfg.Agent.ParallelTools = workers
+	cfg.Agent.MaxCallsPerStep = total
+	cfg.Limits.ReadTimeoutMS = 3000
+	s := NewServer(cfg, nil, nil)
+	firstWave := make(chan struct{})
+	var started, active, enteredCanceled atomic.Int32
+	s.store = toolBatchSearchStore{search: func(ctx context.Context, _ string) ([]graph.EntitySearchRow, error) {
+		if ctx.Err() != nil {
+			enteredCanceled.Add(1)
+		}
+		active.Add(1)
+		defer active.Add(-1)
+		if started.Add(1) == workers {
+			close(firstWave)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := make([]toolCall, total)
+	for i := range calls {
+		calls[i].Function.Name = "search"
+		calls[i].Function.Arguments = fmt.Sprintf(`{"query":"item%d","kind":"entity"}`, i)
+	}
+	type outcome struct {
+		results []string
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		results, err := s.runToolBatch(ctx, calls, &toolTranscript{}, nil)
+		done <- outcome{results, err}
+	}()
+	select {
+	case <-firstWave:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first wave did not start")
+	}
+	cancel()
+	select {
+	case got := <-done:
+		t.Logf("batch returned results=%d err=%v active=%d", len(got.results), got.err, active.Load())
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch did not return after cancellation")
+	}
+	if got := started.Load(); got != workers {
+		t.Fatalf("store starts=%d, starts with canceled context=%d, want %d starts and zero after cancel", got, enteredCanceled.Load(), workers)
+	}
+}
+
+type reviewRawOutcomeStore struct {
+	graphStore
+	read func(context.Context) (graph.QueryResult, error)
+}
+
+func (s reviewRawOutcomeStore) RunReadQuery(ctx context.Context, _ string, _ map[string]any, _ int) (graph.QueryResult, error) {
+	return s.read(ctx)
+}
+
+type reviewRawOutcome struct {
+	once atomic.Bool
+	live *atomic.Int32
+}
+
+func (v *reviewRawOutcome) MarshalJSON() ([]byte, error) {
+	if v.once.CompareAndSwap(false, true) {
+		v.live.Add(-1)
+	}
+	return []byte(`"result"`), nil
+}
