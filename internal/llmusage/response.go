@@ -6,7 +6,9 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 )
 
@@ -91,6 +93,7 @@ func (b *observedBody) buffer(data []byte) {
 
 type tool struct {
 	Index int             `json:"index"`
+	ID    string          `json:"id"`
 	Extra json.RawMessage `json:"extra_content"`
 }
 
@@ -186,13 +189,18 @@ func (u *Usage) tokens() (input, output int64, ok bool) {
 	return u.Prompt, u.Completion + u.Reasoning, true
 }
 
-type streamTool struct{ choice, tool int }
+// streamChoice holds one choice's streamed tool calls: their slots and the
+// extra_content assembled for each.
+type streamChoice struct {
+	slots  ToolCallSlots
+	extras []json.RawMessage
+}
 
 type responseObservation struct {
 	usage       TurnUsage
 	toolCalls   int
 	signatures  []json.RawMessage
-	streamTools map[streamTool]json.RawMessage
+	streamTools map[int]*streamChoice
 }
 
 func (o *responseObservation) parse(raw []byte, sse bool) {
@@ -215,10 +223,18 @@ func (o *responseObservation) parse(raw []byte, sse bool) {
 		if sse {
 			for _, t := range ch.Delta.Tools {
 				if o.streamTools == nil {
-					o.streamTools = make(map[streamTool]json.RawMessage)
+					o.streamTools = make(map[int]*streamChoice)
 				}
-				key := streamTool{ch.Index, t.Index}
-				o.streamTools[key] = mergeExtra(o.streamTools[key], t.Extra)
+				sc := o.streamTools[ch.Index]
+				if sc == nil {
+					sc = &streamChoice{}
+					o.streamTools[ch.Index] = sc
+				}
+				pos, created := sc.slots.Slot(t.Index, t.ID)
+				if created {
+					sc.extras = append(sc.extras, nil)
+				}
+				sc.extras[pos] = mergeExtra(sc.extras[pos], t.Extra)
 			}
 			continue
 		}
@@ -232,10 +248,13 @@ func (o *responseObservation) parse(raw []byte, sse bool) {
 }
 
 func (o *responseObservation) finishStream() {
-	o.toolCalls += len(o.streamTools)
-	for _, extra := range o.streamTools {
-		if json.Valid(extra) && nonEmptyExtra(extra) {
-			o.signatures = append(o.signatures, extra)
+	for _, choice := range slices.Sorted(maps.Keys(o.streamTools)) {
+		extras := o.streamTools[choice].extras
+		o.toolCalls += len(extras)
+		for _, extra := range extras {
+			if json.Valid(extra) && nonEmptyExtra(extra) {
+				o.signatures = append(o.signatures, extra)
+			}
 		}
 	}
 }

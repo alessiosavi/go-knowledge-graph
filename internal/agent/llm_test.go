@@ -411,6 +411,32 @@ func TestChatStreamSplitsParallelToolCallsWithoutIndex(t *testing.T) {
 	}
 }
 
+func TestChatStreamRoutesFragmentsByKnownID(t *testing.T) {
+	frag := func(id, name, args string) string {
+		call := map[string]any{"id": id, "function": map[string]any{"name": name, "arguments": args}}
+		return sseDelta(map[string]any{"tool_calls": []map[string]any{call}}, "")
+	}
+	stub := newLLMStub(t).withStream(
+		frag("call_a", "search", `{"query":`),
+		frag("call_b", "get_product", `{"id":`),
+		frag("call_a", "", `"ada"}`),
+		frag("call_b", "", `"b2"}`),
+		sseFinish("stop"),
+		sseDone,
+	)
+	c := testClient(t, stub.srv.URL)
+
+	reply, err := c.chatStream(context.Background(), chatRequest{Messages: []chatMessage{{Role: "user", Content: "hi"}}}, nil)
+	if err != nil {
+		t.Fatalf("chatStream: %v", err)
+	}
+	if len(reply.ToolCalls) != 2 ||
+		reply.ToolCalls[0].ID != "call_a" || reply.ToolCalls[0].Function.Arguments != `{"query":"ada"}` ||
+		reply.ToolCalls[1].ID != "call_b" || reply.ToolCalls[1].Function.Arguments != `{"id":"b2"}` {
+		t.Fatalf("ToolCalls = %+v, want call_a search {query:ada} and call_b get_product {id:b2}", reply.ToolCalls)
+	}
+}
+
 func TestChatStreamErrorFrameClassified(t *testing.T) {
 	stub := newLLMStub(t).withStream(sseError("boom"))
 	c := testClient(t, stub.srv.URL)

@@ -625,10 +625,8 @@ var streamRawCap = int64(responseCap * 2)
 
 // readSSE consumes one SSE chat-completions stream: content and
 // index-keyed tool-call fragments assemble into the assistant message and
-// [DONE] terminates. A fragment with a new id at an index that already holds
-// another call starts a new call: Gemini's OpenAI-compatible stream sends each
-// parallel call whole and without an index, so they all arrive at index 0.
-// A stream that never delivered a data frame reports
+// [DONE] terminates; llmusage.ToolCallSlots decides which call a fragment
+// extends. A stream that never delivered a data frame reports
 // errStreamClosedBeforeEvent; a stream cut after events — including a
 // connection that ends mid-line — reports a classified premature-close
 // error instead of blaming the truncated frame.
@@ -641,7 +639,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		extra        json.RawMessage
 		finishReason string
 		calls        []streamCall
-		latest       = map[int]int{} // index -> position in calls of the call it extends
+		slots        llmusage.ToolCallSlots
 		frames       int
 		assembled    int
 	)
@@ -726,11 +724,9 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 						if assembled > responseCap {
 							return chatReply{}, fmt.Errorf("agent: streamed response exceeds the %d MiB cap", responseCap>>20)
 						}
-						pos, ok := latest[frag.Index]
-						if !ok || (frag.ID != "" && calls[pos].call.ID != "" && calls[pos].call.ID != frag.ID) {
+						pos, created := slots.Slot(frag.Index, frag.ID)
+						if created {
 							calls = append(calls, streamCall{index: frag.Index, call: &toolCall{Type: "function"}})
-							pos = len(calls) - 1
-							latest[frag.Index] = pos
 						}
 						call := calls[pos].call
 						if frag.ID != "" {
