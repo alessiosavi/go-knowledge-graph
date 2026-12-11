@@ -92,9 +92,14 @@ func chunkInputs(rows []*neo4j.Record, space string) []ChunkVectorInput {
 	return out
 }
 
+// Look chunks up by id first: matching the document side first made Memgraph
+// scan every chunk of the approved domains (880 ms for 32 ids at 42k chunks).
 const chunkClaimMatches = `
+WITH m
 UNWIND $ids AS id
-MATCH (ch:Chunk {id:id})<-[:HAS_CHUNK]-(d:Document)
+MATCH (ch:Chunk {id:id})
+WITH m, ch
+MATCH (d:Document)-[:HAS_CHUNK]->(ch)
 WHERE ` + chunkEligible + ` AND NOT (` + chunkIndexed + `) AND NOT (` + chunkParked + `)
 `
 
