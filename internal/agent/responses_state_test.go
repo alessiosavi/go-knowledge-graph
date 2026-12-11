@@ -228,7 +228,7 @@ func (b *responseBodyBeforeRead) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-func TestResponsesStateForgetBeforeUserReservation(t *testing.T) {
+func TestResponsesStateForgetDuringBodyRead(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		flood bool
@@ -277,19 +277,66 @@ func TestResponsesStateForgetBeforeUserReservation(t *testing.T) {
 	}
 }
 
+func TestResponsesStateOptOutForgetsLeaveWriteCapacity(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2,
+		contentReply("Opted out."), contentReply("Opted out."), contentReply("First stored turn."))
+	h := responseStateHTTP(s)
+	var pendingForget string
+	s.SetConversationStore(conversation.NewCache(conversation.NewMemory(conversation.MemoryOptions{
+		MaxRecords: 1,
+		Before: func(_ context.Context, op conversation.Operation) error {
+			if op == conversation.OpCheckWrite && pendingForget != "" {
+				key := pendingForget
+				pendingForget = ""
+				w := doReq(t, h, http.MethodDelete, responseTestPath+"?user="+key, "", nil)
+				if w.Code != http.StatusNoContent {
+					return fmt.Errorf("forget returned %d: %s", w.Code, w.Body)
+				}
+			}
+			return nil
+		},
+	}), 4, 1<<20))
+
+	for _, user := range []string{"opted-out-one", "opted-out-two"} {
+		pendingForget = user
+		w := doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"store":false,"user":"`+user+`"`), nil)
+		expectAnswerHTTP(t, w, http.StatusConflict, "conversation_deleted", "")
+	}
+	w := doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"store":true,"user":"fresh"`), nil)
+	created := checkResponse(t, w)
+	id := responseID(t, created)
+	read := doReq(t, h, http.MethodGet, responseTestPath+"/"+id, "", nil)
+	if created["stored"] != nil || read.Code != http.StatusOK {
+		t.Fatalf("no response was ever stored, but a fresh keyed POST returned stored=%s warnings=%s and GET returned %d", created["stored"], created["warnings"], read.Code)
+	}
+}
+
+func TestResponsesStateStoresAfterNoMatchForgetFlood(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("First stored turn."))
+	window := s.ResponseCreateWindow()
+	// Advance the store clock without running an HTTP request with an old start time.
+	now := time.Now().Add(-window)
+	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
+		MaxRecords: 1, CreateWindow: window, Now: func() time.Time { return now },
+	}))
+	h := responseStateHTTP(s)
+	for i := range 12 {
+		path := responseTestPath + "?user=unmatched-" + strconv.Itoa(i)
+		expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, path, "", nil), http.StatusNoContent, "", "")
+	}
+	now = time.Now()
+	created := checkResponse(t, doReq(t, h, http.MethodPost, responseTestPath,
+		responseBody(`,"store":true,"user":"unmatched-11"`), nil))
+	path := responseTestPath + "/" + responseID(t, created)
+	expectAnswerHTTP(t, doReq(t, h, http.MethodGet, path, "", nil), http.StatusOK, "", "")
+}
+
 func TestResponsesStateForgetDeadlineIncludesBodyRead(t *testing.T) {
-	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2)
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 2)
 	s.timeout = time.Second
 	synctest.Test(t, func(t *testing.T) {
 		s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
 			CreateWindow: s.ResponseCreateWindow(),
-			Before: func(_ context.Context, op conversation.Operation) error {
-				if op == conversation.OpReserveUser {
-					t.Error("expired request attempted to reserve a user")
-					return context.DeadlineExceeded
-				}
-				return nil
-			},
 		}))
 		h := responseStateHTTP(s)
 		r := httptest.NewRequest(http.MethodPost, responseTestPath, &responseBodyBeforeRead{
@@ -303,6 +350,10 @@ func TestResponsesStateForgetDeadlineIncludesBodyRead(t *testing.T) {
 		h.ServeHTTP(w, r)
 		expectAnswerHTTP(t, w, 504, "agent_timeout", "")
 	})
+	stub.srv.Close()
+	if len(stub.requests) != 0 {
+		t.Fatal("expired request reached the answer backend")
+	}
 }
 
 func TestResponsesStateJourneyJ7b(t *testing.T) {
@@ -401,8 +452,8 @@ func TestReviewerForgetUserAdmissionAtFenceCapacity(t *testing.T) {
 	}
 	beforeCreate = func() {
 		now = time.Now()
-		// With one live record and another key in flight, both user
-		// reservations are occupied. Forget must still commit for both.
+		// The sole record slot is full. Forget must cover both the
+		// stored conversation and the pending create.
 		for _, user := range []string{"visitor", "in-flight"} {
 			expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user="+user, "", nil), 204, "", "")
 		}

@@ -81,12 +81,13 @@ type composeService struct {
 
 func renderCompose(t *testing.T, envFile string, files ...string) composeModel {
 	t.Helper()
-	return renderComposeWithServiceEnv(t, envFile, envFile, files...)
+	return renderComposeWithServiceEnv(t, envFile, envFile, nil, files...)
 }
 
-func renderComposeWithServiceEnv(t *testing.T, interpolationFile, serviceFile string, files ...string) composeModel {
+func renderComposeWithServiceEnv(t *testing.T, interpolationFile, serviceFile string, shell []string, files ...string) composeModel {
 	t.Helper()
 	env := append(minimalEnv(), "GKG_ENV_FILE="+serviceFile, "EDGE_WAF_ENV="+filepath.Join(t.TempDir(), "absent.env"))
+	env = append(env, shell...)
 	version := exec.Command("docker", "compose", "version")
 	version.Env = env
 	if err := version.Run(); err != nil {

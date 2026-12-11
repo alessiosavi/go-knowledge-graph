@@ -369,6 +369,35 @@ func TestComposeEdgeWiring(t *testing.T) {
 	}
 }
 
+func TestComposeAgentStatePrecedence(t *testing.T) {
+	serviceFile := writeFixture(t, "GKG_AGENT_STATE=memory")
+	for _, tc := range []struct {
+		name, fileMode, shellMode, want string
+	}{
+		{name: "default overrides service file", want: "off"},
+		{name: "interpolation file enables both", fileMode: "memory", want: "memory"},
+		{name: "shell overrides interpolation file", fileMode: "memory", shellMode: "off", want: "off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{"MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key"}
+			if tc.fileMode != "" {
+				lines = append(lines, "GKG_AGENT_STATE="+tc.fileMode)
+			}
+			var shell []string
+			if tc.shellMode != "" {
+				shell = []string{"GKG_AGENT_STATE=" + tc.shellMode}
+			}
+			model := renderComposeWithServiceEnv(t, writeFixture(t, lines...), serviceFile, shell)
+			for _, name := range []string{"gkg", "edge"} {
+				got := model.Services[name].Environment["GKG_AGENT_STATE"]
+				if got == nil || *got != tc.want {
+					t.Errorf("%s must use GKG_AGENT_STATE=%s", name, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestComposeEdgeCheckUsesProductionLimits(t *testing.T) {
 	fixture := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key")
 	model := renderCompose(t, fixture, "deploy/docker-compose.yml", "deploy/compose.light.yml", "deploy/compose.edgecheck.yml")
@@ -515,12 +544,12 @@ func TestComposeConverterBudgetsWithSeparateEnvFiles(t *testing.T) {
 	serviceFile := writeFixture(t, "GKG_CONVERTER_DOCUMENT_TIMEOUT_S=60", "GKG_CONVERTER_SYNC_WAIT_S=200")
 	t.Run("document budget from service file", func(t *testing.T) {
 		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key")
-		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile, nil)
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
 	})
 	t.Run("sync wait supplied to interpolation", func(t *testing.T) {
 		interpolationFile := writeFixture(t, "MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "GKG_CONVERTER_SYNC_WAIT_S=180")
-		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile)
+		model := renderComposeWithServiceEnv(t, interpolationFile, serviceFile, nil)
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_DOCUMENT_TIMEOUT_S", "60")
 		wantEnv(t, model.Services["gkg"], "GKG_CONVERTER_SYNC_WAIT_S", "180")
 		wantEnv(t, model.Services["docling"], "DOCLING_SERVE_MAX_SYNC_WAIT", "180")

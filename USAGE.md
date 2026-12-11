@@ -830,10 +830,8 @@ returns `400 invalid_request`. Send any needed history as `context.history`.
 
 `GKG_AGENT_STATE=memory` enables process-local state. Restart loses all
 responses. Memory mode provides up to 4,096 live responses and 64 MiB of
-decoded record and rendered payload storage. It separately budgets 8,192
-response deletion markers, including reservations for live responses, and
-8,192 user fence slots, including reservations for live and in-flight writes.
-A create that exceeds capacity returns `stored: false` and a `not_stored`
+decoded record and rendered payload storage. A create that exceeds either
+limit returns `stored: false` and a `not_stored`
 warning. The replay cache is capped at 1,024 entries and
 `GKG_AGENT_STATE_HOT_MB` MiB (default 64). Idle conversations expire after
 `GKG_AGENT_STATE_RETENTION` (Go duration, default `720h`, or 30 days).
@@ -862,12 +860,10 @@ ID lookups return `404 response_not_found` for missing, expired or out-of-scope
 responses. GET and continuation recheck the stored domain scope. Deletion by
 ID stays available to the original caller after a domain or scope change.
 A create that encounters a deletion fence returns `409 conversation_deleted`.
-Response deletion markers and fences for matched user deletions last 30 days.
-A user deletion with no match still fences earlier creates for
-`GKG_AGENT_TIMEOUT_S` plus five seconds for hydration and commit. These
-short-lived fences have a separate 4,096-key budget. At capacity, 4,096
-caller hash buckets cover overflow. During that window, a bucket can also
-reject other first turns that started before the forget and hash to it.
+Response deletion markers and fences for user deletions that remove a
+stored conversation last 30 days. A user deletion with no stored match
+fences earlier creates for the same caller and user key for
+`GKG_AGENT_TIMEOUT_S` plus five seconds for hydration and commit.
 Creates that start after the fence proceed normally. Text already emitted
 under `GKG_AGENT_LOG` follows log rotation independently of response storage.
 

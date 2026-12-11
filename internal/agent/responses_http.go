@@ -114,8 +114,8 @@ func (s *Server) ResponsesHandler() http.Handler {
 			var cancel context.CancelFunc
 			deadline := time.Now().Add(s.timeout)
 			if !unattested && req.previousID == "" && req.userKey != "" {
-				// Body decoding precedes reservation. Include it in the
-				// lifetime of a first turn that a user forget can fence.
+				// Include body decoding in the lifetime of a first turn
+				// that a user forget can fence.
 				if limit := started.Add(s.ResponseCreateWindow()); limit.Before(deadline) {
 					deadline = limit
 				}
@@ -123,12 +123,8 @@ func (s *Server) ResponsesHandler() http.Handler {
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()
 			if !unattested {
-				release, err := s.prepareResponseConversation(w, ctx, req, &state)
-				if err != nil {
+				if err := s.prepareResponseConversation(w, ctx, req, &state); err != nil {
 					return err
-				}
-				if release != nil {
-					defer release()
 				}
 			}
 		}

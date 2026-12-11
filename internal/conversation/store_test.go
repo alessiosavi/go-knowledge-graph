@@ -129,9 +129,6 @@ func TestConversationStoreContract(t *testing.T) {
 
 			newConv, newRoot := conv, root
 			newConv.ID, newRoot.ID, newRoot.ConversationID = "new", "new", "new"
-			release, err := store.ReserveUser(ctx, access.Principal, conv.User)
-			check(err, nil)
-			defer release()
 			check(store.DeleteUser(ctx, access.Principal, conv.User), nil)
 			check(store.Create(ctx, newConv, newRoot), ErrConversationDeleted)
 			now = now.Add(time.Second)
@@ -166,34 +163,78 @@ func TestConversationForgetFenceExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	forget("keyed")
-	forget("overflow")
-	record := ResponseRecord{ID: "first", ConversationID: "conv", Access: access, User: "overflow", StartedAt: now}
+	forget("swept")
+	forget("accessed")
+	record := ResponseRecord{ID: "first", ConversationID: "conv", Access: access, User: "accessed", StartedAt: now}
 	conv := Conversation{ID: record.ConversationID, Access: access, User: record.User}
 	if err := store.Create(ctx, conv, record); !errors.Is(err, ErrConversationDeleted) {
-		t.Fatalf("live overflow fence: create error = %v", err)
+		t.Fatalf("live short fence: create error = %v", err)
 	}
 
 	now = now.Add(window)
 	if err := store.Create(ctx, conv, record); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("after fence expiry: stale create error = %v, want deadline exceeded", err)
 	}
-	if len(store.shortFences.entries) != 0 || len(store.shortFences.overflow) != 0 {
-		t.Fatal("create did not evict expired fences on access")
+	if _, ok := store.shortFences[userBinding{access.Principal, record.User}]; ok {
+		t.Fatal("create did not evict the accessed expired fence")
 	}
 
-	forget("keyed")
-	forget("overflow")
-	now = now.Add(window)
 	if _, err := store.Expire(ctx, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.shortFences.entries) != 0 || len(store.shortFences.overflow) != 0 {
+	if len(store.shortFences) != 0 {
 		t.Fatal("expiry sweep retained expired fences")
 	}
 	record.StartedAt = now
 	if err := store.Create(ctx, conv, record); err != nil {
 		t.Fatalf("fresh create after sweep: %v", err)
+	}
+
+	now = now.Add(time.Second)
+	forget(record.User)
+	matchedAt := now
+	now = now.Add(window)
+	forget(record.User)
+	now = now.Add(window)
+	if err := store.CheckWrite(ctx, record); !errors.Is(err, ErrConversationDeleted) {
+		t.Fatalf("after the repeat forget's short fence expires: %v, want the matched fence to block", err)
+	}
+
+	now = matchedAt.Add(deletionRetention)
+	if _, err := store.Expire(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.matchedFences) != 0 || len(store.tombstones) != 0 {
+		t.Fatal("sweep retained expired matched fences or deletion markers")
+	}
+}
+
+func TestNoMatchForgetExpiresPromptly(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	const window = 6 * time.Second
+	m := NewMemory(MemoryOptions{MaxRecords: 1, CreateWindow: window, Now: func() time.Time { return now }})
+	principal := Principal{Source: "edge", Name: "fixture"}
+	for _, user := range []string{"canceled-one", "canceled-two"} {
+		started := now
+		now = now.Add(time.Millisecond)
+		if err := m.DeleteUser(ctx, principal, user); err != nil {
+			t.Fatal(err)
+		}
+		conv := Conversation{ID: user, Access: Access{Principal: principal, Domain: "catalog"}, User: user}
+		first := ResponseRecord{ID: user, ConversationID: conv.ID, Access: conv.Access, User: user, StartedAt: started}
+		if err := m.Create(ctx, conv, first); !errors.Is(err, ErrConversationDeleted) {
+			t.Fatalf("the forget must still fence a preexisting attempt: %v", err)
+		}
+	}
+	now = now.Add(window)
+	if expired, err := m.Expire(ctx, now); err != nil || expired != 0 {
+		t.Fatalf("expected no stored conversations, got %d expired and err %v", expired, err)
+	}
+	conv := Conversation{ID: "fresh", Access: Access{Principal: principal, Domain: "catalog"}, User: "fresh"}
+	first := ResponseRecord{ID: "fresh", ConversationID: conv.ID, Access: conv.Access, User: conv.User, StartedAt: now}
+	if err := m.Create(ctx, conv, first); err != nil {
+		t.Fatalf("fresh create after no-match forgets expired: %v", err)
 	}
 }
 
@@ -318,14 +359,22 @@ func TestReviewerDeleteReclaimsRecordSlot(t *testing.T) {
 	if err := store.Delete(ctx, access, "first"); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(time.Hour)
-	if _, err := store.Expire(ctx, now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if err := create("second"); err != nil {
-		t.Fatalf("deleted record still consumes sole storage slot: %v", err)
+	for _, id := range []string{"second", "third", "fourth"} {
+		if err := create(id); err != nil {
+			t.Fatalf("deletion markers consume the sole storage slot: %v", err)
+		}
+		if err := store.Delete(ctx, access, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := store.Delete(ctx, access, "first"); err != nil {
 		t.Fatalf("repeat deletion should stay idempotent while its tombstone lives: %v", err)
+	}
+	now = now.Add(deletionRetention)
+	if err := store.Delete(ctx, access, "first"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("repeat deletion after marker expiry: %v", err)
+	}
+	if err := create("second"); err != nil {
+		t.Fatalf("expired marker still holds the response ID: %v", err)
 	}
 }

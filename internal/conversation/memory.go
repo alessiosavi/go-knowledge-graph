@@ -19,18 +19,17 @@ const (
 type Operation string
 
 const (
-	OpReserveUser Operation = "reserve_user"
-	OpCreate      Operation = "create"
-	OpAppend      Operation = "append"
-	OpCheckWrite  Operation = "check_write"
-	OpHead        Operation = "head"
-	OpGet         Operation = "get"
-	OpReplay      Operation = "replay"
-	OpTouch       Operation = "touch"
-	OpCheckpoint  Operation = "checkpoint"
-	OpDelete      Operation = "delete"
-	OpDeleteUser  Operation = "delete_user"
-	OpExpire      Operation = "expire"
+	OpCreate     Operation = "create"
+	OpAppend     Operation = "append"
+	OpCheckWrite Operation = "check_write"
+	OpHead       Operation = "head"
+	OpGet        Operation = "get"
+	OpReplay     Operation = "replay"
+	OpTouch      Operation = "touch"
+	OpCheckpoint Operation = "checkpoint"
+	OpDelete     Operation = "delete"
+	OpDeleteUser Operation = "delete_user"
+	OpExpire     Operation = "expire"
 )
 
 type MemoryOptions struct {
@@ -45,15 +44,16 @@ type MemoryOptions struct {
 	Before func(context.Context, Operation) error
 }
 
-// Memory is a bounded, process-local store. Restart loses all state.
+// Memory is a process-local store with capped response storage and
+// time-limited deletion metadata. Restart loses all state.
 type Memory struct {
 	mu            sync.Mutex
 	opts          MemoryOptions
 	records       map[string]ResponseRecord
 	conversations map[string]*memoryConversation
 	tombstones    map[string]tombstone
-	users         map[userBinding]*userState
-	shortFences   shortFences
+	matchedFences userFences
+	shortFences   userFences
 	bytes         int
 }
 
@@ -73,9 +73,23 @@ type userBinding struct {
 	user      string
 }
 
-type userState struct {
-	refs      int // live conversations and in-flight first turns
-	deletedAt time.Time
+type userFences map[userBinding]time.Time
+
+func (f userFences) blocks(key userBinding, started, now time.Time, retention time.Duration) bool {
+	at, ok := f[key]
+	if ok && now.Sub(at) >= retention {
+		delete(f, key)
+		return false
+	}
+	return ok && !started.After(at)
+}
+
+func (f userFences) expire(now time.Time, retention time.Duration) {
+	for key, at := range f {
+		if now.Sub(at) >= retention {
+			delete(f, key)
+		}
+	}
 }
 
 func NewMemory(opts MemoryOptions) *Memory {
@@ -99,8 +113,8 @@ func NewMemory(opts MemoryOptions) *Memory {
 		records:       make(map[string]ResponseRecord),
 		conversations: make(map[string]*memoryConversation),
 		tombstones:    make(map[string]tombstone),
-		users:         make(map[userBinding]*userState),
-		shortFences:   newShortFences(opts.MaxRecords, opts.CreateWindow),
+		matchedFences: make(userFences),
+		shortFences:   make(userFences),
 	}
 }
 
@@ -123,49 +137,6 @@ func (m *Memory) lock(ctx context.Context, op Operation) error {
 	return nil
 }
 
-func (m *Memory) ReserveUser(ctx context.Context, principal Principal, user string) (func(), error) {
-	if user == "" {
-		return nil, ErrConflict
-	}
-	if err := m.lock(ctx, OpReserveUser); err != nil {
-		return nil, err
-	}
-	defer m.mu.Unlock()
-	key := userBinding{principal, user}
-	if err := m.pinUser(key, m.opts.Now()); err != nil {
-		return nil, err
-	}
-	return sync.OnceFunc(func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.unpinUser(key)
-	}), nil
-}
-
-func (m *Memory) pinUser(key userBinding, now time.Time) error {
-	state := m.users[key]
-	if state == nil {
-		if len(m.users) >= 2*m.opts.MaxRecords {
-			m.purgeDeletionMarkers(now)
-			if len(m.users) >= 2*m.opts.MaxRecords {
-				return ErrCapacity
-			}
-		}
-		state = &userState{}
-		m.users[key] = state
-	}
-	state.refs++
-	return nil
-}
-
-func (m *Memory) unpinUser(key userBinding) {
-	state := m.users[key]
-	state.refs--
-	if state.refs == 0 && state.deletedAt.IsZero() {
-		delete(m.users, key)
-	}
-}
-
 func (m *Memory) Create(ctx context.Context, conv Conversation, first ResponseRecord) error {
 	if err := m.lock(ctx, OpCreate); err != nil {
 		return err
@@ -182,16 +153,7 @@ func (m *Memory) Create(ctx context.Context, conv Conversation, first ResponseRe
 	}
 	conv.CreatedAt, conv.LastUsedAt, conv.DeletedAt = now, now, time.Time{}
 	row := &memoryConversation{Conversation: conv}
-	key := userBinding{conv.Access.Principal, conv.User}
-	if conv.User != "" {
-		if err := m.pinUser(key, now); err != nil {
-			return err
-		}
-	}
 	if err := m.insert(row, first, now); err != nil {
-		if conv.User != "" {
-			m.unpinUser(key)
-		}
 		return err
 	}
 	m.conversations[conv.ID] = row
@@ -250,39 +212,26 @@ func (m *Memory) checkFence(rec ResponseRecord, now time.Time) error {
 		return nil
 	}
 	key := userBinding{rec.Access.Principal, rec.User}
-	state := m.users[key]
-	if state != nil && !state.deletedAt.IsZero() &&
-		now.Sub(state.deletedAt) < deletionRetention && !rec.StartedAt.After(state.deletedAt) {
+	if m.matchedFences.blocks(key, rec.StartedAt, now, deletionRetention) ||
+		m.shortFences.blocks(key, rec.StartedAt, now, m.opts.CreateWindow) {
 		return ErrConversationDeleted
 	}
-	if rec.PreviousID == "" {
-		if m.shortFences.blocks(key, rec.StartedAt, now) {
-			return ErrConversationDeleted
-		}
-		// A delayed context timer must not allow a first turn to commit
-		// after a forget that could have fenced it has expired.
-		if !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= m.opts.CreateWindow {
-			return context.DeadlineExceeded
-		}
+	// A delayed context timer must not allow a first turn to commit
+	// after a forget that could have fenced it has expired.
+	if rec.PreviousID == "" && !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= m.opts.CreateWindow {
+		return context.DeadlineExceeded
 	}
 	return nil
 }
 
 func (m *Memory) insert(conv *memoryConversation, rec ResponseRecord, now time.Time) error {
-	if _, found := m.records[rec.ID]; found || !m.tombstones[rec.ID].deletedAt.IsZero() || rec.ID == "" {
+	_, deleted := m.activeTombstone(rec.ID, now)
+	if _, found := m.records[rec.ID]; found || deleted || rec.ID == "" {
 		return ErrConflict
 	}
 	rec.Bytes = recordBytes(rec)
 	if len(m.records) >= m.opts.MaxRecords || rec.Bytes > m.opts.MaxBytes-m.bytes {
 		return ErrCapacity
-	}
-	// Each stored response reserves room for its own deletion marker,
-	// even when all live slots and the extra marker headroom are occupied.
-	if len(m.records)+len(m.tombstones) >= 2*m.opts.MaxRecords {
-		m.purgeDeletionMarkers(now)
-		if len(m.records)+len(m.tombstones) >= 2*m.opts.MaxRecords {
-			return ErrCapacity
-		}
 	}
 	m.records[rec.ID] = cloneRecord(rec)
 	m.bytes += rec.Bytes
@@ -398,13 +347,22 @@ func (m *Memory) SaveCheckpoint(ctx context.Context, conversationID, id string, 
 	return nil
 }
 
+func (m *Memory) activeTombstone(id string, now time.Time) (tombstone, bool) {
+	stone, ok := m.tombstones[id]
+	if ok && now.Sub(stone.deletedAt) >= deletionRetention {
+		delete(m.tombstones, id)
+		return tombstone{}, false
+	}
+	return stone, ok
+}
+
 func (m *Memory) Delete(ctx context.Context, access Access, id string) error {
 	if err := m.lock(ctx, OpDelete); err != nil {
 		return err
 	}
 	defer m.mu.Unlock()
 	now := m.opts.Now()
-	if stone, ok := m.tombstones[id]; ok && now.Sub(stone.deletedAt) < deletionRetention && matches(access, stone.access) {
+	if stone, ok := m.activeTombstone(id, now); ok && matches(access, stone.access) {
 		return nil
 	}
 	_, conv, err := m.lookup(access, id)
@@ -425,16 +383,19 @@ func (m *Memory) DeleteUser(ctx context.Context, principal Principal, user strin
 	}
 	now := m.opts.Now()
 	key := userBinding{principal, user}
-	state := m.users[key]
-	if state == nil || state.refs == 0 {
-		m.shortFences.add(key, now)
-		return nil
-	}
-	state.deletedAt = now
+	matched := false
 	for _, conv := range m.conversations {
 		if conv.Access.Principal == principal && conv.User == user {
 			m.remove(conv, now)
+			matched = true
 		}
+	}
+	// A repeat forget refreshes the short fence without extending an
+	// earlier matched forget's retention.
+	if matched {
+		m.matchedFences[key] = now
+	} else {
+		m.shortFences[key] = now
 	}
 	return nil
 }
@@ -448,9 +409,6 @@ func (m *Memory) remove(conv *memoryConversation, deletedAt time.Time) {
 		}
 	}
 	delete(m.conversations, conv.ID)
-	if conv.User != "" {
-		m.unpinUser(userBinding{conv.Access.Principal, conv.User})
-	}
 }
 
 func (m *Memory) Expire(ctx context.Context, idleBefore time.Time) (int, error) {
@@ -459,8 +417,11 @@ func (m *Memory) Expire(ctx context.Context, idleBefore time.Time) (int, error) 
 	}
 	defer m.mu.Unlock()
 	now := m.opts.Now()
-	m.purgeDeletionMarkers(now)
-	m.shortFences.expire(now)
+	for id := range m.tombstones {
+		m.activeTombstone(id, now)
+	}
+	m.matchedFences.expire(now, deletionRetention)
+	m.shortFences.expire(now, m.opts.CreateWindow)
 	count := 0
 	for _, conv := range m.conversations {
 		if !conv.LastUsedAt.After(idleBefore) {
@@ -469,22 +430,6 @@ func (m *Memory) Expire(ctx context.Context, idleBefore time.Time) (int, error) 
 		}
 	}
 	return count, nil
-}
-
-func (m *Memory) purgeDeletionMarkers(now time.Time) {
-	for id, stone := range m.tombstones {
-		if now.Sub(stone.deletedAt) >= deletionRetention {
-			delete(m.tombstones, id)
-		}
-	}
-	for key, state := range m.users {
-		if !state.deletedAt.IsZero() && now.Sub(state.deletedAt) >= deletionRetention {
-			state.deletedAt = time.Time{}
-			if state.refs == 0 {
-				delete(m.users, key)
-			}
-		}
-	}
 }
 
 func cloneRecord(rec ResponseRecord) ResponseRecord {

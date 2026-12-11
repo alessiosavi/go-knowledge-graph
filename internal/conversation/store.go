@@ -101,9 +101,6 @@ type Replay struct {
 // own their copies of records and replay data. They enforce idle expiry on every
 // access, including Head. A successful continuation or Touch renews the lease.
 type ConversationStore interface {
-	// ReserveUser reserves deletion metadata for a first turn with a nonempty
-	// user key before running the answer. Call the release function when done.
-	ReserveUser(context.Context, Principal, string) (release func(), err error)
 	Create(context.Context, Conversation, ResponseRecord) error
 	Append(context.Context, ResponseRecord) error
 	// CheckWrite checks liveness and fences for an unstored response and renews
