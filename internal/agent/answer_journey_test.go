@@ -18,6 +18,10 @@ import (
 const lampSearch = `{"query":"lamps","kind":"product"}`
 
 func answerJourneyStore() *answerHTTPStore {
+	return answerJourneyStoreWithChunks("chunk-a", "chunk-b")
+}
+
+func answerJourneyStoreWithChunks(chunkA, chunkB string) *answerHTTPStore {
 	a := answerCard(lampA, "a", answerEvidence("weight", "120 g"))
 	b := answerCard(lampB, "b", answerEvidence("weight", "180 g"))
 	c := answerCard(lampC, "c")
@@ -34,14 +38,14 @@ func answerJourneyStore() *answerHTTPStore {
 			detail: graph.ProductDetailWithMentions{
 				ProductDetail: graph.ProductDetail{Product: a.Product, Features: a.Features},
 				ProductMentionFields: &graph.ProductMentionFields{Mentions: []graph.ProductChunkMention{
-					{ChunkID: "chunk-a", Excerpt: "Lamp A weighs 120 g.", DocID: "doc-a"},
+					{ChunkID: chunkA, Excerpt: "Lamp A weighs 120 g.", DocID: "doc-a"},
 				}, MentionsTotal: 1},
 			},
 			readChunk: func(id string) (graph.Chunk, error) {
 				switch id {
-				case "chunk-a":
+				case chunkA:
 					return graph.Chunk{ID: id, DocID: "doc-a", Domain: answerTestDomain, Text: "Lamp A weighs 120 g."}, nil
-				case "chunk-b":
+				case chunkB:
 					return graph.Chunk{ID: id, DocID: "doc-b", Domain: answerTestDomain, Text: "Lamp B weighs 180 g."}, nil
 				default:
 					return graph.Chunk{}, graph.ErrNotFound
@@ -50,8 +54,8 @@ func answerJourneyStore() *answerHTTPStore {
 		},
 		cards: graph.ProductCards{Cards: map[string]graph.ProductCard{lampA: a, lampB: b, lampC: c}},
 		docs: map[string]graph.ChunkDocument{
-			"chunk-a": {DocumentID: "doc-a", Title: "Lamp A manual", Source: "manual-a.pdf"},
-			"chunk-b": {DocumentID: "doc-b", Title: "Lamp B manual", Source: "manual-b.pdf"},
+			chunkA: {DocumentID: "doc-a", Title: "Lamp A manual", Source: "manual-a.pdf"},
+			chunkB: {DocumentID: "doc-b", Title: "Lamp B manual", Source: "manual-b.pdf"},
 		},
 	}
 }

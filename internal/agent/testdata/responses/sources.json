@@ -18,7 +18,7 @@
   ],
   "sources": [
     {
-      "key": "chunk:chunk-a",
+      "key": "chunk:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",
       "kind": "passage",
       "title": "Lamp A manual",
       "documents": [
@@ -30,7 +30,7 @@
           "page_start": null,
           "page_end": null,
           "passage_ids": [
-            "chunk-a"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0"
           ]
         }
       ]
