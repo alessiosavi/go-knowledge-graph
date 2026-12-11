@@ -178,7 +178,7 @@ func (s *Server) StreamHandler() http.Handler {
 // eventPayload shapes one streamEvent for its SSE frame.
 func eventPayload(ev streamEvent) any {
 	if ev.Kind == "tool" {
-		return map[string]any{"name": ev.Tool, "arguments": ev.Arguments}
+		return map[string]any{"name": ev.Tool, "arguments": ev.Arguments, "label": ev.Label}
 	}
 	return map[string]any{"text": ev.Text}
 }

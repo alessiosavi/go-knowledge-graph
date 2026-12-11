@@ -150,6 +150,51 @@ test("text asks stay unscoped on single-store instances in JSON and streaming mo
   }
 });
 
+test("text ask shows tool labels, keeps diagnostics collapsed, and downloads the answer", async () => {
+  const tool = "get_product";
+  const label = "Reading a product";
+  const id = "dentalica.com:4611686018427388053";
+  const args = { product_id: id };
+  const product = { product_id: id, title: "MinutenSpray-classic" };
+  const answer = "**MinutenSpray-classic**";
+  const response = { answer, steps: 1, evidence: [
+    { tool, label, arguments: args, result: product },
+    { tool: "get_chunks", label: "Reading passages", result: { chunks: [{ id }, { id }] } },
+  ] };
+  for (const stream of [false, true]) {
+    const p = await page(undefined, { ...status, stream }, domains);
+    const list = get(p, "ask-evidence");
+    if (stream) {
+      let controller;
+      const body = new ReadableStream({ start(c) { controller = c; } });
+      const frame = (type, data) => controller.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
+      p.replies.set("/v1/agent/ask/stream", () => new Response(body));
+      await ask(p);
+      frame("tool", { name: tool, label, arguments: args });
+      await setImmediate();
+      assert.equal(deepText(list), label);
+      assert.equal(tags(list, "pre").length, 0);
+      frame("done", response);
+      controller.close();
+      await setImmediate();
+    } else {
+      p.replies.set("/v1/agent/ask", response);
+      await ask(p);
+    }
+    assert.match(deepText(list.children[0]), /Reading a product.*MinutenSpray-classic/);
+    assert.match(deepText(list.children[1]), /Reading passages.*2 passages/);
+    const raw = tags(list, "details");
+    assert.equal(raw.length, 2);
+    assert.ok(list.children.every((row) => row.children.filter((node) => node.tag !== "details")
+      .every((node) => !deepText(node).includes(id))));
+    assert.ok(raw.every((node) => !node.open && deepText(node.children[0]) === "Raw data"));
+    assert.ok(tags(list, "pre").every((node) => raw.includes(node.parentNode)));
+    assert.match(deepText(raw[0]), /"arguments".*"result"/s);
+    assert.match(deepText(raw[0]), /dentalica\.com:4611686018427388053/);
+    assert.equal(await resolveObjectURL(get(p, "ask-download").href).text(), answer);
+  }
+});
+
 test("leaving structured mode restores All domains for text and re-entering auto-selects again", async () => {
   const p = await structured();
   assert.equal(get(p, "ask-domain").value, catalogue.id);

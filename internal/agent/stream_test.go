@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -365,7 +364,7 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 		final        []string
 		wantAnswer   string
 		wantHTML     string
-		wantDeltas   []string
+		wantDeltas   string
 		wantRequests int
 	}{
 		{
@@ -373,7 +372,7 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 			final:        []string{sseContent("## Budget answer\n\n"), sseContent("**Gathered evidence.**"), sseFinish("stop"), sseDone},
 			wantAnswer:   "## Budget answer\n\n**Gathered evidence.**",
 			wantHTML:     "<h2>Budget answer</h2>\n<p><strong>Gathered evidence.</strong></p>\n",
-			wantDeltas:   []string{"## Budget answer\n\n", "**Gathered evidence.**"},
+			wantDeltas:   "## Budget answer\n\n**Gathered evidence.**",
 			wantRequests: 3,
 		},
 		{
@@ -428,7 +427,7 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 					t.Errorf("unexpected error event: %s", ev.data)
 				}
 			}
-			if !slices.Equal(deltas, tc.wantDeltas) {
+			if strings.Join(deltas, "") != tc.wantDeltas {
 				t.Errorf("deltas = %q, want %q", deltas, tc.wantDeltas)
 			}
 			last := events[len(events)-1]

@@ -684,7 +684,7 @@ func (a mcpAsker) Ask(ctx context.Context, question, domain string, progress fun
 	}
 	evidence := make([]mcpserver.AskEvidence, len(resp.Evidence))
 	for i, item := range resp.Evidence {
-		evidence[i] = mcpserver.AskEvidence(item)
+		evidence[i] = mcpserver.AskEvidence{Tool: item.Tool, Arguments: item.Arguments, Result: item.Result}
 	}
 	return mcpserver.AskResult{Answer: resp.Answer, Steps: resp.Steps, Evidence: evidence}, nil
 }

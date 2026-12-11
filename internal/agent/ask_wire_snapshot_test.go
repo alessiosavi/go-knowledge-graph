@@ -28,7 +28,7 @@ const (
 	askWireDocID    = "11111111111111111111111111111111"
 	askWireChunkID  = askWireDocID + "-c0"
 	askWireAnswer   = "**Desk lamp** (`shop.example:1`) has two brightness settings.\n\n" +
-		"- Source: `" + askWireChunkID + "`."
+		"- Source: Desk lamp guide (`" + askWireChunkID + "`)."
 	askProviderGolden       = "ask-provider-requests.golden.json"
 	askStreamProviderGolden = "ask-stream-provider-requests.golden.json"
 )

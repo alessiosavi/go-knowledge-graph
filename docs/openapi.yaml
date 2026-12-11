@@ -1528,8 +1528,8 @@ paths:
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
         starts, HTTP status stays 200, including agent/provider errors.
-        Each named event has a JSON data payload: `tool` has name and arguments,
-        `delta` has text, `done` has the authoritative full AgentAnswer (including
+        Each named event has a JSON data payload. `tool` has name, arguments and
+        a human-readable label. `delta` has projected answer text, `done` has the authoritative full AgentAnswer (including
         answer_html when present), and `error` has error and detail. A terminal
         error is `agent_timeout` for deadline expiry, `auth_permanent` or
         `auth_transient` for a GCP auth failure, or `agent_error` for other failures.
@@ -1556,11 +1556,14 @@ paths:
               x-sse-events:
                 tool:
                   type: object
-                  required: [name, arguments]
+                  required: [name, arguments, label]
                   properties:
                     name: { type: string }
                     arguments:
                       description: Raw JSON arguments, of any JSON type; invalid JSON is represented as a string. May be null.
+                    label:
+                      type: string
+                      description: Human-readable tool progress. Budget-refused calls use Skipped (limit reached).
                 delta:
                   type: object
                   required: [text]
@@ -1580,7 +1583,7 @@ paths:
                 : ping
 
                 event: tool
-                data: {"name":"search","arguments":{"query":"Ada"}}
+                data: {"name":"search","arguments":{"query":"Ada"},"label":"Searching the catalogue: Ada"}
 
                 event: delta
                 data: {"text":"Ada"}
@@ -2922,7 +2925,7 @@ components:
       type: object
       required: [answer, evidence, steps]
       properties:
-        answer: { type: string }
+        answer: { type: string, description: Reader-facing Markdown with internal citation IDs and markers removed from prose. }
         answer_html:
           type: string
           description: Optional server-rendered Markdown answer with raw HTML omitted and unsafe destinations neutralized.
@@ -2939,6 +2942,9 @@ components:
       required: [tool]
       properties:
         tool: { type: string }
+        label:
+          type: string
+          description: Human-readable label on plain ask evidence, also sent in the corresponding tool event when streaming.
         arguments:
           description: Raw JSON tool arguments, of any JSON type; invalid JSON is represented as a string. May be null or omitted.
         result:

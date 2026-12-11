@@ -32,15 +32,11 @@ func TestSystemPromptSchema(t *testing.T) {
 		"Chunk search hits carry document_id, document_date and document_date_source; entity hits carry none.",
 		"document_date_source 'caller' is the source's own date; 'ingest' is only when gkg received it and does not show how recent the content is. For a current-state question with conflicting comparable evidence, prefer the newest caller-dated source, cite its date, and mention any undated conflicting source.",
 		"When the question names a period, pass since/until to search, get_entity, traverse or list_documents.",
-		"Cite a product by its store-prefixed product_id (for example dentalica.com:1000), not by its graph id.",
 		"A product hit matched by meaning is a candidate: read the product (get_product with_texts and the matched key as text_keys) before saying it has a property, say whether the value is checked, and use find_products with min/max for numeric limits.",
 	} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Errorf("system prompt missing %q", want)
 		}
-	}
-	if !strings.Contains(planFinalPrompt, "cite a product by its store-prefixed product_id, not by its graph id") {
-		t.Errorf("plan final prompt missing the product citation rule: %q", planFinalPrompt)
 	}
 	_, strategy, ok := strings.Cut(systemPrompt, "Strategy: ")
 	if !ok {
@@ -687,8 +683,8 @@ func TestToolsRejectedStreamingStaysOn(t *testing.T) {
 	if _, ok := stub.requests[3]["tools"]; ok {
 		t.Error("final request must not send tools")
 	}
-	if strings.Join(deltas, "|") != "Final |answer." {
-		t.Errorf("deltas = %q, want [Final  answer.]", deltas)
+	if strings.Join(deltas, "") != resp.Answer {
+		t.Errorf("deltas = %q, want %q", deltas, resp.Answer)
 	}
 	if unsupported, _ := s.llm.streamState(); unsupported {
 		t.Error("streamUnsupported = true, want false after both requests rejected tools")
@@ -853,8 +849,8 @@ func TestPlanFinalCallStreams(t *testing.T) {
 	if resp.Answer != "Final answer." {
 		t.Errorf("Answer = %q, want the streamed assembly", resp.Answer)
 	}
-	if strings.Join(deltas, "|") != "Final |answer." {
-		t.Errorf("deltas = %q, want the two streamed fragments", deltas)
+	if strings.Join(deltas, "") != resp.Answer {
+		t.Errorf("deltas = %q, want %q", deltas, resp.Answer)
 	}
 	if len(stub.requests) != 2 || stub.requests[1]["stream"] != true {
 		t.Errorf("requests = %v, want [plan(plain), final(stream)]", streamFlags(stub))
@@ -913,7 +909,7 @@ func TestProductEvidencePromptRouting(t *testing.T) {
 		"Search can return product hits (kind product) with an id for get_product.",
 		"Pass a product page's chunk_ids to get_chunks to read its passages.",
 		"If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits.",
-		"Cite the chunk ids of the passages you used.",
+		"Cite the passages you used by document title.",
 	}
 	for _, prompt := range []struct{ name, text string }{{"system", systemPrompt}, {"plan", planSystemPrompt}} {
 		for _, rule := range rules {
@@ -937,6 +933,16 @@ func TestProductEvidencePromptRouting(t *testing.T) {
 	} {
 		if count := strings.Count(hint, want); count != 1 {
 			t.Errorf("plan prompt tool argument hint includes %q %d times, want once", want, count)
+		}
+	}
+}
+
+func TestPlainAskHumanReadableCitations(t *testing.T) {
+	for _, prompt := range []string{systemPrompt, planSystemPrompt, planFinalPrompt} {
+		for _, want := range []string{"product title", "brand", "catalogue code or SKU", "document title", "entity name", "internal IDs"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("plain ask prompt lacks citation guidance %q", want)
+			}
 		}
 	}
 }

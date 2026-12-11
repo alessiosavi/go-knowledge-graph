@@ -45,6 +45,7 @@ func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply ch
 
 type toolOutcome struct {
 	call       obs.AgentToolCall
+	label      string
 	result     any
 	searchLegs []map[string]int
 }
@@ -101,16 +102,19 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		for i := range batch {
 			outcome := &batch[i]
 			call := &outcome.call
+			if concurrency == 1 && s.contextBudgetReached(transcript.bytes) && call.Refused != obs.RefusedToolNotAllowed {
+				call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
+			}
+			if answer == nil {
+				outcome.label = toolLabel(call.Tool, call.Arguments, call.Refused != "")
+			}
 			if emit != nil {
-				emitErr = emit(streamEvent{Kind: "tool", Tool: call.Tool, Arguments: rawOrNull([]byte(call.Arguments)), firstInStep: call.Call == 1})
+				emitErr = emit(streamEvent{Kind: "tool", Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), firstInStep: call.Call == 1})
 				if emitErr != nil {
 					stoppedAt = call.Call - 1
 					batch = batch[:i]
 					break
 				}
-			}
-			if concurrency == 1 && s.contextBudgetReached(transcript.bytes) && call.Refused != obs.RefusedToolNotAllowed {
-				call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
 			}
 			if call.Refused != "" {
 				continue
@@ -154,7 +158,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 			}
 			outcome.result = nil
-			item := EvidenceItem{Tool: call.Tool, Arguments: rawOrNull([]byte(call.Arguments)), Result: raw}
+			item := EvidenceItem{Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), Result: raw}
 			if answer == nil {
 				transcript.evidence = append(transcript.evidence, item)
 			}
@@ -187,4 +191,38 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		}
 	}
 	return visible, nil
+}
+
+func toolLabel(tool, arguments string, refused bool) string {
+	if refused {
+		return "Skipped (limit reached)"
+	}
+	switch tool {
+	case "search":
+		var args struct{ Query string }
+		if json.Unmarshal([]byte(arguments), &args) == nil {
+			if query := projectPlainAnswer(args.Query); query != "" {
+				return "Searching the catalogue: " + query
+			}
+		}
+		return "Searching the catalogue"
+	case "get_product":
+		return "Reading a product"
+	case "get_chunks":
+		return "Reading passages"
+	case "list_documents", "status":
+		return "Listing documents"
+	case "list_features":
+		return "Listing features"
+	case "find_products":
+		return "Finding products"
+	case "get_entity":
+		return "Reading an entity"
+	case "traverse":
+		return "Reading relationships"
+	case "cypher":
+		return "Querying the graph"
+	default:
+		return "Calling a tool"
+	}
 }

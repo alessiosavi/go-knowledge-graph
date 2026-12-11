@@ -217,15 +217,14 @@ func TestAskEvidenceWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			var result struct {
-				Structured json.RawMessage         `json:"structuredContent"`
-				Content    []struct{ Text string } `json:"content"`
+				Structured json.RawMessage               `json:"structuredContent"`
+				Content    []struct{ Type, Text string } `json:"content"`
 			}
 			if err := json.Unmarshal(wire, &result); err != nil {
 				t.Fatal(err)
 			}
-			// The SDK serializes the payload twice. The cap applies to one copy.
-			if len(result.Content) != 1 || result.Content[0].Text != string(result.Structured) {
-				t.Fatal("text content should repeat the structured payload")
+			if len(result.Content) != 1 || result.Content[0].Type != "text" || result.Content[0].Text != tc.answer || json.Valid([]byte(result.Content[0].Text)) {
+				t.Fatal("text content should contain the answer alone")
 			}
 			if size := len(result.Structured); !tc.oversized && size > limit {
 				t.Errorf("structuredContent = %d bytes, want at most %d", size, limit)

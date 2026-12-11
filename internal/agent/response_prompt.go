@@ -120,7 +120,7 @@ func responseToolRules(callLimit int) string {
 	}
 	return promptProductIDBeforeExample + answerProductExample + promptProductIDAfterExample +
 		meaningCandidateRead + ", and " + meaningCandidateNumericFilter + "\n" +
-		promptReadProductRule + " " + searchAndReadPassages + "\n" + answerReadNamedProducts + answerReadProductSpecs + ".\n" +
+		promptReadProductRule + " " + searchAndReadPassages + promptPassageIDs + "\n" + answerReadNamedProducts + answerReadProductSpecs + ".\n" +
 		"- " + fmt.Sprintf(answerTurnCallLimit, callLimit) + "\n" + answerDateFilterRule
 }
 

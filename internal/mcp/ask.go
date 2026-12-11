@@ -14,7 +14,8 @@ import (
 	mcpgo "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Asker runs one bounded agent request and returns client-safe errors.
+// Asker runs one bounded agent request and returns reader-facing Markdown and
+// client-safe errors.
 type Asker interface {
 	Ask(ctx context.Context, question, domain string, progress func(context.Context, int, string)) (AskResult, error)
 }
@@ -56,6 +57,7 @@ func (s *Server) SetAsker(asker Asker) {
 		out, err := handleAsk(ctx, req, args, asker)
 		if err == nil {
 			obs.AgentAsk(ctx).UseAskerResult(out.Answer, out.Steps)
+			return &mcpgo.CallToolResult{Content: []mcpgo.Content{&mcpgo.TextContent{Text: out.Answer}}}, out, nil
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			res := &mcpgo.CallToolResult{Content: []mcpgo.Content{
@@ -131,8 +133,8 @@ const askResultCap = 32 << 10
 func (out *askOut) includeEvidence(items []AskEvidence) {
 	evidence := make([]any, 0)
 	out.Evidence = &evidence
-	// Budget one JSON copy, including the escaped answer, steps and empty
-	// array. The SDK also repeats that copy as text content.
+	// Budget the structured result, including the escaped answer, steps and
+	// empty array. The separate text content contains only the answer.
 	envelope, _ := json.Marshal(out)
 	if room := askResultCap - len(envelope); room >= 0 {
 		if full, fits := fitAskEvidence(items, room, false); fits {

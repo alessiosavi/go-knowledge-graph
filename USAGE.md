@@ -460,9 +460,10 @@ configuration examples.
   use `https://<host>/mcp` with `Authorization: Basic <base64 of login:password>`.
 
 Prefer `ask` for natural-language questions. Pass `question` and optionally
-`domain` to get a Markdown `answer` and `steps` in one call. Each call uses the
-server's LLM budget and the agent timeout. Request `include_evidence: true`
-to add evidence within a 32 KiB budget for one JSON copy of the result.
+`domain` to get the Markdown answer as text and `answer` and `steps` in
+`structuredContent`. Each call uses the server's LLM budget and the agent
+timeout. Request `include_evidence: true` to add evidence within a 32 KiB
+budget for `structuredContent`.
 `truncated: true` means evidence was shortened or omitted. An answer that
 exhausts the budget is returned in full with no evidence.
 Use `search`, `get_entity`, `get_chunks`, and `traverse` for targeted lookups.
@@ -589,19 +590,21 @@ effect in a given reasoning mode. The form keeps your choices until reload.
 JSON and streaming clients can send the same optional settings, for example
 `{"question":"Who owns Zorbo?","generation":{"temperature":0.3,"top_p":0.95,"reasoning_effort":"high"}}`.
 They apply to every provider turn for that question. After a completed answer,
-**Download Markdown** saves its original Markdown locally as `gkg-answer.md`.
+**Download Markdown** saves the reader-facing Markdown locally as `gkg-answer.md`.
+Text answers cite products, documents, and entities by name. The reader-facing
+prose removes internal citation IDs and markers and preserves fenced code.
 
 ```sh
 # in .env: GKG_AGENT_ENABLED=true plus GKG_AGENT_BASE_URL/API_KEY/MODEL
 curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
      -d '{"question":"What does the graph know about Ada Lovelace?"}'
-# → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","arguments":{...},"result":{...}}],"steps":2}
+# → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","label":"Searching the catalogue: Ada Lovelace","arguments":{...},"result":{...}}],"steps":2}
 ```
 
 **Streaming** (default on) extends the same answer with live progress: the
 panel consumes `POST /v1/agent/ask/stream`, an SSE surface emitting `tool`
 events when a read-only call is about to run, `delta` fragments of the
-answer as the model produces them, and one authoritative `done` event with
+reader-facing answer, and one authoritative `done` event with
 the same `{"answer","answer_html","evidence","steps"}` payload (`error` events are
 classified). It disables proxy buffering (`X-Accel-Buffering: no`) and
 sends a `: ping` heartbeat every ~15s. With GCP auth, the stream obtains its first
@@ -609,6 +612,10 @@ token before sending SSE headers. Token acquisition failure at that point return
 JSON with HTTP 502. Once streaming starts, authentication failures arrive as
 `error` events. JSON asks return HTTP 502 for authentication failures. Both
 surfaces report `auth_permanent` or `auth_transient` in the `error` field.
+Each `tool` event carries `name`, raw `arguments`, and a human-readable
+`label` such as `Searching the catalogue: Ada Lovelace`. Budget-refused calls
+use `Skipped (limit reached)`. The UI shows the label during the ask and in
+the final evidence, where **Raw data** expands the arguments and result.
 
 ```sh
 curl -N -s localhost:8080/v1/agent/ask/stream -H 'Content-Type: application/json' \

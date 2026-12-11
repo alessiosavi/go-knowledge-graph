@@ -158,7 +158,7 @@ func TestHTTPMCPAskRunsAgent(t *testing.T) {
 				{"id":"three","type":"function","function":{"name":"get_chunks","arguments":"{\"ids\":[\"ada-c0\"]}"}}
 			]}}]}`)
 		case 3:
-			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"**Ada Lovelace.**"}}]}`)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"**Ada Lovelace.** [[0123456789abcdef0123456789abcdef]]"}}]}`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -181,6 +181,12 @@ func TestHTTPMCPAskRunsAgent(t *testing.T) {
 	}
 	if res.IsError || string(raw) != `{"answer":"**Ada Lovelace.**","steps":2}` || turns.Load() != 3 {
 		t.Fatalf("ask result = %s, error = %t, provider turns = %d", raw, res.IsError, turns.Load())
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("ask returned %d content objects, want one", len(res.Content))
+	}
+	if content, ok := res.Content[0].(*mcpgo.TextContent); !ok || content.Text != "**Ada Lovelace.**" {
+		t.Errorf("ask text = %+v, want the projected answer", res.Content[0])
 	}
 	if len(logs) != 4 {
 		t.Fatalf("want 3 tool call records and 1 terminal record, got %d", len(logs))

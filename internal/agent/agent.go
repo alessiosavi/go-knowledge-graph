@@ -65,17 +65,20 @@ const promptCiteProductAndPassage = `Cite the record and at least one passage ab
 const promptCompareProductEvidence = `and say whether they agree; if no passage exists, say so — unless mentions_error, mentions_partial or pages_partial shows the check was incomplete; then say the passages could not be fully checked.`
 const promptBilingualSearch = `Documents may be Italian and product data English: search with Italian and English keywords`
 const promptBilingualSameStep = `, as two searches in the same step.`
-const promptAfterBilingualSearch = ` For product names and attributes, also search in English (product data is English), e.g. 'adesivo universale' → 'universal adhesive'. Search can return product hits (kind product) with an id for get_product. Pass a product page's chunk_ids to get_chunks to read its passages. If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits. Cite the chunk ids of the passages you used.`
+const promptAfterBilingualSearch = ` For product names and attributes, also search in English (product data is English), e.g. 'adesivo universale' → 'universal adhesive'. Search can return product hits (kind product) with an id for get_product. Pass a product page's chunk_ids to get_chunks to read its passages. If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits.`
 const promptSearchAndReadPassages = promptBilingualSearch + promptBilingualSameStep + promptAfterBilingualSearch
+const promptPassageIDs = ` Cite the chunk ids of the passages you used.`
 const promptDocumentDateRule = "- document_date_source 'caller' is the source's own date; 'ingest' is only when gkg received it and does not show how recent the content is. For a current-state question with conflicting comparable evidence, prefer the newest caller-dated source, cite its date, and mention any undated conflicting source.\n"
 
 const promptBeforeProductExample = "- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + promptProductIDBeforeExample
-const promptAfterProductExample = promptProductIDAfterExample + meaningCandidateRule + "\n" +
-	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages + "\n" + promptDocumentDateRule
+const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidateRule + "\n" +
+	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
+const promptAfterProductExample = promptReadAndGroundProduct + promptPassageIDs + "\n" + promptDocumentDateRule
 
+const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening +
-	"- Cite entity ids, chunk ids, document ids and product ids from the tool results in your answer. Cite a product by its store-prefixed product_id (for example " + askProductExample + "), not by its graph id.\n" +
-	promptBeforeProductExample + askProductExample + promptAfterProductExample +
+	"- " + plainCitationRule + "\n" +
+	promptBeforeProductExample + askProductExample + promptReadAndGroundProduct + " Cite the passages you used by document title.\n" + promptDocumentDateRule +
 	`- When the question names a period, pass since/until to search, get_entity, traverse or list_documents.
 
 Graph schema for Cypher queries:
@@ -124,7 +127,7 @@ get_chunks takes ids and optional with_products (boolean, default true) and prod
 
 const finalPromptOpening = `Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. `
 
-const planFinalPrompt = finalPromptOpening + `Cite entity ids, chunk ids, document ids and product ids; cite a product by its store-prefixed product_id, not by its graph id.`
+const planFinalPrompt = finalPromptOpening + plainCitationRule
 
 // NoAnswerText is the fallback when a final answer is unavailable.
 const NoAnswerText = "I could not reach a final answer within the step budget; the evidence below lists what the tools returned."
@@ -221,6 +224,7 @@ type AskResponse struct {
 // EvidenceItem is one executed (or budget-skipped) tool call.
 type EvidenceItem struct {
 	Tool      string          `json:"tool"`
+	Label     string          `json:"label,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 }
@@ -310,6 +314,7 @@ func rawOrNull(raw []byte) json.RawMessage {
 type streamEvent struct {
 	Kind        string          // "tool" | "delta"
 	Tool        string          // tool name (Kind=tool)
+	Label       string          // human-readable tool description (Kind=tool)
 	Arguments   json.RawMessage // tool arguments (Kind=tool)
 	Text        string          // answer fragment (Kind=delta)
 	firstInStep bool            // first tool in a model turn (Kind=tool)
@@ -411,10 +416,20 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamE
 		}
 	}
 	if emit != nil && s.streamThisTurn(len(req.Tools) > 0) {
-		reply, err := s.llm.chatStream(ctx, req, func(text string) error {
+		var projection plainAnswerProjection
+		writeDelta := func(text string) error {
+			if text == "" {
+				return nil
+			}
 			return emit(streamEvent{Kind: "delta", Text: text})
+		}
+		reply, err := s.llm.chatStream(ctx, req, func(text string) error {
+			return writeDelta(projection.consume(text, false))
 		})
 		if err == nil {
+			if err := writeDelta(projection.consume("", true)); err != nil {
+				return chatReply{}, err
+			}
 			if reply.Content == "" && len(reply.ToolCalls) == 0 {
 				slog.Warn("agent: streamed turn returned no content and no tool calls; retrying non-streamed",
 					"hint", "GKG_AGENT_STREAM=false")
@@ -564,7 +579,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 // answerResponse renders every successful path without making rendering a
 // prerequisite for answering. The plain answer remains the wire fallback.
 func answerResponse(answer string, evidence []EvidenceItem, steps int) AskResponse {
-	answer = strings.TrimSpace(answer)
+	answer = projectPlainAnswer(answer)
 	if answer == "" {
 		answer = NoAnswerText
 	}
