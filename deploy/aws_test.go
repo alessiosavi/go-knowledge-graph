@@ -1068,7 +1068,7 @@ func TestAWSSecretEnvPreservation(t *testing.T) {
 		}
 	}
 	h.write("secrets.env", strings.Replace(b, "EDGE_HSTS_MAX_AGE=0", "EDGE_HSTS_MAX_AGE=31536000", 1))
-	h.write("source.env", strings.Join(source, "\n")+"\nGKG_LOG_MAX_SIZE=64m\nGKG_LOG_MAX_FILE=5\n")
+	h.write("source.env", strings.Join(source, "\n")+"\nGKG_LOG_MAX_SIZE=64m\nGKG_LOG_MAX_FILE=5\nMEMGRAPH_MEMORY_LIMIT_MIB=1408\nMEMGRAPH_MEM_LIMIT=1920m\n")
 	h.ok("make-box-env.sh")
 	b = h.read("secrets.env")
 	if !strings.Contains(b, "EDGE_HSTS_MAX_AGE=31536000") || !strings.Contains(b, "GKG_EDGE_ASSERTION_KEY=") || h.count("openssl rand") != 3 {
@@ -1076,6 +1076,9 @@ func TestAWSSecretEnvPreservation(t *testing.T) {
 	}
 	if !strings.Contains(b, "GKG_LOG_MAX_SIZE=64m\n") || !strings.Contains(b, "GKG_LOG_MAX_FILE=5\n") {
 		t.Error("box log overrides are missing")
+	}
+	if !strings.Contains(b, "MEMGRAPH_MEMORY_LIMIT_MIB=1408\n") || !strings.Contains(b, "MEMGRAPH_MEM_LIMIT=1920m\n") {
+		t.Error("box Memgraph memory overrides are missing")
 	}
 }
 func TestAWSComposeEffectiveValues(t *testing.T) {
