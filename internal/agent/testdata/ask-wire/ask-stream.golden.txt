@@ -1,3 +1,6 @@
+event: status
+data: {"label":"Working"}
+
 event: tool
 data: {"arguments":{"query":"desk lamp","limit":2},"label":"Searching the catalogue: desk lamp","name":"search"}
 

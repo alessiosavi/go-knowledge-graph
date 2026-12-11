@@ -1529,8 +1529,9 @@ paths:
         validation errors are JSON. Domain scope lookup and GCP credential
         acquisition can return JSON errors before SSE headers are sent. Once the response
         starts, HTTP status stays 200, including agent/provider errors.
-        Each named event has a JSON data payload. `tool` has name, arguments and
-        a human-readable label. On success, one `delta` carries the complete
+        Each named event has a JSON data payload. The stream opens with `status`
+        and a `Working` label after preflight. A `tool` event has name, arguments
+        and a human-readable label. On success, one `delta` carries the complete
         projected answer text immediately before `done`, which has the authoritative
         full AgentAnswer (including answer_html when present). `error` has error and detail. A terminal
         error is `agent_timeout` for deadline expiry, `auth_permanent` or
@@ -1555,6 +1556,11 @@ paths:
             text/event-stream:
               schema: { type: string }
               x-sse-events:
+                status:
+                  type: object
+                  required: [label]
+                  properties:
+                    label: { type: string, enum: [Working] }
                 tool:
                   type: object
                   required: [name, arguments, label]
@@ -1569,7 +1575,7 @@ paths:
                   type: object
                   required: [text]
                   properties:
-                    text: { type: string, description: Progressive answer fragment }
+                    text: { type: string, description: Complete projected answer text }
                 done:
                   $ref: "#/components/schemas/AgentAnswer"
                 error:
@@ -1581,6 +1587,9 @@ paths:
                       enum: [agent_error, agent_timeout, auth_permanent, auth_transient]
                     detail: { type: string }
               example: |
+                event: status
+                data: {"label":"Working"}
+
                 : ping
 
                 event: tool

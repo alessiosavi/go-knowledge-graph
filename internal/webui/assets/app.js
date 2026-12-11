@@ -783,12 +783,10 @@
     return li;
   }
 
-  // askViaStream runs one question against the SSE endpoint, rendering
-  // delta fragments as they arrive and tool calls as provisional rows; the
-  // done payload is authoritative and replaces everything. A classified
-  // error event (the ask itself failed server-side) throws with
-  // err.classified so ask() shows it; transport-level failures throw plain
-  // errors so ask() can fall back to the JSON endpoint.
+  // askViaStream runs one question against the SSE endpoint. It renders
+  // tool calls as provisional rows and uses the done payload for the answer.
+  // Ask failures throw with err.classified so ask() shows them. Transport
+  // failures throw plain errors so ask() can fall back to the JSON endpoint.
   async function askViaStream(request, statusNode) {
     const headers = Object.assign(
       { "Content-Type": "application/json" },

@@ -22,10 +22,11 @@ var streamPing = 15 * time.Second
 const streamEventsBuf = 64
 
 // StreamHandler serves POST /v1/agent/ask/stream: one question, one bounded
-// read-only agent run, rendered as Server-Sent Events — `tool` when a call
-// is about to execute, a single final `delta` with the projected answer,
-// `done` with the full AskResponse, and a classified `error` — plus a
-// periodic `: ping` heartbeat. The ask runs in one goroutine feeding an
+// read-only agent run, rendered as Server-Sent Events — `status` after
+// preflight, `tool` when a call is about to execute, a single final `delta`
+// with the projected answer, `done` with the full AskResponse, and a
+// classified `error`. The handler also sends periodic `: ping` heartbeats.
+// The ask runs in one goroutine feeding an
 // event channel; this handler owns the response writer and serializes
 // events and heartbeats through one select loop, stopping on
 // request-context cancellation. Mount it behind the REST bearer policy like
@@ -86,6 +87,12 @@ func (s *Server) StreamHandler() http.Handler {
 		if askErr = flush(nil); askErr != nil {
 			return
 		}
+		writeEvent := func(name string, payload any) error {
+			return flush(sseWrite(w, name, payload))
+		}
+		if askErr = writeEvent("status", map[string]string{"label": "Working"}); askErr != nil {
+			return
+		}
 
 		type askResult struct {
 			resp AskResponse
@@ -121,10 +128,6 @@ func (s *Server) StreamHandler() http.Handler {
 				finishLog(err)
 			}
 		}()
-
-		writeEvent := func(name string, payload any) error {
-			return flush(sseWrite(w, name, payload))
-		}
 
 		ticker := time.NewTicker(streamPing)
 		defer ticker.Stop()

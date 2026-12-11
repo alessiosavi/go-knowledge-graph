@@ -58,8 +58,8 @@ func postStream(t *testing.T, h http.Handler, question string) *httptest.Respons
 }
 
 // TestStreamHandlerFramingAndDone drives one full ask through the stream
-// handler: a streamed tool-call turn, the executed tool event, streamed
-// one final answer delta, and the authoritative done payload.
+// handler: the opening status, an executed tool, one final answer delta,
+// and the authoritative done payload.
 func TestStreamHandlerFramingAndDone(t *testing.T) {
 	fx := newAgentFixture(t)
 	stub := newLLMStub(t)
@@ -83,6 +83,9 @@ func TestStreamHandlerFramingAndDone(t *testing.T) {
 	}
 
 	events := parseSSE(t, rr.Body.String())
+	if len(events) == 0 || events[0] != (sseEvent{name: "status", data: `{"label":"Working"}`}) {
+		t.Fatalf("events = %+v, want opening Working status", events)
+	}
 	var toolEvent, doneEvent *sseEvent
 	var deltas []string
 	toolIdx, firstDeltaIdx, doneIdx := -1, -1, -1
@@ -270,11 +273,11 @@ func TestStreamHandlerProviderErrorsRedactAPIKey(t *testing.T) {
 
 			rr := postStream(t, s.StreamHandler(), "anything")
 			events := parseSSE(t, rr.Body.String())
-			if len(events) != 1 || events[0].name != "error" {
-				t.Fatalf("got %d SSE events, want one error event", len(events))
+			if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
+				t.Fatalf("got %d SSE events, want status then error", len(events))
 			}
 			var payload errorBody
-			if err := json.Unmarshal([]byte(events[0].data), &payload); err != nil {
+			if err := json.Unmarshal([]byte(events[1].data), &payload); err != nil {
 				t.Fatal("could not decode the SSE error payload")
 			}
 			if payload.Error != "agent_error" || !strings.Contains(payload.Detail, tc.wantDetail) {
@@ -311,11 +314,11 @@ func TestStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T) {
 	})
 	rr := postStream(t, s.StreamHandler(), "anything")
 	events := parseSSE(t, rr.Body.String())
-	if len(events) != 1 || events[0].name != "error" {
-		t.Fatalf("got %v, want one SSE error event", events)
+	if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
+		t.Fatalf("got %d SSE events, want status then error", len(events))
 	}
 	var payload errorBody
-	if err := json.Unmarshal([]byte(events[0].data), &payload); err != nil {
+	if err := json.Unmarshal([]byte(events[1].data), &payload); err != nil {
 		t.Fatal(err)
 	}
 	const want = `the agent provider rejected the request (HTTP 401): {"error":"denied [redacted]"}`
@@ -334,16 +337,16 @@ func TestStreamHandlerStreamFlagOff(t *testing.T) {
 
 	rr := postStream(t, s.StreamHandler(), "q "+fx.token)
 	events := parseSSE(t, rr.Body.String())
-	if len(events) != 3 || events[0].name != "tool" || events[1].name != "delta" || events[2].name != "done" {
-		t.Fatalf("events = %+v, want tool, delta, done with provider streaming off", events)
+	if len(events) != 4 || events[0].name != "status" || events[1].name != "tool" || events[2].name != "delta" || events[3].name != "done" {
+		t.Fatalf("events = %+v, want status, tool, delta, done with provider streaming off", events)
 	}
 	var delta struct{ Text string }
-	if err := json.Unmarshal([]byte(events[1].data), &delta); err != nil || delta.Text != "plain answer" {
+	if err := json.Unmarshal([]byte(events[2].data), &delta); err != nil || delta.Text != "plain answer" {
 		t.Fatalf("delta = %+v, err = %v, want plain answer", delta, err)
 	}
 	var resp AskResponse
-	if err := json.Unmarshal([]byte(events[2].data), &resp); err != nil {
-		t.Fatalf("done payload %q: %v", events[2].data, err)
+	if err := json.Unmarshal([]byte(events[3].data), &resp); err != nil {
+		t.Fatalf("done payload %q: %v", events[3].data, err)
 	}
 	if resp.Answer != "plain answer" {
 		t.Errorf("done answer = %q, want the non-streamed reply", resp.Answer)
@@ -464,14 +467,16 @@ func (sink streamAskLogSink) Write(data []byte) (int, error) {
 
 type failingStreamWriter struct {
 	*httptest.ResponseRecorder
-	writeErr    error
+	failWriteAt int
 	failFlushAt int
+	writes      int
 	flushes     int
 }
 
 func (w *failingStreamWriter) Write(p []byte) (int, error) {
-	if w.writeErr != nil {
-		return 0, w.writeErr
+	w.writes++
+	if w.writes == w.failWriteAt {
+		return 0, context.DeadlineExceeded
 	}
 	return w.ResponseRecorder.Write(p)
 }
@@ -488,19 +493,21 @@ func (w *failingStreamWriter) FlushError() error {
 func TestStreamHandlerLiveClientWriteError(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		writeErr    error
+		failWriteAt int
 		failFlushAt int
 		wantFlushes int
 	}{
-		{"write", context.DeadlineExceeded, 0, 1},
-		{"initial_flush", nil, 1, 1},
-		{"event_flush", nil, 2, 2},
+		{"status_write", 1, 0, 1},
+		{"delta_write", 2, 0, 2},
+		{"initial_flush", 0, 1, 1},
+		{"status_flush", 0, 2, 2},
+		{"delta_flush", 0, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			stub := newLLMStub(t, contentReply("Finished."))
 			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
-			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: tc.writeErr, failFlushAt: tc.failFlushAt}
+			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), failWriteAt: tc.failWriteAt, failFlushAt: tc.failFlushAt}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
 			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.StreamHandler())
 			h.ServeHTTP(w, req)

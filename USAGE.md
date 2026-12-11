@@ -603,9 +603,10 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 # → {"answer":"...","answer_html":"<p>...</p>\n","evidence":[{"tool":"search","label":"Searching the catalogue: Ada Lovelace","arguments":{...},"result":{...}}],"steps":2}
 ```
 
-**Streaming** (default on) extends the same answer with live progress: the
-panel consumes `POST /v1/agent/ask/stream`, an SSE surface emitting `tool`
-events when a read-only call is about to run. On success a single `delta`
+**Streaming** (default on) extends the same answer with live progress. The
+panel consumes `POST /v1/agent/ask/stream`. After preflight, the server flushes
+an opening `status` event with `{"label":"Working"}`. It sends `tool` events
+when a read-only call is about to run. On success a single `delta`
 carries the complete reader-facing answer immediately before the authoritative
 `done` event with the same `{"answer","answer_html","evidence","steps"}` payload
 (`error` events are classified). The stream disables proxy buffering

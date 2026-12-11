@@ -133,6 +133,50 @@ func TestProbeProductMutationsHelper(t *testing.T) {
 	main()
 }
 
+func TestProbeStream(t *testing.T) {
+	const status = "event: status\ndata: {\"label\":\"Working\"}\n\n"
+	const tool = "event: tool\ndata: {}\n\n"
+	const delta = "event: delta\ndata: {\"text\":\"Offline answer\"}\n\n"
+	const done = "event: done\ndata: {}\n\n"
+	for _, tc := range []struct {
+		name, opening, tail, failure string
+	}{
+		{name: "status first", opening: status, tail: delta + done},
+		{name: "tool first", opening: tool, tail: delta + done},
+		{name: "comment only", opening: ": ping\n\n", tail: status + delta + done, failure: "TLS Basic stream first frame before completion"},
+		{name: "incomplete opening", opening: "event: status\n", tail: "data: {}\n\n" + delta + done, failure: "TLS Basic stream first frame before completion"},
+		{name: "delta first", opening: delta, tail: done, failure: "stream sent one delta after the first frame"},
+		{name: "duplicate delta", opening: status, tail: delta + delta + done, failure: "stream sent one delta after the first frame"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("X-Accel-Buffering", "no")
+				fmt.Fprint(w, tc.opening)
+				w.(http.Flusher).Flush()
+				time.Sleep(750 * time.Millisecond)
+				fmt.Fprint(w, tc.tail)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+			p := &probe{dir: dir, base: server.URL}
+			failure := func() (failure any) {
+				defer func() { failure = recover() }()
+				p.stream()
+				return nil
+			}()
+			if tc.failure == "" {
+				if failure != nil {
+					t.Fatalf("stream probe failed: %v", failure)
+				}
+			} else if failure != tc.failure {
+				t.Fatalf("probe failure = %v, want %q", failure, tc.failure)
+			}
+		})
+	}
+}
+
 func TestProbeAnswer(t *testing.T) {
 	const incomplete = `{"contract":"gkg-answer/1","complete":false,"summary":"Offline edge check completed."}`
 	const wrongSummary = `{"contract":"gkg-answer/1","complete":true,"summary":"Other answer.","detail":"Offline edge check completed."}`

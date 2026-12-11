@@ -609,6 +609,7 @@ func (p *probe) streamDuring(reload func()) {
 	stdout, err := cmd.StdoutPipe()
 	must(err)
 	cmd.Stderr = io.Discard
+	started := time.Now()
 	must(cmd.Start())
 	defer func() {
 		if cmd.ProcessState == nil {
@@ -616,33 +617,82 @@ func (p *probe) streamDuring(reload func()) {
 			cmd.Wait()
 		}
 	}()
-	var first, done time.Time
-	deltas := 0
 	scan := bufio.NewScanner(stdout)
-	for scan.Scan() {
-		switch scan.Text() {
-		case "event: delta":
-			if first.IsZero() {
-				first = time.Now()
-				if reload != nil {
-					reload()
-					expect(time.Since(first) < 12*time.Second, "reload and concurrent requests completed while ask stream was held")
-				}
-			}
-			deltas++
-		case "event: done":
-			done = time.Now()
-		case "event: error":
-			panic("ask stream error")
-		}
-	}
+	firstEvent := nextAskStreamEvent(scan)
+	first := time.Now()
 	must(scan.Err())
+	expect(firstEvent != "", "TLS Basic stream sent a first frame")
+	firstLatency := first.Sub(started)
+	fmt.Printf("TLS Basic stream request to first frame: %s\n", firstLatency)
+	expect(firstLatency <= 5*time.Second, "TLS Basic stream first frame within 5s")
+	if firstEvent == "error" {
+		panic("ask stream error")
+	}
+	expect(firstEvent != "done", "TLS Basic stream first frame before completion")
+
+	type completion struct {
+		done   time.Time
+		deltas int
+		err    error
+	}
+	// Keep reading while renewal runs so its duration cannot inflate the
+	// time measured between the first frame and completion.
+	finished := make(chan completion, 1)
+	go func() {
+		var result completion
+		defer func() { finished <- result }()
+		for event := nextAskStreamEvent(scan); event != ""; event = nextAskStreamEvent(scan) {
+			if !result.done.IsZero() {
+				result.err = fmt.Errorf("ask stream event after done")
+				return
+			}
+			switch event {
+			case "delta":
+				result.deltas++
+			case "done":
+				result.done = time.Now()
+			case "error":
+				result.err = fmt.Errorf("ask stream error")
+				return
+			}
+		}
+		result.err = scan.Err()
+	}()
+	var reloaded time.Time
+	if reload != nil {
+		reload()
+		reloaded = time.Now()
+	}
+	result := <-finished
+	must(result.err)
 	must(cmd.Wait())
-	expect(deltas >= 3 && !first.IsZero() && done.Sub(first) >= 500*time.Millisecond, "TLS Basic stream first frame before completion")
+	expect(result.done.Sub(first) >= 500*time.Millisecond, "TLS Basic stream first frame before completion")
+	expect(firstEvent != "delta" && result.deltas == 1, "stream sent one delta after the first frame")
 	expect(parseHeaders(headers).Get("X-Accel-Buffering") == "no", "stream buffering disabled")
 	if reload != nil {
-		expect(done.Sub(first) >= 12*time.Second, "held ask stream completed across renewal reload")
+		expect(reloaded.Before(result.done) && reloaded.Sub(first) < 12*time.Second, "reload and concurrent requests completed while ask stream was held")
+		expect(result.done.Sub(first) >= 12*time.Second, "held ask stream completed across renewal reload")
 	}
+}
+
+func nextAskStreamEvent(scan *bufio.Scanner) string {
+	var name string
+	var hasData bool
+	for scan.Scan() {
+		line := scan.Text()
+		switch {
+		case line == "":
+			if name != "" && hasData {
+				return name
+			}
+			name, hasData = "", false
+		case strings.HasPrefix(line, "event:"):
+			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			hasData = true
+		}
+	}
+	return ""
 }
 
 func (p *probe) mcp(long bool) { p.mcpDuring(long, nil) }

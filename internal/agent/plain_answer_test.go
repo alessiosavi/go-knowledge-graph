@@ -112,7 +112,7 @@ func TestPlainAskStreamProjectionAndLabels(t *testing.T) {
 		turns = turns[1:]
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.OneByteReader(strings.NewReader(body)))}, nil
 	})
-	var deltas strings.Builder
+	var delta struct{ Text string }
 	var eventNames []string
 	var done AskResponse
 	type streamedTool struct {
@@ -123,6 +123,8 @@ func TestPlainAskStreamProjectionAndLabels(t *testing.T) {
 	for _, event := range parseSSE(t, postStream(t, s.StreamHandler(), "Read the product").Body.String()) {
 		eventNames = append(eventNames, event.name)
 		switch event.name {
+		case "status":
+			// The frame order is checked below.
 		case "tool":
 			var payload streamedTool
 			if err := json.Unmarshal([]byte(event.data), &payload); err != nil {
@@ -130,11 +132,9 @@ func TestPlainAskStreamProjectionAndLabels(t *testing.T) {
 			}
 			tools = append(tools, payload)
 		case "delta":
-			var payload struct{ Text string }
-			if err := json.Unmarshal([]byte(event.data), &payload); err != nil {
+			if err := json.Unmarshal([]byte(event.data), &delta); err != nil {
 				t.Fatal(err)
 			}
-			deltas.WriteString(payload.Text)
 		case "done":
 			if err := json.Unmarshal([]byte(event.data), &done); err != nil {
 				t.Fatal(err)
@@ -143,15 +143,15 @@ func TestPlainAskStreamProjectionAndLabels(t *testing.T) {
 			t.Errorf("unexpected event: %+v", event)
 		}
 	}
-	if !slices.Equal(eventNames, []string{"tool", "tool", "delta", "done"}) {
-		t.Errorf("events = %v, want tool, tool, delta, done", eventNames)
+	if !slices.Equal(eventNames, []string{"status", "tool", "tool", "delta", "done"}) {
+		t.Errorf("events = %v, want status, tool, tool, delta, done", eventNames)
 	}
 	if len(tools) != 2 || tools[0].Name != "get_product" || tools[0].Label != "Reading a product" || string(tools[0].Arguments) != `{"product_id":"dentalica.com:4611686018427388053"}` || tools[1].Label != "Skipped (limit reached)" {
 		t.Errorf("tool events = %+v", tools)
 	}
 	const want = "````text\n```\n````\n\n**MinutenSpray-classic**, vedi il manuale. È disponibile 🌱."
-	if deltas.String() != want || done.Answer != want || done.AnswerHTML != "<pre><code class=\"language-text\">```\n</code></pre>\n<p><strong>MinutenSpray-classic</strong>, vedi il manuale. È disponibile 🌱.</p>\n" {
-		t.Errorf("deltas = %q, done answer = %q, HTML = %q", deltas.String(), done.Answer, done.AnswerHTML)
+	if delta.Text != want || done.Answer != want || done.AnswerHTML != "<pre><code class=\"language-text\">```\n</code></pre>\n<p><strong>MinutenSpray-classic</strong>, vedi il manuale. È disponibile 🌱.</p>\n" {
+		t.Errorf("delta = %q, done answer = %q, HTML = %q", delta.Text, done.Answer, done.AnswerHTML)
 	}
 }
 

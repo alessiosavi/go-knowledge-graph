@@ -122,7 +122,7 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					case stream:
 						rr := doReq(t, s.StreamHandler(), http.MethodPost, "/v1/agent/ask/stream", hierarchyQuestion, nil)
 						events := parseSSE(t, rr.Body.String())
-						if rr.Code != http.StatusOK || len(events) < 3 || events[0].name != "tool" || events[len(events)-1].name != "done" {
+						if rr.Code != http.StatusOK || len(events) < 4 || events[0].name != "status" || events[1].name != "tool" || events[len(events)-1].name != "done" {
 							t.Fatalf("stream HTTP %d: %s", rr.Code, rr.Body)
 						}
 						if err := json.Unmarshal([]byte(events[len(events)-1].data), &resp); err != nil {

@@ -700,21 +700,14 @@ func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
 	s := NewServer(cfg, nil, nil)
 	rr := postStream(t, s.StreamHandler(), "Find lamps.")
 	events := parseSSE(t, rr.Body.String())
-	if rr.Code != 200 || len(events) < 2 || events[len(events)-1].name != "done" {
+	if rr.Code != 200 || len(events) != 3 || events[0].name != "status" || events[1].name != "delta" || events[2].name != "done" {
 		t.Fatalf("status = %d, unexpected SSE events: %+v", rr.Code, events)
 	}
-	var deltas strings.Builder
-	for _, event := range events[:len(events)-1] {
-		var payload struct{ Text string }
-		if err := json.Unmarshal([]byte(event.data), &payload); event.name != "delta" || err != nil {
-			t.Fatalf("unexpected delta event: %+v", event)
-		}
-		deltas.WriteString(payload.Text)
+	var delta struct{ Text string }
+	if err := json.Unmarshal([]byte(events[1].data), &delta); err != nil || delta.Text != partial {
+		t.Errorf("delta = %+v, err = %v, want %q", delta, err, partial)
 	}
-	if deltas.String() != partial {
-		t.Errorf("deltas = %q, want %q", deltas.String(), partial)
-	}
-	terminal := events[len(events)-1]
+	terminal := events[2]
 	var done AskResponse
 	if err := json.Unmarshal([]byte(terminal.data), &done); err != nil || done.Answer != partial {
 		t.Fatalf("unexpected done event: %s", terminal.data)

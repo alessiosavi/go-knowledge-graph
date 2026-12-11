@@ -150,15 +150,16 @@ context.fetch = async (path, options) => {
  assert.equal(JSON.parse(options.body).domain, "a");
  return {ok:true,status:200,body:{getReader() { return {async read() {
  reads++;
- if (reads === 1) return {value:frame("tool", {name:"search", arguments:{query:"x"}, label:"Searching the catalogue: x"})};
- if (reads === 2) {
+ if (reads === 1) return {value:frame("status", {label:"Working"})};
+ if (reads === 2) return {value:frame("tool", {name:"search", arguments:{query:"x"}, label:"Searching the catalogue: x"})};
+ if (reads === 3) {
   // Progress shows the tool label, never the argument JSON, and no partial answer text.
   const row = nodes["ask-evidence"].children[nodes["ask-evidence"].children.length - 1];
   assert.equal(row.children[0].textContent, "Searching the catalogue: x");
   assert.equal(nodes["ask-answer"].children[0].textContent, "<plain>");
   return {value:frame("delta", {text:"# Answer"})};
  }
- if (reads === 3) {
+ if (reads === 4) {
   assert.equal(nodes["ask-answer"].children[0].textContent, "<plain>");
   return {value:frame("done", {answer:"# Answer", answer_html:html})};
  }
