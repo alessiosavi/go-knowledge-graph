@@ -2159,10 +2159,9 @@ gkg eval-agent --route answer --questions answer-questions.jsonl \
 
 Each answer row includes the HTTP status, parsed JSON response, pre-cleaning
 reply, visible tool evidence, search leg hit counts per search call, provider
-call usage and elapsed milliseconds. The `chunk_bm25_cached` entry records
-passage recovery from rows already read by `chunk_bm25`. Failed responses
-carry an error class, including `final_turn_failed`, `no_answer`, and
-`truncated` for incomplete HTTP 200 responses.
+call usage and elapsed milliseconds. Failed responses carry an error class,
+including `final_turn_failed`, `no_answer`, and `truncated` for incomplete
+HTTP 200 responses.
 For an invalid JSON body, `response` is null and `response_text` retains any
 body that was received. The provider ledger still accounts for usage.
 

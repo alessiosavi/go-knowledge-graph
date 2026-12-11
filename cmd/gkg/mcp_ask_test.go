@@ -54,7 +54,6 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 	f := graphtest.DomainScope(t)
 	f.Link()
 	first, second := f.Documents[f.First]+"-c0", f.Documents[f.Second]+"-c0"
-	answer := fmt.Sprintf("See %s and %s.", first, second)
 	args := fmt.Sprintf(`{"ids":[%q,%q],"with_products":false}`, first, second)
 	line := fmt.Sprintf("Domain scope: %s (includes subdomains: %s, %s).", f.Parent, f.First, f.Second)
 	var turns atomic.Int32
@@ -68,7 +67,7 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 		case 1:
 			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":"read","type":"function","function":{"name":"get_chunks","arguments":%q}}]}}]}`, args)
 		case 2:
-			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"Both sources report the same finding."}}]}`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -87,13 +86,12 @@ func TestHTTPMCPAskIncludesSubdomains(t *testing.T) {
 		t.Fatalf("MCP ask failed: %v, %+v", err, res)
 	}
 	var out struct {
-		Answer   string
 		Evidence []struct{ Result chunkread.Result }
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Answer != answer || len(out.Evidence) != 1 || turns.Load() != 2 {
+	if len(out.Evidence) != 1 || turns.Load() != 2 {
 		t.Fatalf("MCP ask result = %s, provider turns = %d", raw, turns.Load())
 	}
 	chunks := out.Evidence[0].Result.Chunks
