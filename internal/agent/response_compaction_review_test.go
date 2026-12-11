@@ -98,6 +98,23 @@ func TestReviewEmptySummary(t *testing.T) {
 	expectAnswerHTTP(t, res, http.StatusBadGateway, "compaction_failed", "")
 }
 
+// A summary that only carries open questions is still a usable checkpoint.
+func TestSummaryWithOnlyOpenQuestionsIsSubstantive(t *testing.T) {
+	s, _ := compactionReviewServer(t, func(req chatRequest, call int) string {
+		if strings.Contains(req.Messages[0].Content, "Summarize the conversation") {
+			return `{"open_questions":["which model is quieter?"],"language":"en"}`
+		}
+		return "Continued."
+	})
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+	parent := seedCompactionReplay(t, store, conversation.Turn{Input: "Which is quieter?", Output: strings.Repeat("Small talk. ", 850)})
+	res := postResponse(s, responseBody(`,"previous_response_id":"`+parent+`"`))
+	if res.Code != http.StatusOK {
+		t.Fatalf("open-questions-only summary failed the continuation: %d %s", res.Code, res.Body.String())
+	}
+}
+
 func TestReviewCalibrationOutlier(t *testing.T) {
 	s, _ := compactionReviewServer(t, nil)
 	reply := measuredPromptSample(t, 2000, 1)

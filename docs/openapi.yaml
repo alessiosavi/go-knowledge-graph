@@ -1412,6 +1412,8 @@ paths:
             Provider, agent, credential, graph hydration or conversation storage failure.
             compaction_failed means the replay could not be summarized within budget
             or the tools-less final request was still too large after compaction.
+            agent_error on a compacted continuation means its final answer failed or
+            was empty; nothing was stored and the same previous_response_id can be retried.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"

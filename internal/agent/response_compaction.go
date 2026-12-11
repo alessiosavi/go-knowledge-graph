@@ -356,7 +356,8 @@ func (s *Server) validatedSummary(reply chatReply, products map[string]responseP
 	if len(summary.Facts)+len(summary.ProductIDs) == 0 &&
 		!slices.ContainsFunc(summary.Goals, hasSummaryProse) &&
 		!slices.ContainsFunc(summary.Constraints, hasSummaryProse) &&
-		!slices.ContainsFunc(summary.Preferences, hasSummaryProse) {
+		!slices.ContainsFunc(summary.Preferences, hasSummaryProse) &&
+		!slices.ContainsFunc(summary.OpenQuestions, hasSummaryProse) {
 		return responseSummary{}, nil, errors.New("summarizer returned no substantive content")
 	}
 	encoded, err := json.Marshal(summary)

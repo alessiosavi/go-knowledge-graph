@@ -891,7 +891,11 @@ evidence and the latest ordered cards. A saved continuation stores the
 checkpoint on its new branch. Summarizer tokens count toward `usage`, and
 agent logs identify each compaction window. A continuation returns
 `502 compaction_failed` if replay is needed and the compacted final request
-still cannot fit or compaction cannot finish within its limits.
+still cannot fit or compaction cannot finish within its limits. A compacted
+continuation whose final answer fails or is empty returns `502 agent_error`
+and stores nothing (no new record, no checkpoint), so the caller can retry
+from the same `previous_response_id`; an uncompacted turn with no answer keeps
+returning `200` with `status: failed`.
 
 - `GET /v1/agent/responses/{id}` returns the stored snapshot. Repeat
   `include` in the query, for example `?include=products.details&include=passages`.
