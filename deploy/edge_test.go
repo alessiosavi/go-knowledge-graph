@@ -457,10 +457,11 @@ func scopedExclusions(text string) bool {
 	block := regexp.MustCompile(`(?m)^SecRule REQUEST_METHOD "@streq POST" "id:[0-9]+,phase:1,pass,nolog,chain"\s+SecRule REQUEST_FILENAME "@streq (/[^" ]+)" "(` + action + `(?:,` + action + `)*)"`)
 	allowed := map[string]map[string]bool{
 		"/v1/ingest": {"json.text": true}, "/v1/search": {"json.query": true},
-		"/v1/agent/ask": {"json.question": true}, "/v1/agent/ask/stream": {"json.question": true},
-		"/mcp":                {"json.params.arguments.text": true, "json.params.arguments.query": true},
-		"/v1/agent/answer":    {},
-		"/v1/agent/responses": {"json.input": true, "json.instructions": true},
+		"/v1/agent/ask":        {"json.question": true, "json.instructions": true},
+		"/v1/agent/ask/stream": {"json.question": true, "json.instructions": true},
+		"/mcp":                 {"json.params.arguments.text": true, "json.params.arguments.query": true},
+		"/v1/agent/answer":     {},
+		"/v1/agent/responses":  {"json.input": true, "json.instructions": true},
 	}
 	for _, field := range answerFreeTextFields {
 		allowed["/v1/agent/answer"][field] = true
@@ -490,7 +491,7 @@ func scopedExclusions(text string) bool {
 	return strings.TrimSpace(block.ReplaceAllString(text, "")) == ""
 }
 
-func TestEdgeAnswerExclusionTargets(t *testing.T) {
+func TestEdgeAgentExclusionTargets(t *testing.T) {
 	before := edgeFile(t, "deploy/edge/modsec/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf")
 	actions := func(route string) []string {
 		prefix := `SecRule REQUEST_FILENAME "@streq ` + route + `" "`
@@ -502,14 +503,20 @@ func TestEdgeAnswerExclusionTargets(t *testing.T) {
 		t.Fatalf("missing exclusion for %s", route)
 		return nil
 	}
+	tags := []string{
+		"attack-sqli", "attack-rce", "attack-xss", "attack-lfi", "attack-rfi",
+		"attack-injection-php", "attack-injection-generic", "attack-fixation", "attack-protocol",
+	}
 	for path, fields := range map[string][]string{
-		"/v1/agent/answer":    answerFreeTextFields,
-		"/v1/agent/responses": append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
+		"/v1/agent/ask":        {"json.question", "json.instructions"},
+		"/v1/agent/ask/stream": {"json.question", "json.instructions"},
+		"/v1/agent/answer":     answerFreeTextFields,
+		"/v1/agent/responses":  append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
 	} {
 		want := map[string]bool{}
-		for _, action := range actions("/v1/agent/ask") {
+		for _, tag := range tags {
 			for _, field := range fields {
-				want[strings.ReplaceAll(action, "ARGS:json.question", "ARGS:"+field)] = true
+				want["ctl:ruleRemoveTargetByTag="+tag+";ARGS:"+field] = true
 			}
 		}
 		for _, action := range actions(path) {

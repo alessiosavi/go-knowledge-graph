@@ -14,7 +14,8 @@ import (
 
 type toolTranscript struct {
 	evidence    []EvidenceItem
-	bytes       int
+	bytes       int // Tool results and, for instructed asks, the reserved caller text.
+	instructed  bool
 	roundStarts []int
 }
 
@@ -170,6 +171,15 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 			}
 			result := transcriptResult(raw)
+			if remaining := s.contextBudgetBytes() - transcript.bytes; transcript.instructed && len(result) > remaining {
+				result = capTranscriptResult(raw, remaining)
+				call.Truncated = true
+				// Stop admitting calls even if a UTF-8 boundary or a short remainder
+				// leaves a few unused bytes after clipping the result.
+				transcript.bytes = s.contextBudgetBytes()
+			} else {
+				transcript.bytes += len(result)
+			}
 			visible[call.Call-1] = result
 			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]
 			log.ToolCall(ctx, call)
@@ -177,7 +187,6 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				eval.SearchLegs = append(eval.SearchLegs, outcome.searchLegs...)
 			}
 			s.observeEvalEvidence(ctx, item, result)
-			transcript.bytes += len(result)
 			if s.contextBudgetReached(transcript.bytes) {
 				log.ReachContextBudget()
 			}

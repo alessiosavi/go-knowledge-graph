@@ -230,8 +230,7 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	p.check("traverse", "POST", "/v1/traverse", encode(map[string]any{"entity": id, "depth": 1}), 200)
 	r = p.check("agent enabled", "GET", "/v1/agent/status", nil, 200)
 	expect(object(r.body)["enabled"] == true && object(r.body)["stream"] == true, "offline agent and streaming enabled")
-	r = p.check("SQL-looking ask", "POST", "/v1/agent/ask", encode(map[string]any{"question": wafText}), 200)
-	expect(strings.Contains(string(r.body), offlineStubSummary), "deterministic stub answer")
+	p.askInstructions(wafText)
 	// Versions share a source but have different hashes.
 	a := p.ingest("version one", encode(map[string]any{"text": "Ada works for EdgeLabs. " + marker, "source": "edge-versions"}))
 	b := p.ingest("version two", encode(map[string]any{"text": "Ada works for EdgeLabs. Revised. " + marker, "source": "edge-versions"}))
@@ -245,6 +244,73 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	for _, id := range ids {
 		p.check("corpus DELETE", "DELETE", "/v1/documents/"+id, nil, 200)
 	}
+}
+
+func (p *probe) askInstructions(wafText string) {
+	body := encode(map[string]string{"question": wafText, "instructions": wafText})
+	for _, target := range []struct{ path, accept string }{
+		{"/v1/agent/ask", "application/json"},
+		{"/v1/agent/ask", "text/event-stream"},
+		{"/v1/agent/ask/stream", "text/event-stream"},
+	} {
+		name := target.path + " " + target.accept + " with instructions"
+		r := p.request(http.MethodPost, target.path, "auth.curl", body, "-H", "Accept: "+target.accept)
+		expect(r.code == http.StatusOK, fmt.Sprintf("%s (HTTP %d)", name, r.code))
+		contentType, _, _ := strings.Cut(r.headers.Get("Content-Type"), ";")
+		expect(contentType == target.accept, name+" content type")
+		var answer string
+		var err error
+		if target.accept == "text/event-stream" {
+			answer, err = askStreamAnswer(r.body)
+		} else {
+			answer, err = decodeAskProbeAnswer(r.body)
+		}
+		expect(err == nil && answer == offlineStubSummary, fmt.Sprintf("%s completed with stub answer (error: %v)", name, err))
+	}
+}
+
+func decodeAskProbeAnswer(data []byte) (string, error) {
+	var answer struct {
+		Answer   *string           `json:"answer"`
+		Evidence []json.RawMessage `json:"evidence"`
+		Steps    *float64          `json:"steps"`
+	}
+	if json.Unmarshal(data, &answer) != nil || answer.Answer == nil || answer.Evidence == nil || answer.Steps == nil {
+		return "", fmt.Errorf("invalid ask answer payload")
+	}
+	return *answer.Answer, nil
+}
+
+func askStreamAnswer(body []byte) (string, error) {
+	scan := bufio.NewScanner(bytes.NewReader(body))
+	var answer string
+	done := false
+	for event, data := nextAskStreamEvent(scan); event != ""; event, data = nextAskStreamEvent(scan) {
+		if event == "comment" {
+			continue
+		}
+		if done {
+			return "", fmt.Errorf("ask stream event after done")
+		}
+		switch event {
+		case "error":
+			return "", fmt.Errorf("ask stream error")
+		case "done":
+			var err error
+			answer, err = decodeAskProbeAnswer([]byte(data))
+			if err != nil {
+				return "", err
+			}
+			done = true
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return "", err
+	}
+	if !done {
+		return "", fmt.Errorf("ask stream ended before done")
+	}
+	return answer, nil
 }
 
 func (p *probe) answer(wafText string, agentTimeout time.Duration) {
@@ -684,12 +750,7 @@ func (p *probe) streamDuring(reload func()) {
 				}
 				result.deltas++
 			case "done":
-				var done struct {
-					Answer   *string           `json:"answer"`
-					Evidence []json.RawMessage `json:"evidence"`
-					Steps    *float64          `json:"steps"`
-				}
-				if json.Unmarshal([]byte(data), &done) != nil || done.Answer == nil || done.Evidence == nil || done.Steps == nil {
+				if _, err := decodeAskProbeAnswer([]byte(data)); err != nil {
 					result.err = fmt.Errorf("invalid ask stream done payload")
 					return
 				}

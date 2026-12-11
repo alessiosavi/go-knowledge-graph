@@ -750,3 +750,70 @@ func TestResponsesCallerInLog(t *testing.T) {
 		t.Fatal("expected the login to match the response's exact ask ID")
 	}
 }
+
+func TestProbeAskInstructions(t *testing.T) {
+	const corpus = "The edge free-text fixture"
+	const okJSON = `{"answer":"Offline edge check completed.","evidence":[],"steps":0}`
+	const done = "event: done\ndata: " + okJSON + "\n\n"
+	const streamError = "event: error\ndata: {\"error\":\"agent_error\"}\n\n"
+	for _, tc := range []struct {
+		name       string
+		failCall   int
+		reply      string
+		code       int
+		wantReason string
+	}{
+		{name: "all representations complete"},
+		{name: "JSON WAF rejection", failCall: 1, code: http.StatusForbidden, wantReason: "HTTP 403"},
+		{name: "JSON answer missing", failCall: 1, reply: `{"detail":"Offline edge check completed."}`, wantReason: "invalid ask answer payload"},
+		{name: "negotiated SSE error", failCall: 2, reply: streamError, wantReason: "ask stream error"},
+		{name: "legacy SSE error", failCall: 3, reply: streamError, wantReason: "ask stream error"},
+		{name: "legacy SSE ended early", failCall: 3, reply: "event: delta\ndata: {}\n\n", wantReason: "ended before done"},
+		{name: "legacy SSE error after done", failCall: 3, reply: done + streamError, wantReason: "event after done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := int(calls.Add(1))
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["instructions"] != corpus {
+					t.Errorf("call %d: body %v, error %v", n, body, err)
+				}
+				path, accept, reply := "/v1/agent/ask", "application/json", okJSON
+				if n > 1 {
+					accept, reply = "text/event-stream", done
+				}
+				if n == 3 {
+					path = "/v1/agent/ask/stream"
+				}
+				if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("Accept") != accept {
+					t.Errorf("call %d: %s %s Accept %q, want POST %s Accept %q", n, r.Method, r.URL.Path, r.Header.Get("Accept"), path, accept)
+				}
+				w.Header().Set("Content-Type", accept)
+				if n == tc.failCall {
+					if tc.code != 0 {
+						w.WriteHeader(tc.code)
+					}
+					reply = tc.reply
+				}
+				fmt.Fprint(w, reply)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+			p := &probe{dir: dir, base: server.URL}
+			failure := func() (failure any) {
+				defer func() { failure = recover() }()
+				p.askInstructions(corpus)
+				return nil
+			}()
+			if tc.wantReason == "" {
+				if failure != nil || calls.Load() != 3 {
+					t.Fatalf("got %d calls and failure %v, want three completed asks", calls.Load(), failure)
+				}
+			} else if !strings.Contains(fmt.Sprint(failure), tc.wantReason) || int(calls.Load()) != tc.failCall {
+				t.Fatalf("got %d calls and failure %v, want %d calls then %q", calls.Load(), failure, tc.failCall, tc.wantReason)
+			}
+		})
+	}
+}

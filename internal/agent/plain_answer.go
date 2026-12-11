@@ -80,20 +80,30 @@ const (
 	plainOmit
 )
 
-func projectPlainAnswer(answer string, ids map[string]bool) string {
+func projectPlainAnswer(answer string, ids map[string]bool, redactProtected bool) string {
 	if len(ids) == 0 {
 		return answer
 	}
 	marks := make([]byte, len(answer))
-	if strings.ContainsAny(answer, "[<`~\n\t") || strings.HasPrefix(answer, "    ") {
+	if redactProtected && json.Valid([]byte(answer)) {
+		for i := range marks {
+			marks[i] = plainKeep
+		}
+	} else if strings.ContainsAny(answer, "[<`~\n\t") || strings.HasPrefix(answer, "    ") {
 		markPlainMarkdown(answer, marks, ids)
 	}
 	out := make([]byte, 0, len(answer))
 	for start := 0; start < len(answer); {
 		line, _, newline := strings.Cut(answer[start:], "\n")
 		end := start + len(line)
-		if markPlainCitations(line, marks[start:end], ids) {
-			out = appendPlainLine(out, line, marks[start:end])
+		lineMarks := marks[start:end]
+		if redactProtected {
+			// Caller-selected formats can put citations inside code or link
+			// destinations. Remove known citations while retaining the formatting.
+			markProtectedPlainCitations(line, lineMarks, ids)
+		}
+		if markPlainCitations(line, lineMarks, ids) {
+			out = appendPlainLine(out, line, lineMarks)
 		} else {
 			out = append(out, line...)
 		}
@@ -171,6 +181,28 @@ func markPlainMarkdown(answer string, marks []byte, ids map[string]bool) {
 		}
 		return ast.WalkContinue, nil
 	})
+}
+
+func markProtectedPlainCitations(line string, marks []byte, ids map[string]bool) {
+	for start := 0; start < len(marks); {
+		if marks[start] != plainKeep {
+			start++
+			continue
+		}
+		end := start + 1
+		for end < len(marks) && marks[end] == plainKeep {
+			end++
+		}
+		protected := make([]byte, end-start)
+		if markPlainCitations(line[start:end], protected, ids) {
+			for i, mark := range protected {
+				if mark == plainOmit {
+					marks[start+i] = mark
+				}
+			}
+		}
+		start = end
+	}
 }
 
 func markPlainCitations(line string, marks []byte, ids map[string]bool) (changed bool) {

@@ -111,7 +111,7 @@ func TestContextBudgetStopsToolsAndKeepsEvidence(t *testing.T) {
 			var resp AskResponse
 			var err error
 			if tc.plan {
-				resp, err = s.askWithPlan(context.Background(), AskRequest{Question: "q"}, askEvents{})
+				resp, err = s.askWithPlan(context.Background(), AskRequest{Question: "q"}, askEvents{}, plainAskPrompts{})
 			} else {
 				resp, err = s.ask(context.Background(), "q")
 			}
@@ -187,7 +187,7 @@ func TestConfiguredToolCallsPerStep(t *testing.T) {
 			s := NewServer(cfg, &graph.Store{}, nil)
 			var resp AskResponse
 			if tc.plan {
-				resp, err = s.askWithPlan(t.Context(), AskRequest{Question: "q"}, askEvents{})
+				resp, err = s.askWithPlan(t.Context(), AskRequest{Question: "q"}, askEvents{}, plainAskPrompts{})
 			} else {
 				resp, err = s.ask(t.Context(), "q")
 			}
@@ -297,7 +297,7 @@ func TestPlanContextBudgetFinalFailure(t *testing.T) {
 	cfg.Agent.ContextBudgetKB = 1
 	s := NewServer(cfg, &graph.Store{}, nil)
 	s.llm.backoff = nil
-	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q"}, askEvents{})
+	resp, err := s.askWithPlan(context.Background(), AskRequest{Question: "q"}, askEvents{}, plainAskPrompts{})
 	if err != nil || resp.Answer != NoAnswerText || resp.Steps != 1 || resp.AnswerHTML == "" {
 		t.Fatalf("resp=%+v err=%v", resp, err)
 	}

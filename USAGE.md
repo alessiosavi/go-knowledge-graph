@@ -543,14 +543,17 @@ Tick **Use in follow-up** on up to ten cards to send them with the next question
 The panel also sends recent turns from this conversation. **New conversation**
 clears the selections and history, as does changing the domain or mode.
 
-Open **Answer settings** in structured mode to enter a **System prompt**
-(up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Replace swaps only
-the caller part of the prompt. gkg keeps its tool, product and citation rules.
-Set **Max products** from 1 to 10 or **Max tool calls** to a positive integer
-within the server's limit. Blank settings use server defaults. The settings
-apply to every structured turn, including after **New conversation**, and a
-page reload clears them. Structured questions can be up to 8,000 Unicode code
-points. The panel sends `store: false` on every structured turn.
+Open **Answer settings** in either mode to enter a **System prompt**
+(up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Append adds the
+prompt after gkg's answer defaults. Replace uses your prompt in place of
+those defaults. gkg keeps its fixed tool, product and citation rules.
+The panel sends the prompt on every ask, including after **New conversation**.
+A page reload clears the settings.
+
+In structured mode, set **Max products** from 1 to 10 or **Max tool calls** to a
+positive integer within the server's limit. Blank limits use server defaults.
+Structured questions can be up to 8,000 Unicode code points. The panel sends
+`store: false` on every structured turn.
 
 Product searches default to 10 hits and cap the requested limit at 20. The
 byte budget can shorten a page or omit hit evidence. Pass the returned cursor

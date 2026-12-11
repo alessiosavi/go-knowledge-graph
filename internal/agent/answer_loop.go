@@ -124,7 +124,7 @@ func staticAuthFailure(err error) bool {
 	return errors.As(err, &provider) && (provider.status == http.StatusUnauthorized || provider.status == http.StatusForbidden)
 }
 
-func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, transcript toolTranscript, steps int) AskResponse {
 	outcome := outcomeAnswered
 	switch {
 	case strings.TrimSpace(reply.Content) == "":
@@ -134,7 +134,7 @@ func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply,
 	}
 	obs.AgentAsk(ctx).Answer(reply.Content, string(outcome))
 	if answer == nil {
-		return answerResponse(reply.Content, evidence, steps)
+		return answerResponse(reply.Content, transcript.evidence, steps, transcript.instructed)
 	}
 	answer.Text = reply.Content
 	answer.Steps = steps

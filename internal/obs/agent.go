@@ -3,6 +3,7 @@ package obs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -52,7 +53,7 @@ type AgentAskLog struct {
 	stepBudget       bool
 	contextBudget    bool
 	redact           func(string) string
-	credentials      []string
+	redactPatterns   []string
 	authorizations   map[string]struct{}
 }
 
@@ -65,8 +66,8 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 			l.model = config.DefaultAgentModel
 		}
 		l.refused = make(map[string]int)
-		l.credentials = configuredAgentLogCredentials(cfg)
-		l.redact = agentLogRedactor(l.credentials...)
+		l.redactPatterns = configuredAgentLogCredentials(cfg)
+		l.redact = agentLogRedactor(l.redactPatterns...)
 	}
 	return context.WithValue(ctx, agentAskKey{}, l), l
 }
@@ -137,7 +138,7 @@ func appendURLCredentials(secrets []string, u *url.URL) []string {
 	return secrets
 }
 
-// agentLogRedactor also recognizes credentials escaped inside logged JSON text.
+// agentLogRedactor also recognizes patterns escaped inside logged JSON text.
 func agentLogRedactor(secrets ...string) func(string) string {
 	patterns := append([]string(nil), secrets...)
 	for _, secret := range secrets {
@@ -160,8 +161,26 @@ func (l *AgentAskLog) RememberAuthorization(value string) {
 		l.authorizations = make(map[string]struct{})
 	}
 	l.authorizations[value] = struct{}{}
-	l.credentials = append(l.credentials, llmauth.AuthorizationSecrets(value)...)
-	l.redact = agentLogRedactor(l.credentials...)
+	l.rememberRedactions(llmauth.AuthorizationSecrets(value)...)
+}
+
+// Instructions attaches metadata and masks caller text echoed in ask logs.
+func (l *AgentAskLog) Instructions(mode, instructions string) {
+	if !l.enabled() || instructions == "" {
+		return
+	}
+	digest := sha256.Sum256([]byte(instructions))
+	l.logger = l.logger.With("instructions_mode", mode, "instructions_sha256", hex.EncodeToString(digest[:]),
+		"instructions_bytes", len(instructions))
+	l.rememberRedactions(instructions)
+	if trimmed := strings.TrimSpace(instructions); trimmed != instructions {
+		l.rememberRedactions(trimmed)
+	}
+}
+
+func (l *AgentAskLog) rememberRedactions(patterns ...string) {
+	l.redactPatterns = append(l.redactPatterns, patterns...)
+	l.redact = agentLogRedactor(l.redactPatterns...)
 }
 
 func (l *AgentAskLog) Question(question, domain string) {

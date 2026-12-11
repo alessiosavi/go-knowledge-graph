@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -68,18 +71,65 @@ func writeAgentRequestDecodeError(w http.ResponseWriter, err error) {
 // decodeAskQuestion decodes and validates the ask request body, writing the
 // JSON error response itself when the request is unusable.
 func (s *Server) decodeAskQuestion(w http.ResponseWriter, r *http.Request) (AskRequest, bool) {
-	var req AskRequest
-	ok := decodeAgentRequest(w, r, &req)
-	obs.AgentAsk(r.Context()).Question(req.Question, req.Domain)
+	var body struct {
+		AskRequest
+		Instructions     json.RawMessage `json:"instructions"`
+		InstructionsMode json.RawMessage `json:"instructions_mode"`
+	}
+	ok := decodeAgentRequest(w, r, &body)
+	log := obs.AgentAsk(r.Context())
+	log.Question(body.Question, body.Domain)
 	if !ok {
 		return AskRequest{}, false
 	}
-	req, err := normalizeAskQuestion(req, s.generationCapabilities())
+	req, err := normalizeAskQuestion(body.AskRequest, s.generationCapabilities())
+	if err == nil {
+		err = decodeAskInstructions(&req, body.Instructions, body.InstructionsMode)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return AskRequest{}, false
 	}
+	log.Instructions(string(req.instructionsMode), req.instructions)
 	return req, true
+}
+
+func decodeAskInstructions(req *AskRequest, instructions, mode json.RawMessage) error {
+	var text string
+	if err := decodeAskInstructionField(instructions, "instructions", &text); err != nil {
+		return err
+	}
+	var selected *instructionsMode
+	if err := decodeAskInstructionField(mode, "instructions_mode", &selected); err != nil {
+		return err
+	}
+	if err := validateCallerInstructions(text, selected); err != nil {
+		return err
+	}
+	if strings.TrimSpace(text) != "" {
+		req.instructions = text
+		req.instructionsMode = instructionsAppend
+		if selected != nil {
+			req.instructionsMode = *selected
+		}
+	}
+	return nil
+}
+
+// Ask keeps its original decoder for existing fields. The new fields have
+// the same non-null string contract and diagnostics as Responses.
+func decodeAskInstructionField(raw json.RawMessage, field string, dst any) error {
+	if raw == nil {
+		return nil
+	}
+	if jsontext.Value(raw).Kind() == jsontext.KindNull {
+		return fmt.Errorf("/%s must not be null", field)
+	}
+	err := jsonv2.Unmarshal(raw, dst)
+	if semantic, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+		semantic.JSONPointer = jsontext.Pointer("/"+field) + semantic.JSONPointer
+	}
+	return err
 }
 
 func normalizeAskQuestion(req AskRequest, caps generationCapabilities) (AskRequest, error) {

@@ -152,23 +152,23 @@
                 </label>
               </div>
             </details>
-            <details id="ask-answer-settings" class="ask-settings" hidden>
+            <details id="ask-answer-settings" class="ask-settings">
               <summary>Answer settings</summary>
               <div class="answer-settings-fields">
                 <label>System prompt
-                  <textarea id="ask-instructions" rows="4" disabled></textarea>
+                  <textarea id="ask-instructions" rows="4"></textarea>
                 </label>
                 <div class="generation-fields">
                   <label>Mode
-                    <select id="ask-instructions-mode" aria-describedby="ask-instructions-note" disabled>
+                    <select id="ask-instructions-mode" aria-describedby="ask-instructions-note">
                       <option value="append">Append</option>
                       <option value="replace">Replace</option>
                     </select>
                   </label>
-                  <label>Max products
+                  <label id="ask-max-products-label" hidden>Max products
                     <input id="ask-max-products" type="number" min="1" max="10" step="1" placeholder="Server default" disabled />
                   </label>
-                  <label>Max tool calls
+                  <label id="ask-max-tool-calls-label" hidden>Max tool calls
                     <input id="ask-max-tool-calls" type="number" min="1" step="1" placeholder="Server default" disabled />
                   </label>
                 </div>
