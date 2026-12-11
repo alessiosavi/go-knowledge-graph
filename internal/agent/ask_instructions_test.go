@@ -175,6 +175,7 @@ func TestAskInstructionsWireValidation(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, fields, detail string
+				budgetKB             int
 				wantBlock            bool
 			}{
 				{name: "omitted", fields: `"unknown":true,"domain":null,"generation":null`},
@@ -182,16 +183,20 @@ func TestAskInstructionsWireValidation(t *testing.T) {
 				{name: "blank", fields: `"instructions":" \t\n","instructions_mode":"replace"`},
 				{name: "default append", fields: `"instructions":"Use short sentences."`, wantBlock: true},
 				{name: "exact UTF-8 limit", fields: fmt.Sprintf(`"instructions":%q,"instructions_mode":"replace"`, boundary), wantBlock: true},
-				{name: "one byte over", fields: fmt.Sprintf(`"instructions":%q`, boundary+"x"), detail: "instructions may be at most 32768 bytes"},
+				{name: "one byte over", fields: fmt.Sprintf(`"instructions":%q`, boundary+"x"), detail: "instructions may be at most 32768 bytes on this server"},
+				{name: "small budget at limit", budgetKB: 32, fields: fmt.Sprintf(`"instructions":%q,"instructions_mode":"replace"`, boundary[:8192]), wantBlock: true},
+				{name: "small budget one byte over", budgetKB: 32, fields: fmt.Sprintf(`"instructions":%q`, boundary[:8192]+"x"), detail: "instructions may be at most 8192 bytes on this server"},
 				{name: "null instructions", fields: `"instructions":null`, detail: "/instructions must not be null"},
-				{name: "nonstring instructions", fields: `"instructions":42`, detail: "cannot unmarshal JSON number"},
+				{name: "nonstring instructions", fields: `"instructions":42`, detail: "unmarshal JSON number"},
 				{name: "null mode", fields: `"instructions_mode":null`, detail: "/instructions_mode must not be null"},
-				{name: "nonstring mode", fields: `"instructions_mode":true`, detail: "cannot unmarshal JSON boolean"},
+				{name: "nonstring mode", fields: `"instructions_mode":true`, detail: "unmarshal JSON boolean"},
 				{name: "empty mode", fields: `"instructions_mode":""`, detail: "instructions_mode must be append or replace"},
 				{name: "invalid mode with blank instructions", fields: `"instructions":" ","instructions_mode":"other"`, detail: "instructions_mode must be append or replace"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					s, requests := askInstructionServer(t, enabledCfg("https://model.example"), "", contentReply("Desk lamp."))
+					cfg := enabledCfg("https://model.example")
+					cfg.Agent.ContextBudgetKB = tc.budgetKB
+					s, requests := askInstructionServer(t, cfg, "", contentReply("Desk lamp."))
 					rr := route.post(t, s, `{"question":"Desk lamp?",`+tc.fields+`}{}`)
 					if route.legacy && (rr.Header().Get("Deprecation") != "true" || rr.Header().Get("Link") != `</v1/agent/ask>; rel="successor-version"`) {
 						t.Errorf("missing legacy headers: %v", rr.Header())
@@ -209,6 +214,9 @@ func TestAskInstructionsWireValidation(t *testing.T) {
 					}
 					if rr.Code != 200 || len(*requests) != 1 || rr.Header().Get("Content-Type") != route.accept {
 						t.Fatalf("status=%d turns=%d headers=%v body=%s", rr.Code, len(*requests), rr.Header(), rr.Body)
+					}
+					if len((*requests)[0].Tools) == 0 {
+						t.Error("valid instructions left no budget for a tool turn")
 					}
 					prompt := (*requests)[0].Messages[0].Content
 					if strings.Contains(prompt, "<caller_instructions ") != tc.wantBlock {
@@ -337,8 +345,8 @@ func TestAskInstructionsProviderTurns(t *testing.T) {
 }
 
 func TestAskInstructionsReduceToolResultBudget(t *testing.T) {
-	const budgetKB = 36
-	instructions := strings.Repeat("💡", 8192)
+	const budgetKB = 4
+	instructions := strings.Repeat("💡", (1<<10)/len("💡"))
 	for _, planner := range []bool{false, true} {
 		t.Run(fmt.Sprintf("planner=%t", planner), func(t *testing.T) {
 			cfg := enabledCfg("https://model.example")
@@ -377,91 +385,106 @@ func TestAskInstructionsLogMetadataOnly(t *testing.T) {
 	const sentinel = "PRIVATE-ASK-INSTRUCTIONS-8a7df0"
 	for _, mode := range []string{config.AgentLogOff, config.AgentLogCalls, config.AgentLogFull} {
 		t.Run(mode, func(t *testing.T) {
-			logs := captureAskLogs(t)
-			cfg := enabledCfg("https://model.example")
-			cfg.Agent.Log = mode
-			call := askInstructionChunkCall
-			call.args = strings.TrimSuffix(call.args, "}") + `,"annotation":"` + sentinel + `"}`
-			s, _ := askInstructionServer(t, cfg, sentinel, toolCallsReply(call), contentReply("Echo: "+sentinel))
-			rr := instructionAskRoutes[0].post(t, s, instructionAskBody(t, sentinel, "append"))
-			if rr.Code != 200 || !strings.Contains(rr.Body.String(), sentinel) {
-				t.Fatalf("fixture did not echo instructions on the wire: status=%d body=%s", rr.Code, rr.Body)
+			for _, instruction := range []string{sentinel, "s", `"`} {
+				t.Run(instruction, func(t *testing.T) {
+					logs := captureAskLogs(t)
+					cfg := enabledCfg("https://model.example")
+					cfg.Agent.Log = mode
+					const answer = "Desk lamps."
+					s, _ := askInstructionServer(t, cfg, answer, toolCallsReply(askInstructionChunkCall), contentReply(answer))
+					rr := instructionAskRoutes[0].post(t, s, instructionAskBody(t, instruction, "append"))
+					if rr.Code != 200 {
+						t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
+					}
+					if mode == config.AgentLogOff {
+						if logs.Len() != 0 {
+							t.Errorf("off mode wrote logs: %s", logs)
+						}
+						return
+					}
+					if strings.Contains(logs.String(), sentinel) {
+						t.Error("instruction text appeared in the logs")
+					}
+					asks := logRecords(t, logs.String(), "agent ask")
+					tools := logRecords(t, logs.String(), "agent tool call")
+					if len(asks) != 1 || len(tools) != 1 {
+						t.Fatalf("missing ask or tool logs: %s", logs)
+					}
+					for _, record := range []map[string]any{asks[0], tools[0]} {
+						if _, exists := record["instructions"]; exists {
+							t.Error("raw instructions field appeared in the logs")
+						}
+						wantLogFields(t, record, map[string]any{
+							"instructions_mode": "append", "instructions_bytes": float64(len(instruction)),
+							"instructions_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(instruction))),
+						})
+					}
+					wantLogFields(t, asks[0], map[string]any{
+						"question": "Tell me about the desk lamp.", "answer": answer,
+					})
+					wantLogFields(t, tools[0], map[string]any{
+						"tool": askInstructionChunkCall.name, "arguments": askInstructionChunkCall.args,
+					})
+				})
 			}
-			if strings.Contains(logs.String(), sentinel) {
-				t.Error("instruction text appeared in the logs")
-			}
-			records := logRecords(t, logs.String(), "agent ask")
-			if mode == config.AgentLogOff {
-				if len(records) != 0 || strings.Contains(logs.String(), "instructions_sha256") {
-					t.Error("off mode logged instruction metadata")
-				}
-				return
-			}
-			if len(records) != 1 {
-				t.Fatalf("got %d ask log records", len(records))
-			}
-			wantLogFields(t, records[0], map[string]any{
-				"instructions_mode": "append", "instructions_bytes": float64(len(sentinel)),
-				"instructions_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(sentinel))),
-			})
 		})
 	}
 }
 
 func TestAskInstructionsReplaceUsesToolsAndProjectsEvidence(t *testing.T) {
-	const instructions = "Answer only in JSON and include every product id"
-	const modelAnswer = "```json\n" + `{"title":"Desk lamp [[` + askInstructionProductID +
-		`]]","product":"` + askInstructionProductID + `","graph":"` + askInstructionGraphID +
-		`","chunk":"` + askWireChunkID + `","doc":"` + askWireDocID + `"}` + "\n```"
+	const instructions = "Use short prose and include a guide link."
+	const prose = "Desk lamp [[" + askInstructionProductID + "]] (" + askInstructionGraphID +
+		"), see the guide [[" + askWireChunkID + "]] (" + askWireDocID + ")."
+	const modelAnswer = prose + "\n\n[Guide](" + askWireChunkID + ")"
 	for _, route := range instructionAskRoutes {
 		t.Run(route.name, func(t *testing.T) {
-			s, requests := askInstructionServer(t, enabledCfg("https://model.example"), "Two brightness settings.",
-				toolCallsReply(askInstructionProductCall, askInstructionChunkCall), contentReply(modelAnswer))
-			rr := route.post(t, s, instructionAskBody(t, instructions, "replace"))
-			if rr.Code != 200 || len(*requests) != 2 || len((*requests)[0].Tools) == 0 {
-				t.Fatalf("tool loop did not run: status=%d requests=%d", rr.Code, len(*requests))
-			}
-			var resp AskResponse
-			if route.accept == "application/json" {
-				if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-					t.Fatal(err)
+			ask := func(instructions string) AskResponse {
+				t.Helper()
+				s, requests := askInstructionServer(t, enabledCfg("https://model.example"), "Two brightness settings.",
+					toolCallsReply(askInstructionProductCall, askInstructionChunkCall), contentReply(modelAnswer))
+				rr := route.post(t, s, instructionAskBody(t, instructions, "replace"))
+				if rr.Code != 200 || len(*requests) != 2 || len((*requests)[0].Tools) == 0 {
+					t.Fatalf("tool loop did not run: status=%d requests=%d", rr.Code, len(*requests))
 				}
-			} else {
-				var delta struct{ Text string }
-				for _, event := range parseSSE(t, rr.Body.String()) {
-					switch event.name {
-					case "delta":
-						if err := json.Unmarshal([]byte(event.data), &delta); err != nil {
-							t.Fatal(err)
+				var resp AskResponse
+				if route.accept == "application/json" {
+					if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					var delta struct{ Text string }
+					for _, event := range parseSSE(t, rr.Body.String()) {
+						switch event.name {
+						case "delta":
+							if err := json.Unmarshal([]byte(event.data), &delta); err != nil {
+								t.Fatal(err)
+							}
+						case "done":
+							if err := json.Unmarshal([]byte(event.data), &resp); err != nil {
+								t.Fatal(err)
+							}
+						case "error":
+							t.Fatal(event.data)
 						}
-					case "done":
-						if err := json.Unmarshal([]byte(event.data), &resp); err != nil {
-							t.Fatal(err)
-						}
-					case "error":
-						t.Fatal(event.data)
+					}
+					if delta.Text != resp.Answer {
+						t.Errorf("delta=%q, done answer=%q", delta.Text, resp.Answer)
 					}
 				}
-				if delta.Text != resp.Answer {
-					t.Errorf("delta=%q, done answer=%q", delta.Text, resp.Answer)
+				if len(resp.Evidence) != 2 || !strings.Contains(string(resp.Evidence[0].Result), askInstructionGraphID) ||
+					!strings.Contains(string(resp.Evidence[1].Result), "Two brightness settings.") {
+					t.Fatalf("missing executed product and chunk evidence: %v", resp.Evidence)
 				}
+				return resp
 			}
-			if len(resp.Evidence) != 2 || !strings.Contains(string(resp.Evidence[0].Result), askInstructionGraphID) ||
-				!strings.Contains(string(resp.Evidence[1].Result), "Two brightness settings.") {
-				t.Fatalf("missing executed product and chunk evidence: %v", resp.Evidence)
+			plain, replaced := ask(""), ask(instructions)
+			if replaced.Answer != plain.Answer || replaced.AnswerHTML != plain.AnswerHTML {
+				t.Errorf("replace changed the projection: plain %q / %q, replace %q / %q",
+					plain.Answer, plain.AnswerHTML, replaced.Answer, replaced.AnswerHTML)
 			}
-			for _, surface := range []string{resp.Answer, resp.AnswerHTML} {
-				for _, hidden := range []string{askInstructionProductID, askInstructionGraphID, askWireChunkID, askWireDocID, "[["} {
-					if strings.Contains(surface, hidden) {
-						t.Errorf("answer leaked %q: %s", hidden, surface)
-					}
-				}
-			}
-			var answer map[string]string
-			content := strings.TrimSuffix(strings.TrimPrefix(resp.Answer, "```json\n"), "\n```")
-			if json.Unmarshal([]byte(content), &answer) != nil || !strings.Contains(answer["title"], "Desk lamp") ||
-				!strings.Contains(resp.AnswerHTML, `<pre><code class="language-json">`) {
-				t.Errorf("JSON or rendered HTML was lost: answer=%q HTML=%q", resp.Answer, resp.AnswerHTML)
+			visibleProse, _, _ := strings.Cut(replaced.Answer, "\n\n")
+			if visibleProse != "Desk lamp, see the guide." || !strings.HasPrefix(replaced.AnswerHTML, "<p>Desk lamp, see the guide.</p>\n") {
+				t.Errorf("unexpected projected prose: %q, HTML: %q", visibleProse, replaced.AnswerHTML)
 			}
 		})
 	}

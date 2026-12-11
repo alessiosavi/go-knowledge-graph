@@ -53,7 +53,7 @@ type AgentAskLog struct {
 	stepBudget       bool
 	contextBudget    bool
 	redact           func(string) string
-	redactPatterns   []string
+	credentials      []string
 	authorizations   map[string]struct{}
 }
 
@@ -66,8 +66,8 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 			l.model = config.DefaultAgentModel
 		}
 		l.refused = make(map[string]int)
-		l.redactPatterns = configuredAgentLogCredentials(cfg)
-		l.redact = agentLogRedactor(l.redactPatterns...)
+		l.credentials = configuredAgentLogCredentials(cfg)
+		l.redact = agentLogRedactor(l.credentials...)
 	}
 	return context.WithValue(ctx, agentAskKey{}, l), l
 }
@@ -161,10 +161,11 @@ func (l *AgentAskLog) RememberAuthorization(value string) {
 		l.authorizations = make(map[string]struct{})
 	}
 	l.authorizations[value] = struct{}{}
-	l.rememberRedactions(llmauth.AuthorizationSecrets(value)...)
+	l.credentials = append(l.credentials, llmauth.AuthorizationSecrets(value)...)
+	l.redact = agentLogRedactor(l.credentials...)
 }
 
-// Instructions attaches metadata and masks caller text echoed in ask logs.
+// Instructions attaches the caller instruction metadata to ask logs.
 func (l *AgentAskLog) Instructions(mode, instructions string) {
 	if !l.enabled() || instructions == "" {
 		return
@@ -172,15 +173,6 @@ func (l *AgentAskLog) Instructions(mode, instructions string) {
 	digest := sha256.Sum256([]byte(instructions))
 	l.logger = l.logger.With("instructions_mode", mode, "instructions_sha256", hex.EncodeToString(digest[:]),
 		"instructions_bytes", len(instructions))
-	l.rememberRedactions(instructions)
-	if trimmed := strings.TrimSpace(instructions); trimmed != instructions {
-		l.rememberRedactions(trimmed)
-	}
-}
-
-func (l *AgentAskLog) rememberRedactions(patterns ...string) {
-	l.redactPatterns = append(l.redactPatterns, patterns...)
-	l.redact = agentLogRedactor(l.redactPatterns...)
 }
 
 func (l *AgentAskLog) Question(question, domain string) {

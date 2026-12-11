@@ -1182,6 +1182,8 @@ paths:
         returns 200 with the evidence gathered. A disabled agent returns 501
         before reading the body. Questions are trimmed and must not be empty.
         Use instructions to customize answer text. Blank instructions are ignored.
+        Caller-requested formats such as JSON or code are best effort.
+        Use POST /v1/agent/responses for structured output.
         A parent domain includes its subdomains for search, get_entity,
         get_chunks, traverse, list_documents and status. Out-of-scope
         entities and products are reported as not found. Out-of-scope chunks
@@ -2988,9 +2990,13 @@ components:
           minLength: 1
           description: Trimmed before use; whitespace-only questions are rejected.
           example: What does the graph say about Ada?
-        instructions: &agentCallerInstructions
+        instructions:
           type: string
-          description: Up to 32 KiB of UTF-8. Callers can set language, tone, prose length and format, supply a domain persona and add business rules. Fixed rules take precedence.
+          description: >-
+            Up to 32 KiB of UTF-8 or one quarter of the server's context budget, whichever is smaller.
+            The default 256 KiB budget allows the full 32 KiB. Requests above the limit return
+            HTTP 400 (invalid_request) before SSE starts. Callers can set language, tone, prose length
+            and format, supply a domain persona and add business rules. Fixed rules take precedence.
         instructions_mode: &agentCallerInstructionsMode
           type: string
           enum: [append, replace]
@@ -3016,7 +3022,7 @@ components:
       type: object
       required: [answer, evidence, steps]
       properties:
-        answer: { type: string, description: Reader-facing Markdown with internal citation IDs and markers removed from prose. }
+        answer: { type: string, description: Reader-facing Markdown with recognized internal citation IDs and markers removed from prose. }
         answer_html:
           type: string
           description: Optional server-rendered Markdown answer with raw HTML omitted and unsafe destinations neutralized.
@@ -3094,7 +3100,9 @@ components:
         input: { type: string, minLength: 1, maxLength: 8000, description: Nonblank current question. }
         domain:
           $ref: "#/components/schemas/AnswerQuestion/properties/domain"
-        instructions: *agentCallerInstructions
+        instructions:
+          type: string
+          description: Up to 32 KiB of UTF-8. Callers can set language, tone, prose length and format, supply a domain persona and add business rules. Fixed rules take precedence.
         instructions_mode: *agentCallerInstructionsMode
         context:
           type: object

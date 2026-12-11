@@ -84,7 +84,7 @@ func (s *Server) decodeAskQuestion(w http.ResponseWriter, r *http.Request) (AskR
 	}
 	req, err := normalizeAskQuestion(body.AskRequest, s.generationCapabilities())
 	if err == nil {
-		err = decodeAskInstructions(&req, body.Instructions, body.InstructionsMode)
+		err = s.decodeAskInstructions(&req, body.Instructions, body.InstructionsMode)
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -94,7 +94,7 @@ func (s *Server) decodeAskQuestion(w http.ResponseWriter, r *http.Request) (AskR
 	return req, true
 }
 
-func decodeAskInstructions(req *AskRequest, instructions, mode json.RawMessage) error {
+func (s *Server) decodeAskInstructions(req *AskRequest, instructions, mode json.RawMessage) error {
 	var text string
 	if err := decodeAskInstructionField(instructions, "instructions", &text); err != nil {
 		return err
@@ -102,6 +102,9 @@ func decodeAskInstructions(req *AskRequest, instructions, mode json.RawMessage) 
 	var selected *instructionsMode
 	if err := decodeAskInstructionField(mode, "instructions_mode", &selected); err != nil {
 		return err
+	}
+	if limit := min(maxCallerInstructionsBytes, s.contextBudgetBytes()/4); len(text) > limit {
+		return fmt.Errorf("instructions may be at most %d bytes on this server", limit)
 	}
 	if err := validateCallerInstructions(text, selected); err != nil {
 		return err

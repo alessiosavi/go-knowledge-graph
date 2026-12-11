@@ -544,8 +544,9 @@ The panel also sends recent turns from this conversation. **New conversation**
 clears the selections and history, as does changing the domain or mode.
 
 Open **Answer settings** in either mode to enter a **System prompt**
-(up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Append adds the
-prompt after gkg's answer defaults. Replace uses your prompt in place of
+(up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Text mode also
+limits the prompt to one quarter of the server's context budget. Append adds
+the prompt after gkg's answer defaults. Replace uses your prompt in place of
 those defaults. gkg keeps its fixed tool, product and citation rules.
 The panel sends the prompt on every ask, including after **New conversation**.
 A page reload clears the settings.
@@ -606,7 +607,15 @@ JSON and streaming clients can send the same optional settings, for example
 They apply to every provider turn for that question. After a completed answer,
 **Download Markdown** saves the reader-facing Markdown locally as `gkg-answer.md`.
 Text answers cite products, documents, and entities by name. The reader-facing
-prose removes internal citation IDs and markers and preserves fenced code.
+projection removes recognized internal citation IDs and markers from prose.
+Caller-requested formats such as JSON or code are best effort. Use
+`POST /v1/agent/responses` for structured output.
+
+JSON and streaming asks accept optional `instructions` and
+`instructions_mode` (`append` by default, or `replace`). The instruction limit
+is 32 KiB of UTF-8 or one quarter of the server's context budget, whichever is
+smaller. The default 256 KiB budget allows the full 32 KiB. Requests above
+the limit return HTTP 400 (`invalid_request`) before SSE starts.
 
 ```sh
 # in .env: GKG_AGENT_ENABLED=true plus GKG_AGENT_BASE_URL/API_KEY/MODEL
@@ -664,7 +673,9 @@ valid integers 1–32), including the JSON plan fallback. Up to
 `GKG_AGENT_PARALLEL_TOOLS` calls run concurrently per turn
 (`agent.parallel_tools`, default 4, valid integers 1–16). Results are applied
 in request order. Set the limit to 1 for serial execution.
-Model-facing tool results are capped at 32 KiB each. With parallel tools,
+Model-facing tool results are capped at 32 KiB each. With caller instructions,
+the instruction bytes count toward the context budget and results are clipped
+to fit the remaining bytes. For asks without instructions, parallel tool
 admission checks the cumulative transcript against
 `GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB) once per model turn, before
 the turn's calls start: one turn can add up to
@@ -674,8 +685,8 @@ before each call, so only the final result can cross it. Reaching either the
 step or context budget triggers one final turn
 without tools, using the gathered results within the same timeout. If that
 turn fails or is empty, the response carries a bounded notice and the full
-evidence. `steps` counts tool turns only. These byte limits cover tool
-results, not the question, tool arguments, or other transcript messages.
+evidence. `steps` counts tool turns only. The question, tool arguments, and
+other transcript messages are outside the context byte budget.
 
 The edge derives `EDGE_ASK_TIMEOUT_S` from the agent timeout plus 30 seconds
 when unset (90 by default). An explicit value below the agent timeout plus

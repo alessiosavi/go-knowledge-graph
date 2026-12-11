@@ -353,7 +353,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			{Role: "user", Content: ask.Question},
 		}
 		transcript = toolTranscript{
-			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), instructed: ask.instructions != "",
+			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 		}
 	} else {
 		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
@@ -366,7 +366,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 
 	steps := 0
-	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
+	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript) {
 		reply, err := s.runTurn(ctx, turn, events.stream)
 		if response != nil && errors.Is(err, errResponseTokenBudget) {
 			obs.AgentAsk(ctx).ReachContextBudget()
@@ -379,7 +379,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			return AskResponse{}, err
 		}
 		if len(reply.ToolCalls) == 0 {
-			return loopResponse(ctx, answer, reply, transcript, steps), nil
+			return loopResponse(ctx, answer, reply, transcript.evidence, steps), nil
 		}
 		steps++
 		if err := s.appendToolRound(ctx, &turn, reply, &transcript, events.tool, response != nil); err != nil {
@@ -397,7 +397,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		finalPrompt = ""
 	}
 	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
-	return s.budgetFinalAnswer(ctx, final, transcript, steps, events.stream)
+	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 }
 
 func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt string, roundStarts []int, responses bool) chatRequest {
@@ -551,10 +551,10 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 		return AskResponse{}, fmt.Errorf("agent: could not parse the provider plan: %w", err)
 	}
 	transcript := toolTranscript{
-		evidence: make([]EvidenceItem, 0, len(plan.ToolCalls)), bytes: len(ask.instructions), instructed: ask.instructions != "",
+		evidence: make([]EvidenceItem, 0, len(plan.ToolCalls)), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 	}
 	if len(plan.ToolCalls) == 0 {
-		return loopResponse(ctx, nil, chatReply{Content: plan.Answer, FinishReason: reply.FinishReason}, transcript, 0), nil
+		return loopResponse(ctx, nil, chatReply{Content: plan.Answer, FinishReason: reply.FinishReason}, transcript.evidence, 0), nil
 	}
 	calls := make([]toolCall, len(plan.ToolCalls))
 	for i, tc := range plan.ToolCalls {
@@ -579,22 +579,22 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	}
 	msgs = append(msgs, chatMessage{Role: "user", Content: finalUser})
 	final := s.chatRequest(ask.Generation, msgs)
-	if s.contextBudgetReached(transcript.bytes) {
-		return s.budgetFinalAnswer(ctx, final, transcript, 1, events.stream)
+	if s.contextBudgetReached(transcript) {
+		return s.budgetFinalAnswer(ctx, final, transcript.evidence, 1, events.stream)
 	}
 	reply, err = s.runTurn(ctx, final, events.stream)
 	if err != nil {
 		return AskResponse{}, err
 	}
 	logFinalToolRefusals(ctx, reply.ToolCalls)
-	return loopResponse(ctx, nil, reply, transcript, 1), nil
+	return loopResponse(ctx, nil, reply, transcript.evidence, 1), nil
 }
 
 // answerResponse renders every successful path without making rendering a
 // prerequisite for answering. The plain answer remains the wire fallback.
-func answerResponse(answer string, evidence []EvidenceItem, steps int, instructed bool) AskResponse {
+func answerResponse(answer string, evidence []EvidenceItem, steps int) AskResponse {
 	// Drop leading blank lines and trailing whitespace, keeping a leading code indent.
-	answer = strings.TrimRight(strings.TrimLeft(projectPlainAnswer(answer, plainAnswerIDs(evidence), instructed), "\r\n"), " \t\r\n")
+	answer = strings.TrimRight(strings.TrimLeft(projectPlainAnswer(answer, plainAnswerIDs(evidence)), "\r\n"), " \t\r\n")
 	if strings.TrimSpace(answer) == "" {
 		answer = NoAnswerText
 	}
@@ -614,13 +614,18 @@ func transcriptResult[T ~[]byte | ~string](raw T) string {
 	return capTranscriptResult(raw, toolResultCap)
 }
 
+const emptyToolResult = "{}"
+
 func capTranscriptResult[T ~[]byte | ~string](raw T, limit int) string {
 	if len(raw) <= limit {
 		return string(raw)
 	}
 	const note = "\n[Tool result truncated; narrow the query to retrieve a smaller result.]"
+	if limit < len(emptyToolResult) {
+		return ""
+	}
 	if limit < len(note) {
-		return "{}" // Retain a content field for each tool reply when the budget is spent.
+		return emptyToolResult
 	}
 	end := limit - len(note)
 	for end > 0 && !utf8.RuneStart(raw[end]) {
@@ -629,8 +634,8 @@ func capTranscriptResult[T ~[]byte | ~string](raw T, limit int) string {
 	return string(raw[:end]) + note
 }
 
-func (s *Server) contextBudgetReached(transcriptBytes int) bool {
-	return transcriptBytes >= s.contextBudgetBytes()
+func (s *Server) contextBudgetReached(transcript toolTranscript) bool {
+	return transcript.clipped || transcript.bytes >= s.contextBudgetBytes()
 }
 
 func (s *Server) contextBudgetBytes() int {
@@ -643,7 +648,7 @@ func (s *Server) contextBudgetBytes() int {
 
 // budgetFinalAnswer makes one tools-less turn within the original ask
 // deadline. Ordinary provider failures fall back to the bounded notice.
-func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, transcript toolTranscript, steps int, stream bool) (AskResponse, error) {
+func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidence []EvidenceItem, steps int, stream bool) (AskResponse, error) {
 	reply, err := s.runTurn(ctx, req, stream)
 	logFinalToolRefusals(ctx, reply.ToolCalls)
 	if ctx.Err() != nil {
@@ -684,9 +689,9 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, transcr
 			answer.Steps = steps
 			return AskResponse{Steps: steps}, nil
 		}
-		return answerResponse("", transcript.evidence, steps, transcript.instructed), nil
+		return answerResponse("", evidence, steps), nil
 	}
-	return loopResponse(ctx, answer, reply, transcript, steps), nil
+	return loopResponse(ctx, answer, reply, evidence, steps), nil
 }
 
 func logFinalToolRefusals(ctx context.Context, calls []toolCall) {

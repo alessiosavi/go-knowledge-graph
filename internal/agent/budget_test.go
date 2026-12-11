@@ -308,7 +308,7 @@ func TestContextBudgetDefault(t *testing.T) {
 		cfg := config.Config{}
 		cfg.Agent.ContextBudgetKB = kb
 		s := NewServer(cfg, nil, nil)
-		if s.contextBudgetReached((256<<10)-1) || !s.contextBudgetReached(256<<10) {
+		if s.contextBudgetReached(toolTranscript{bytes: (256 << 10) - 1}) || !s.contextBudgetReached(toolTranscript{bytes: 256 << 10}) {
 			t.Errorf("budget=%d, want threshold at 256 KiB", kb)
 		}
 	}

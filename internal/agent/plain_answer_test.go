@@ -44,10 +44,10 @@ func TestPlainAnswerProjection(t *testing.T) {
 		{"table and em dash", "|passaggio|\n|-|\n|" + chunkID + "|\n\nVedi " + chunkID + "—il manuale.", "|passaggio|\n|-|\n||\n\nVedi —il manuale."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := answerResponse(tc.input, evidence, 0, false).Answer; got != tc.want {
+			if got := answerResponse(tc.input, evidence, 0).Answer; got != tc.want {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
-			if got := answerResponse(tc.want, evidence, 0, false).Answer; got != tc.want {
+			if got := answerResponse(tc.want, evidence, 0).Answer; got != tc.want {
 				t.Errorf("projecting again changed %q to %q", tc.want, got)
 			}
 		})
@@ -55,10 +55,10 @@ func TestPlainAnswerProjection(t *testing.T) {
 }
 
 func TestAnswerResponseTrimsProjectedAnswer(t *testing.T) {
-	if got := answerResponse("\n\nAnswer.\n  ", nil, 1, false).Answer; got != "Answer." {
+	if got := answerResponse("\n\nAnswer.\n  ", nil, 1).Answer; got != "Answer." {
 		t.Fatalf("answer = %q, want trimmed %q", got, "Answer.")
 	}
-	if got := answerResponse(" \n\t", nil, 1, false).Answer; got != NoAnswerText {
+	if got := answerResponse(" \n\t", nil, 1).Answer; got != NoAnswerText {
 		t.Fatalf("blank answer = %q, want NoAnswerText", got)
 	}
 }
@@ -74,7 +74,7 @@ func TestPlainAnswerProjectionLarge(t *testing.T) {
 			}
 			input := "See (" + plainFixtureID + "). " + "answer" + strings.Repeat(token, size) + " ends"
 			want := "See. " + body
-			if got := answerResponse(input, evidence, 0, false).Answer; got != want {
+			if got := answerResponse(input, evidence, 0).Answer; got != want {
 				t.Fatalf("answer length = %d, want %d", len(got), len(want))
 			}
 		})
@@ -92,7 +92,7 @@ func BenchmarkPlainAnswerProjection(b *testing.B) {
 			b.SetBytes(int64(len(answer)))
 			b.ReportAllocs()
 			for b.Loop() {
-				projectPlainAnswer(answer, ids, false)
+				projectPlainAnswer(answer, ids)
 			}
 		})
 	}
@@ -218,7 +218,7 @@ func TestPlainAskChunkCitationContext(t *testing.T) {
 func TestPlainAnswerKeepsEntityKeyWords(t *testing.T) {
 	evidence := []EvidenceItem{{Tool: "get_entity", Arguments: json.RawMessage(`{"id":"warranty"}`), Result: json.RawMessage(`{"id":"` + plainFixtureID + `","name":"Warranty"}`)}}
 	const answer = "The warranty covers two years."
-	if got := projectPlainAnswer(answer, plainAnswerIDs(evidence), false); got != answer {
+	if got := projectPlainAnswer(answer, plainAnswerIDs(evidence)); got != answer {
 		t.Fatalf("projection = %q, want %q", got, answer)
 	}
 }
@@ -233,7 +233,7 @@ func TestToolLabelTruncatesLongQuery(t *testing.T) {
 
 func TestPlainAnswerRemovesGraphIDPassedToGetEntity(t *testing.T) {
 	evidence := []EvidenceItem{{Tool: "get_entity", Arguments: json.RawMessage(`{"id":"` + plainFixtureID + `"}`), Result: json.RawMessage(`{"error":"entity not found"}`)}}
-	if got := projectPlainAnswer("See (`"+plainFixtureID+"`).", plainAnswerIDs(evidence), false); strings.Contains(got, plainFixtureID) {
+	if got := projectPlainAnswer("See (`"+plainFixtureID+"`).", plainAnswerIDs(evidence)); strings.Contains(got, plainFixtureID) {
 		t.Fatalf("projection kept the graph id: %q", got)
 	}
 }
