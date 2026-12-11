@@ -243,9 +243,6 @@ func runEval(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runMigrate upgrades the schema and synchronously finishes in-flight work.
-func runMigrate(stdout, stderr io.Writer) int { return runMigrateArgs(nil, stdout, stderr) }
-
 func runMigrateArgs(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)

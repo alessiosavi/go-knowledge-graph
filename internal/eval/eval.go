@@ -415,10 +415,10 @@ func loadGolden(path string) ([]GoldenDoc, error) {
 }
 
 type extractedFact struct {
-	headKey, relKey, tailKey string
-	headText, rel, tailText  string
-	evidence                 string
-	score                    float64
+	headKey, tailKey        string
+	headText, rel, tailText string
+	evidence                string
+	score                   float64
 }
 
 // normalizeGolden applies the same name policy as predictions without changing
