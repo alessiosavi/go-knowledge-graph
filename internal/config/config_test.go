@@ -833,6 +833,9 @@ func TestAgentDefaults(t *testing.T) {
 		t.Errorf("Agent.AnswerMaxProducts = %d, Agent.MaxCallsPerStep = %d, want 10 and 16",
 			cfg.Agent.AnswerMaxProducts, cfg.Agent.MaxCallsPerStep)
 	}
+	if cfg.Agent.ParallelTools != 4 || (config.AgentConfig{}).ToolConcurrency() != 4 {
+		t.Errorf("Agent.ParallelTools = %d, want default 4 for loaded and literal configs", cfg.Agent.ParallelTools)
+	}
 }
 
 func TestAgentContextBudgetYAML(t *testing.T) {
@@ -870,6 +873,7 @@ func TestAgentAnswerLimitValidation(t *testing.T) {
 	}{
 		{"GKG_AGENT_ANSWER_MAX_PRODUCTS", "answer_max_products", 10, func(c config.AgentConfig) int { return c.AnswerMaxProducts }},
 		{"GKG_AGENT_MAX_CALLS_PER_STEP", "max_calls_per_step", 32, func(c config.AgentConfig) int { return c.MaxCallsPerStep }},
+		{"GKG_AGENT_PARALLEL_TOOLS", "parallel_tools", 16, func(c config.AgentConfig) int { return c.ParallelTools }},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")

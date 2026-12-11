@@ -629,10 +629,15 @@ Each ask is independent (no chat memory) and bounded:
 `GKG_AGENT_MAX_STEPS` model turns that request tools (default 6, hard cap
 30) and `GKG_AGENT_TIMEOUT_S` (default 60). Each turn can execute up to
 `GKG_AGENT_MAX_CALLS_PER_STEP` calls (`agent.max_calls_per_step`, default 16,
-valid integers 1–32), including the JSON plan fallback. Model-facing tool
-results are capped at 32 KiB each. The cumulative transcript budget is
-`GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB). Reaching either the step or
-context budget triggers one final turn
+valid integers 1–32), including the JSON plan fallback. Up to
+`GKG_AGENT_PARALLEL_TOOLS` calls run concurrently per turn
+(`agent.parallel_tools`, default 4, valid integers 1–16). Results are applied
+in request order. Set the limit to 1 for serial execution.
+Model-facing tool results are capped at 32 KiB each. Parallel admission
+checks the cumulative transcript against `GKG_AGENT_CONTEXT_BUDGET_KB`
+(default 256 KiB) before a batch starts, so at most one batch can cross the
+budget. Serial execution checks again before each call. Reaching either the
+step or context budget triggers one final turn
 without tools, using the gathered results within the same timeout. If that
 turn fails or is empty, the response carries a bounded notice and the full
 evidence. `steps` counts tool turns only. These byte limits cover tool

@@ -421,7 +421,7 @@ func TestAgentAskLogContextBudget(t *testing.T) {
 		contentReply("The budget answer."),
 	)
 	cfg := enabledCfg(stub.srv.URL)
-	cfg.Agent.Log, cfg.Agent.ContextBudgetKB = config.AgentLogFull, 1
+	cfg.Agent.Log, cfg.Agent.ContextBudgetKB, cfg.Agent.ParallelTools = config.AgentLogFull, 1, 1
 	s := NewServer(cfg, nil, nil)
 	s.store = &askLogStore{}
 	rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)

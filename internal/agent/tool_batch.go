@@ -1,0 +1,157 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+	"golang.org/x/sync/errgroup"
+)
+
+type toolTranscript struct {
+	evidence []EvidenceItem
+	bytes    int
+}
+
+type toolOutcome struct {
+	call       obs.AgentToolCall
+	result     any
+	searchLegs []map[string]int
+}
+
+var errToolContextBudget = errors.New("tool-result context budget exhausted; answer from the results already gathered")
+
+// runToolBatch admits calls in request order and publishes their outcomes in
+// that order. Parallel admission uses the pre-turn transcript, so at most one
+// turn's batch can take the transcript over budget. Each result still has the
+// usual size cap, and the caller takes the tools-less final path after a crossing.
+func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript *toolTranscript, emit func(streamEvent) error) ([]string, error) {
+	if len(calls) == 0 {
+		return nil, nil
+	}
+	answer := answerMode(ctx)
+	var response *responseRunState
+	if answer != nil {
+		response = answer.responses
+	}
+	log := obs.AgentAsk(ctx)
+	step := log.NextStep(s.maxSteps)
+	limit := s.cfg.Agent.ToolCallLimit()
+	outcomes := make([]toolOutcome, len(calls))
+	admitted := 0
+	for i, tc := range calls {
+		call := &outcomes[i].call
+		*call = obs.AgentToolCall{Step: step, Call: i + 1, Tool: tc.Function.Name, Arguments: tc.Function.Arguments}
+		switch {
+		case answer != nil && !answerToolAllowed(call.Tool):
+			call.Err, call.Refused = errAnswerToolUnavailable, obs.RefusedToolNotAllowed
+		case s.contextBudgetReached(transcript.bytes):
+			call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
+		case admitted >= limit:
+			call.Err, call.Refused = errors.New("tool-call budget for this step exceeded"), obs.RefusedStepCap
+		case response != nil && response.executed+admitted >= response.maxToolCalls:
+			call.Err, call.Refused = errors.New("tool-call budget for this response exceeded"), obs.RefusedResponseCap
+		default:
+			admitted++
+		}
+	}
+
+	concurrency := s.cfg.Agent.ToolConcurrency()
+	batchSize := len(calls)
+	if concurrency == 1 {
+		batchSize = 1 // In serial mode each result can stop admission before the next call runs.
+	}
+	eval := evalObservation(ctx)
+	visible := make([]string, len(calls))
+	for batch := range slices.Chunk(outcomes, batchSize) {
+		var workers errgroup.Group
+		workers.SetLimit(concurrency)
+		var emitErr error
+		var stoppedAt int
+		for i := range batch {
+			outcome := &batch[i]
+			call := &outcome.call
+			if emit != nil {
+				emitErr = emit(streamEvent{Kind: "tool", Tool: call.Tool, Arguments: rawOrNull([]byte(call.Arguments)), firstInStep: call.Call == 1})
+				if emitErr != nil {
+					stoppedAt = call.Call - 1
+					batch = batch[:i]
+					break
+				}
+			}
+			if concurrency == 1 && s.contextBudgetReached(transcript.bytes) && call.Refused != obs.RefusedToolNotAllowed {
+				call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
+			}
+			if call.Refused != "" {
+				continue
+			}
+			workers.Go(func() error {
+				toolCtx := ctx
+				var localEval EvalObservation
+				if eval != nil {
+					toolCtx = WithEvalObservation(toolCtx, &localEval)
+				}
+				start := time.Now()
+				outcome.result, call.Err = s.execTool(toolCtx, call.Tool, json.RawMessage(call.Arguments))
+				call.Duration = time.Since(start)
+				outcome.searchLegs = localEval.SearchLegs
+				return nil // A tool error is an outcome of this call only.
+			})
+		}
+		_ = workers.Wait()
+
+		for i := range batch {
+			outcome := &batch[i]
+			call := outcome.call
+			raw, encErr := json.Marshal(toolPayload(outcome.result, call.Err))
+			if encErr != nil {
+				raw = json.RawMessage(`{"error":"unencodable tool result"}`)
+			}
+			call.ResultBytes = len(raw)
+			call.Truncated = len(raw) > toolResultCap
+			if answer != nil {
+				answer.Tools = append(answer.Tools, call.Tool)
+				if call.Truncated {
+					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
+				} else if call.Err == nil && encErr == nil {
+					answer.Seen.record(call.Tool, outcome.result)
+				}
+			}
+			outcome.result = nil
+			item := EvidenceItem{Tool: call.Tool, Arguments: rawOrNull([]byte(call.Arguments)), Result: raw}
+			if answer == nil {
+				transcript.evidence = append(transcript.evidence, item)
+			}
+			if response != nil && call.Refused == "" {
+				response.executed++
+				if response.calls != nil {
+					response.calls = append(response.calls, item)
+				}
+			}
+			result := transcriptResult(raw)
+			visible[call.Call-1] = result
+			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]
+			log.ToolCall(ctx, call)
+			if eval != nil {
+				eval.SearchLegs = append(eval.SearchLegs, outcome.searchLegs...)
+			}
+			s.observeEvalEvidence(ctx, item, result)
+			transcript.bytes += len(result)
+			if s.contextBudgetReached(transcript.bytes) {
+				log.ReachContextBudget()
+			}
+		}
+		if emitErr != nil {
+			for _, pending := range outcomes[stoppedAt:] {
+				call := pending.call
+				call.Err, call.Refused = emitErr, ""
+				log.ToolCall(ctx, call)
+			}
+			return nil, emitErr
+		}
+	}
+	return visible, nil
+}

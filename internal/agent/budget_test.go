@@ -89,23 +89,34 @@ func TestTranscriptResultCap(t *testing.T) {
 }
 
 func TestContextBudgetStopsToolsAndKeepsEvidence(t *testing.T) {
-	for _, plan := range []bool{false, true} {
-		t.Run(map[bool]string{false: "tools", true: "plan"}[plan], func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		plan        bool
+		concurrency int
+		lastResult  string
+	}{
+		{"tools/serial", false, 1, "context budget"},
+		{"plan/serial", true, 1, "context budget"},
+		{"tools/parallel", false, 4, "unknown tool"},
+		{"plan/parallel", true, 4, "unknown tool"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			largeName := strings.Repeat("x", 40<<10)
 			calls := []scriptedCall{{"c1", largeName, `{}`}, {"c2", largeName, `{}`}, {"c3", "unknown", `{}`}}
 			first := toolCallsReply(calls...)
-			if plan {
+			if tc.plan {
 				b, _ := json.Marshal(map[string]any{"tool_calls": []map[string]any{{"name": largeName, "arguments": map[string]any{}}, {"name": largeName, "arguments": map[string]any{}}, {"name": "unknown", "arguments": map[string]any{}}}})
 				first = contentReply(string(b))
 			}
 			stub := newLLMStub(t, first, contentReply("Budget answer"))
 			cfg := enabledCfg(stub.srv.URL)
 			cfg.Agent.ContextBudgetKB = 64
+			cfg.Agent.ParallelTools = tc.concurrency
 			// Unknown tool dispatch never dereferences the store.
 			s := NewServer(cfg, &graph.Store{}, nil)
 			var resp AskResponse
 			var err error
-			if plan {
+			if tc.plan {
 				resp, err = s.askWithPlan(context.Background(), AskRequest{Question: "q"}, askEvents{})
 			} else {
 				resp, err = s.ask(context.Background(), "q")
@@ -113,14 +124,14 @@ func TestContextBudgetStopsToolsAndKeepsEvidence(t *testing.T) {
 			if err != nil || resp.Steps != 1 || resp.Answer != "Budget answer" || resp.AnswerHTML == "" {
 				t.Fatalf("response=%+v err=%v", resp, err)
 			}
-			if len(resp.Evidence) != 3 || len(resp.Evidence[0].Result) <= 32<<10 || len(resp.Evidence[1].Result) <= 32<<10 || !strings.Contains(string(resp.Evidence[2].Result), "context budget") {
-				t.Fatal("full evidence or budget skip missing")
+			if len(resp.Evidence) != 3 || len(resp.Evidence[0].Result) <= 32<<10 || len(resp.Evidence[1].Result) <= 32<<10 || !strings.Contains(string(resp.Evidence[2].Result), tc.lastResult) {
+				t.Fatalf("want full evidence for the large results and %q for the last call", tc.lastResult)
 			}
 			if len(stub.requests) != 2 || stub.requests[1]["tools"] != nil {
 				t.Fatalf("requests=%d, want final turn without tools", len(stub.requests))
 			}
 			msgs := requestMessages(t, stub.requests[1])
-			if !plan {
+			if !tc.plan {
 				count := 0
 				for _, msg := range msgs {
 					if msg["role"] == "tool" {
