@@ -328,11 +328,10 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
-	log := obs.AgentAsk(ctx)
 	callLimit := s.cfg.Agent.ToolCallLimit()
 	defs := toolDefs()
 	var msgs []chatMessage
-	var ev []EvidenceItem
+	var transcript toolTranscript
 	var response *responseRunState
 	finalPrompt := planFinalPrompt
 	if answer == nil {
@@ -340,7 +339,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			{Role: "system", Content: scopedPrompt(ctx, EffectiveSystemPrompt(s.cfg))},
 			{Role: "user", Content: ask.Question},
 		}
-		ev = make([]EvidenceItem, 0, s.maxSteps)
+		transcript.evidence = make([]EvidenceItem, 0, s.maxSteps)
 	} else {
 		response = answer.responses
 		msgs, finalPrompt, err = s.structuredAnswerPrompts(ctx, ask.Question, answer, callLimit)
@@ -352,8 +351,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		})
 	}
 	steps := 0
-	transcriptBytes := 0
-	for steps < s.maxSteps && !s.contextBudgetReached(transcriptBytes) {
+	for steps < s.maxSteps && !s.contextBudgetReached(transcript.bytes) {
 		req := s.chatRequest(ask.Generation, msgs)
 		req.Tools, req.ToolChoice = defs, "auto"
 		reply, err := s.runTurn(ctx, req, events.delta)
@@ -364,7 +362,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			return AskResponse{}, err
 		}
 		if len(reply.ToolCalls) == 0 {
-			return loopResponse(ctx, answer, reply, ev, steps), nil
+			return loopResponse(ctx, answer, reply, transcript.evidence, steps), nil
 		}
 		assistant := chatMessage{Role: "assistant", Content: reply.Content, ToolCalls: reply.ToolCalls, ExtraContent: reply.ExtraContent}
 		if response != nil || req.keepToolReasoning() {
@@ -372,78 +370,12 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		}
 		msgs = append(msgs, assistant)
 		steps++
-		step := log.NextStep(s.maxSteps)
-		executed := 0
-		for i, tc := range reply.ToolCalls {
-			if events.tool != nil {
-				if err := events.tool(streamEvent{Kind: "tool", Tool: tc.Function.Name, Arguments: rawOrNull([]byte(tc.Function.Arguments)), firstInStep: i == 0}); err != nil {
-					for j, pending := range reply.ToolCalls[i:] {
-						log.ToolCall(ctx, obs.AgentToolCall{Step: step, Call: i + j + 1, Tool: pending.Function.Name, Arguments: pending.Function.Arguments, Err: err})
-					}
-					return AskResponse{}, err
-				}
-			}
-			var result any
-			var err error
-			didExecute := false
-			call := obs.AgentToolCall{Step: step, Call: i + 1, Tool: tc.Function.Name, Arguments: tc.Function.Arguments}
-			start := time.Now()
-			if answer != nil && !answerToolAllowed(tc.Function.Name) {
-				err = errAnswerToolUnavailable
-				call.Refused = obs.RefusedToolNotAllowed
-			} else if s.contextBudgetReached(transcriptBytes) {
-				err = errors.New("tool-result context budget exhausted; answer from the results already gathered")
-				call.Refused = obs.RefusedContextBudget
-			} else if executed >= callLimit {
-				err = errors.New("tool-call budget for this step exceeded")
-				call.Refused = obs.RefusedStepCap
-			} else if response != nil && response.executed >= response.maxToolCalls {
-				err = errors.New("tool-call budget for this response exceeded")
-				call.Refused = obs.RefusedResponseCap
-			} else {
-				result, err = s.execTool(ctx, tc.Function.Name, json.RawMessage(tc.Function.Arguments))
-				executed++
-				didExecute = true
-			}
-			call.Duration = time.Since(start)
-			raw, encErr := json.Marshal(toolPayload(result, err))
-			if encErr != nil {
-				raw = json.RawMessage(`{"error":"unencodable tool result"}`)
-			}
-			call.ResultBytes = len(raw)
-			call.Truncated = call.ResultBytes > toolResultCap
-			if answer != nil {
-				answer.Tools = append(answer.Tools, tc.Function.Name)
-				if call.Truncated {
-					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
-				} else if err == nil && encErr == nil {
-					answer.Seen.record(tc.Function.Name, result)
-				}
-			}
-			item := EvidenceItem{
-				Tool:      tc.Function.Name,
-				Arguments: rawOrNull([]byte(tc.Function.Arguments)),
-				Result:    raw,
-			}
-			if answer == nil {
-				ev = append(ev, item)
-			}
-			copy := transcriptResult(raw)
-			if response != nil && didExecute {
-				response.executed++
-				if response.calls != nil {
-					// Answer results were capped before making the transcript copy.
-					response.calls = append(response.calls, item)
-				}
-			}
-			call.Err, call.Result, call.CapResult = errors.Join(err, encErr), raw, transcriptResult[string]
-			log.ToolCall(ctx, call)
-			s.observeEvalEvidence(ctx, item, copy)
-			transcriptBytes += len(copy)
-			if s.contextBudgetReached(transcriptBytes) {
-				log.ReachContextBudget()
-			}
-			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: tc.ID, Content: copy})
+		results, err := s.runToolBatch(ctx, reply.ToolCalls, &transcript, events.tool)
+		if err != nil {
+			return AskResponse{}, err
+		}
+		for i, result := range results {
+			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: reply.ToolCalls[i].ID, Content: result})
 		}
 		if response != nil && response.executed >= response.maxToolCalls {
 			break
@@ -460,7 +392,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		// The final request continues the tool turn under the same user message.
 		msgs[0].Content = finalPrompt
 	}
-	return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), ev, steps, events.delta)
+	return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, steps, events.delta)
 }
 
 // runTurn performs one model turn. When emit is non-nil and the turn may
@@ -568,7 +500,6 @@ func streamFallbackEligible(err error) bool {
 // return the constrained JSON); the final answer call rides the normal turn
 // path, so it streams when streaming is available.
 func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEvents) (AskResponse, error) {
-	log := obs.AgentAsk(ctx)
 	msgs := []chatMessage{
 		{Role: "system", Content: scopedPrompt(ctx, productSearchPrompt(planSystemPrompt, s.cfg.ProductText.Search))},
 		{Role: "user", Content: ask.Question},
@@ -589,70 +520,35 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reply.Content)), &plan); err != nil {
 		return AskResponse{}, fmt.Errorf("agent: could not parse the provider plan: %w", err)
 	}
-	ev := make([]EvidenceItem, 0, len(plan.ToolCalls))
+	transcript := toolTranscript{evidence: make([]EvidenceItem, 0, len(plan.ToolCalls))}
 	if len(plan.ToolCalls) == 0 {
-		return loopResponse(ctx, nil, chatReply{Content: plan.Answer, FinishReason: reply.FinishReason}, ev, 0), nil
+		return loopResponse(ctx, nil, chatReply{Content: plan.Answer, FinishReason: reply.FinishReason}, transcript.evidence, 0), nil
 	}
-	step := log.NextStep(s.maxSteps)
-	var results strings.Builder
-	callLimit := s.cfg.Agent.ToolCallLimit()
-	executed := 0
-	transcriptBytes := 0
+	calls := make([]toolCall, len(plan.ToolCalls))
 	for i, tc := range plan.ToolCalls {
-		if events.tool != nil {
-			if err := events.tool(streamEvent{Kind: "tool", Tool: tc.Name, Arguments: rawOrNull(tc.Arguments), firstInStep: i == 0}); err != nil {
-				for j, pending := range plan.ToolCalls[i:] {
-					log.ToolCall(ctx, obs.AgentToolCall{Step: step, Call: i + j + 1, Tool: pending.Name, Arguments: string(pending.Arguments), Err: err})
-				}
-				return AskResponse{}, err
-			}
-		}
-		var result any
-		var callErr error
-		call := obs.AgentToolCall{Step: step, Call: i + 1, Tool: tc.Name, Arguments: string(tc.Arguments)}
-		start := time.Now()
-		if s.contextBudgetReached(transcriptBytes) {
-			callErr = errors.New("tool-result context budget exhausted; answer from the results already gathered")
-			call.Refused = obs.RefusedContextBudget
-		} else if executed >= callLimit {
-			callErr = errors.New("tool-call budget for this step exceeded")
-			call.Refused = obs.RefusedStepCap
-		} else {
-			result, callErr = s.execTool(ctx, tc.Name, tc.Arguments)
-			executed++
-		}
-		call.Duration = time.Since(start)
-		payload := toolPayload(result, callErr)
-		raw, encErr := json.Marshal(payload)
-		if encErr != nil {
-			raw = json.RawMessage(`{"error":"unencodable tool result"}`)
-		}
-		item := EvidenceItem{Tool: tc.Name, Arguments: rawOrNull(tc.Arguments), Result: raw}
-		ev = append(ev, item)
-		copy := transcriptResult(raw)
-		call.Err, call.ResultBytes, call.Truncated = errors.Join(callErr, encErr), len(raw), len(raw) > toolResultCap
-		call.Result, call.CapResult = raw, transcriptResult[string]
-		log.ToolCall(ctx, call)
-		s.observeEvalEvidence(ctx, item, copy)
-		transcriptBytes += len(copy)
-		if s.contextBudgetReached(transcriptBytes) {
-			log.ReachContextBudget()
-		}
+		calls[i].Function.Name, calls[i].Function.Arguments = tc.Name, string(tc.Arguments)
+	}
+	visible, err := s.runToolBatch(ctx, calls, &transcript, events.tool)
+	if err != nil {
+		return AskResponse{}, err
+	}
+	var results strings.Builder
+	for i, item := range transcript.evidence {
 		// Keep result text outside a JSON envelope: encoding a truncated
 		// string again would expand escapes beyond the transcript byte cap.
-		header, _ := json.Marshal(map[string]any{"tool": tc.Name, "arguments": rawOrNull(tc.Arguments)})
-		fmt.Fprintf(&results, "%s\n%s\n\n", header, copy)
+		header, _ := json.Marshal(map[string]any{"tool": item.Tool, "arguments": item.Arguments})
+		fmt.Fprintf(&results, "%s\n%s\n\n", header, visible[i])
 	}
 	msgs = append(msgs, chatMessage{Role: "user", Content: "Tool results:\n" + results.String() + planFinalPrompt})
-	if s.contextBudgetReached(transcriptBytes) {
-		return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), ev, 1, events.delta)
+	if s.contextBudgetReached(transcript.bytes) {
+		return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, 1, events.delta)
 	}
 	reply, err = s.runTurn(ctx, s.chatRequest(ask.Generation, msgs), events.delta)
 	if err != nil {
 		return AskResponse{}, err
 	}
 	logFinalToolRefusals(ctx, reply.ToolCalls)
-	return loopResponse(ctx, nil, reply, ev, 1), nil
+	return loopResponse(ctx, nil, reply, transcript.evidence, 1), nil
 }
 
 // answerResponse renders every successful path without making rendering a

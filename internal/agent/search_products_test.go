@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,8 +27,8 @@ type productSearchToolStore struct {
 	entityLag        time.Duration
 	products         func(context.Context, string, string, int) ([]graph.Product, error)
 	texts            func(context.Context, []float64, string, int, []string) (graph.ProductTextSearchResult, error)
-	textSearchCalled bool
-	chunkRead        int
+	textSearchCalled atomic.Bool
+	chunkRead        atomic.Int32
 }
 
 func TestAgentEvalSearchLegsDistinguishCachedPassage(t *testing.T) {
@@ -57,8 +58,8 @@ func TestAgentEvalSearchLegsDistinguishCachedPassage(t *testing.T) {
 		}
 		reused += legs["chunk_bm25_cached"]
 	}
-	if st.chunkRead != 1 || reads != st.chunkRead || reused != 1 {
-		t.Errorf("physical reads=%d, observed reads=%d, cached hits=%d, telemetry=%v", st.chunkRead, reads, reused, observation.SearchLegs)
+	if physical := int(st.chunkRead.Load()); physical != 1 || reads != physical || reused != 1 {
+		t.Errorf("physical reads=%d, observed reads=%d, cached hits=%d, telemetry=%v", physical, reads, reused, observation.SearchLegs)
 	}
 }
 
@@ -72,7 +73,7 @@ func (s *productSearchToolStore) EntityTextSearchIn(_ context.Context, _ string,
 }
 
 func (s *productSearchToolStore) ChunkTextSearchInWindow(_ context.Context, _ string, _ graph.Scope, limit int, _ graph.DateWindow) ([]graph.ChunkSearchRow, error) {
-	s.chunkRead++
+	s.chunkRead.Add(1)
 	return s.chunks[:min(limit, len(s.chunks))], nil
 }
 
@@ -95,7 +96,7 @@ func (s *productSearchToolStore) SearchProductLinks(ctx context.Context, query, 
 }
 
 func (s *productSearchToolStore) SearchProductTexts(ctx context.Context, vec []float64, domain string, limit int, exclude []string) (graph.ProductTextSearchResult, error) {
-	s.textSearchCalled = true
+	s.textSearchCalled.Store(true)
 	return s.texts(ctx, vec, domain, limit, exclude)
 }
 
@@ -179,8 +180,8 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 			if tc.kind == "auto" || tc.kind == "chunk" {
 				wantChunkReads = 1
 			}
-			if st.chunkRead != wantChunkReads {
-				t.Errorf("chunk reads=%d, want %d", st.chunkRead, wantChunkReads)
+			if reads := int(st.chunkRead.Load()); reads != wantChunkReads {
+				t.Errorf("chunk reads=%d, want %d", reads, wantChunkReads)
 			}
 		})
 	}

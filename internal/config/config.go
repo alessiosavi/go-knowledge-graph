@@ -193,6 +193,8 @@ const (
 	defaultAgentMaxCallsPerStep = 16
 	defaultAgentMaxToolCalls    = 64
 	maxAgentCallsPerStep        = 32
+	defaultAgentParallelTools   = 4
+	maxAgentParallelTools       = 16
 
 	// MaxAnswerProducts is both the default and the largest supported product cap.
 	MaxAnswerProducts = 10
@@ -233,6 +235,7 @@ type AgentConfig struct {
 	MaxSteps          int           `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
 	MaxCallsPerStep   int           `yaml:"max_calls_per_step"`
 	MaxToolCalls      int           `yaml:"max_tool_calls"`
+	ParallelTools     int           `yaml:"parallel_tools"`
 	TimeoutS          int           `yaml:"timeout_s"`         // whole-ask budget in seconds
 	ContextBudgetKB   int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
 	SearchProducts    int           `yaml:"search_products"`   // product slots in mixed search before applying the result limit
@@ -262,6 +265,14 @@ func (c AgentConfig) ToolCallLimit() int {
 		return defaultAgentMaxCallsPerStep
 	}
 	return min(c.MaxCallsPerStep, maxAgentCallsPerStep)
+}
+
+// ToolConcurrency also supplies the default for callers using a literal Config.
+func (c AgentConfig) ToolConcurrency() int {
+	if c.ParallelTools <= 0 {
+		return defaultAgentParallelTools
+	}
+	return min(c.ParallelTools, maxAgentParallelTools)
 }
 
 // ResponseToolCallLimit bounds total executed tools on the Responses route.
@@ -410,6 +421,7 @@ func defaults() Config {
 			MaxSteps:          6,
 			MaxCallsPerStep:   defaultAgentMaxCallsPerStep,
 			MaxToolCalls:      defaultAgentMaxToolCalls,
+			ParallelTools:     defaultAgentParallelTools,
 			AnswerMaxProducts: MaxAnswerProducts,
 			TimeoutS:          60,
 			ContextBudgetKB:   256,
@@ -503,6 +515,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.MaxToolCalls < 1 {
 		return Config{}, errors.New("config: GKG_AGENT_MAX_TOOL_CALLS must be positive")
+	}
+	if cfg.Agent.ParallelTools < 1 || cfg.Agent.ParallelTools > maxAgentParallelTools {
+		return Config{}, fmt.Errorf("config: GKG_AGENT_PARALLEL_TOOLS must be between 1 and %d", maxAgentParallelTools)
 	}
 	if cfg.Ingest.SpoolDir == "" {
 		home, err := os.UserHomeDir()

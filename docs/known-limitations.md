@@ -311,7 +311,10 @@ reported total counts the available associations when either status is set.
   fail the ask.
 - Tool-result transcript copies are capped at 32 KiB each. Clipped copies
   include truncation guidance. `GKG_AGENT_CONTEXT_BUDGET_KB` (default 256 KiB)
-  stops further tools once cumulative copies reach the budget. The final
+  stops further tools once cumulative copies reach the budget. With parallel
+  tools (`GKG_AGENT_PARALLEL_TOOLS`, default 4) the check runs once per model
+  turn, so one turn can add up to `GKG_AGENT_MAX_CALLS_PER_STEP` × 32 KiB
+  (default 512 KiB) past it; with `GKG_AGENT_PARALLEL_TOOLS=1` only the final
   result may cross the threshold. Skipped calls still get paired budget-error
   results. This budget counts tool-result bytes. Questions, tool arguments,
   and other messages also consume model context. Evidence may be large when
