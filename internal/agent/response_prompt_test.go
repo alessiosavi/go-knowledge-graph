@@ -69,6 +69,8 @@ func TestResponsePromptsInstructionsModes(t *testing.T) {
 				"document_date_source 'caller'", "since/until",
 				"open every product hit that may fit, up to 2", wantResponseMeaningQuery,
 				"open the best hit per named line", "say whether the value is checked",
+				strings.TrimPrefix(promptReadProductRule, "- "), promptCiteProductAndPassage,
+				"within the caller's format, report disagreement", strings.TrimSpace(promptPassageIDs),
 			} {
 				if !strings.Contains(strings.ToLower(system[:fixedEnd]), strings.ToLower(rule)) {
 					t.Errorf("system FIXED missing %q", rule)
