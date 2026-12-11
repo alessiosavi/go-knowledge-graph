@@ -753,8 +753,13 @@ for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
 The edge forwards the authenticated login and attests it with
 `GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
 from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
-Without a valid assertion the request principal is `direct`. An attested
-login named `direct` is a separate principal.
+The key is required on the edge when conversation state is enabled. A request
+with `X-Gkg-Caller` and an absent or invalid assertion gets
+`403 {"error":"caller_unattested"}` when it would store, continue, fetch, or
+delete a conversation. Such callers can still use stateless POST with
+`store: false` and no `previous_response_id`. Direct requests without
+`X-Gkg-Caller` use the `direct` principal, which is distinct from an attested
+login named `direct`.
 
 The simulated `not_stored` fixture uses this request.
 
@@ -824,13 +829,16 @@ With `GKG_AGENT_STATE=off` (default), `store` defaults to `false`.
 returns `400 invalid_request`. Send any needed history as `context.history`.
 
 `GKG_AGENT_STATE=memory` enables process-local state. Restart loses all
-responses. Memory mode bounds the store to 4,096 response slots including
-deletion markers, and 64 MiB of decoded record and rendered payload storage.
+responses. Memory mode provides up to 4,096 live responses and 64 MiB of
+decoded record and rendered payload storage. It separately budgets 8,192
+response deletion markers, including reservations for live responses, and
+8,192 user fence slots, including reservations for live and in-flight writes.
 A create that exceeds capacity returns `stored: false` and a `not_stored`
 warning. The replay cache is capped at 1,024 entries and
 `GKG_AGENT_STATE_HOT_MB` MiB (default 64). Idle conversations expire after
 `GKG_AGENT_STATE_RETENTION` (Go duration, default `720h`, or 30 days).
-A successful GET or stored turn renews the idle period. Expiry is checked on
+A successful GET or continuation, including an unstored continuation, renews
+the idle period. Expiry is checked on
 access and swept hourly. The server rejects
 `GKG_AGENT_STATE=sqlite` at startup in this release.
 

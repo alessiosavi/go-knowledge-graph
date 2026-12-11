@@ -1381,6 +1381,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
         "404":
           $ref: "#/components/responses/AgentResponseNotFound"
         "409":
@@ -1438,6 +1440,8 @@ paths:
           $ref: "#/components/responses/AgentResponseInvalidQuery"
         "401":
           $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
         "501":
           $ref: "#/components/responses/AgentResponseStateDisabled"
         "502":
@@ -1473,6 +1477,8 @@ paths:
           $ref: "#/components/responses/AgentResponseInvalidQuery"
         "401":
           $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
         "404":
           $ref: "#/components/responses/AgentResponseNotFound"
         "501":
@@ -1495,6 +1501,8 @@ paths:
           $ref: "#/components/responses/AgentResponseInvalidQuery"
         "401":
           $ref: "#/components/responses/AgentResponseUnauthorized"
+        "403":
+          $ref: "#/components/responses/AgentResponseUnattested"
         "404":
           $ref: "#/components/responses/AgentResponseNotFound"
         "501":
@@ -1793,6 +1801,18 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    AgentResponseUnattested:
+      description: This stateful request carried X-Gkg-Caller without a valid edge assertion.
+      headers:
+        X-Gkg-Ask-Id:
+          $ref: "#/components/headers/AskId"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string, enum: [caller_unattested] }
     AgentResponseNotFound:
       description: Response is missing, deleted, expired, or outside the current caller or domain scope (response_not_found).
       headers:

@@ -99,12 +99,16 @@ type Replay struct {
 
 // ConversationStore commits records and deletion fences atomically. Implementations
 // own their copies of records and replay data. They enforce idle expiry on every
-// access, including Head. A successful stored append or Touch renews the lease.
+// access, including Head. A successful continuation or Touch renews the lease.
 type ConversationStore interface {
+	// ReserveUser reserves deletion metadata for a first turn with a nonempty
+	// user key before running the answer. Call the release function when done.
+	ReserveUser(context.Context, Principal, string) (release func(), err error)
 	Create(context.Context, Conversation, ResponseRecord) error
 	Append(context.Context, ResponseRecord) error
-	// CheckWrite checks liveness and fences for a create that opted out of
-	// persistence. Only access, IDs, user and start time are used.
+	// CheckWrite checks liveness and fences for an unstored response and renews
+	// the parent's idle lease under the same lock. Only access, IDs, user and
+	// start time are used.
 	CheckWrite(context.Context, ResponseRecord) error
 	Head(context.Context, Access, string) (Head, error)
 	Get(context.Context, Access, string) (ResponseRecord, error)

@@ -154,6 +154,7 @@ type graphStore interface {
 	ListProductStores(context.Context) (graph.ProductStores, error)
 	ProductCards(context.Context, string, []string, int) (graph.ProductCards, error)
 	ChunkDocuments(context.Context, graph.Scope, []string) (map[string]graph.ChunkDocument, error)
+	ChunkExcerpts(context.Context, graph.Scope, []string, int) (map[string]graph.Chunk, error)
 	DomainStores(context.Context, string) (bool, []string, error)
 }
 
@@ -716,7 +717,8 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, ev []Ev
 		answer.BudgetFinal = true
 	}
 	if err != nil {
-		slog.Warn("agent: budget final turn failed", "err", err)
+		kind, _ := classifyStreamError(err)
+		s.warnAnswerFailure(ctx, "agent: budget final turn failed", kind, err)
 		obs.AgentAsk(ctx).Answer("", string(outcomeFinalTurnFailed))
 		if answer != nil {
 			answer.Outcome = outcomeFinalTurnFailed

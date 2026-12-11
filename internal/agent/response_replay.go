@@ -157,21 +157,29 @@ func (s *Server) rehydratePassages(ctx context.Context, seen *seenIndex, ref *re
 	if err != nil {
 		return err
 	}
+	var ids []string
 	for _, id := range ledger.chunkIDs {
 		doc, ok := docs[id]
-		if !ok || (ledger.documentIDs[id] != "" && ledger.documentIDs[id] != doc.DocumentID) {
+		if expected := ledger.documentIDs[id]; ok && (expected == "" || expected == doc.DocumentID) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	chunks, err := s.store.ChunkExcerpts(ctx, scope, ids, chunkread.ChunkTextCap)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		chunk, ok := chunks[id]
+		doc := docs[id]
+		if !ok || chunk.ID != id || chunk.DocID != doc.DocumentID || !scope.Contains(chunk.Domain) {
 			continue
 		}
-		result, err := chunkread.Read(ctx, s.store, chunkread.Request{IDs: []string{id}, Scope: scope})
-		if err != nil {
-			return err
-		}
-		for _, chunk := range result.Chunks {
-			if chunk.DocID == doc.DocumentID {
-				seen.addExcerpt(id, Excerpt{Tool: "get_chunks", Text: chunk.Text, Truncated: chunk.Truncated})
-				ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentTitle: doc.Title})
-			}
-		}
+		text, truncated := chunkread.BoundText(chunk.Text)
+		seen.addExcerpt(id, Excerpt{Tool: "get_chunks", Text: text, Truncated: truncated})
+		ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentTitle: doc.Title})
 	}
 	return nil
 }

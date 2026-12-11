@@ -64,6 +64,23 @@ func (s *answerTestStore) ChunkNeighbourhood(_ context.Context, id string, _ int
 	return chunk, nil, err
 }
 
+func (s *answerTestStore) ChunkExcerpts(_ context.Context, scope graph.Scope, ids []string, _ int) (map[string]graph.Chunk, error) {
+	out := make(map[string]graph.Chunk)
+	for _, id := range ids {
+		c, err := s.readChunk(id)
+		if errors.Is(err, graph.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if scope.Contains(c.Domain) {
+			out[id] = c
+		}
+	}
+	return out, nil
+}
+
 func newAnswerTestServer(t *testing.T, store graphStore, steps int, replies ...stubResponse) (*Server, *llmStub) {
 	t.Helper()
 	stub := newLLMStub(t, replies...)

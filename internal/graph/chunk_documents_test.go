@@ -17,8 +17,8 @@ CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, t
        (ingest:Document:ScopedReadFixture {id:'scoped-ingest', domain:$domain, title:'Ingest dated', source:'guide',
            created_at:$ingest}),
        (moved:Document:ScopedReadFixture {id:'scoped-moved', domain:'scoped-other', title:'Moved', source:'report'}),
-       (caller)-[:HAS_CHUNK]->(:Chunk:ScopedReadFixture {id:'scoped-c1', doc_id:caller.id, domain:$domain}),
-       (ingest)-[:HAS_CHUNK]->(:Chunk:ScopedReadFixture {id:'scoped-c2', doc_id:ingest.id, domain:$domain}),
+       (caller)-[:HAS_CHUNK]->(:Chunk:ScopedReadFixture {id:'scoped-c1', doc_id:caller.id, domain:$domain, text:'long excerpt'}),
+       (ingest)-[:HAS_CHUNK]->(:Chunk:ScopedReadFixture {id:'scoped-c2', doc_id:ingest.id, domain:$domain, text:'ok'}),
        (moved)-[:HAS_CHUNK]->(:Chunk:ScopedReadFixture {id:'scoped-c3', doc_id:moved.id, domain:$domain}),
        (:Chunk:ScopedReadFixture {id:'scoped-c4', doc_id:'scoped-deleted', domain:$domain})`,
 		map[string]any{"domain": cardTestDomain, "caller": caller, "ingest": ingest})
@@ -41,5 +41,16 @@ CREATE (caller:Document:ScopedReadFixture {id:'scoped-caller', domain:$domain, t
 	got, err = st.ChunkDocuments(t.Context(), Scope{}, []string{"scoped-c1", "scoped-c2", "scoped-c3"})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("ChunkDocuments(empty scope) = %+v, %v, want none", got, err)
+	}
+
+	gotExcerpts, err := st.ChunkExcerpts(t.Context(), Exact(cardTestDomain), []string{
+		"scoped-c1", "scoped-c2", "scoped-c3", "scoped-c4", "scoped-missing",
+	}, 4)
+	wantExcerpts := map[string]Chunk{
+		"scoped-c1": {ID: "scoped-c1", DocID: "scoped-caller", Domain: cardTestDomain, Text: "long "},
+		"scoped-c2": {ID: "scoped-c2", DocID: "scoped-ingest", Domain: cardTestDomain, Text: "ok"},
+	}
+	if err != nil || !reflect.DeepEqual(gotExcerpts, wantExcerpts) {
+		t.Fatalf("ChunkExcerpts = %+v, %v, want %+v", gotExcerpts, err, wantExcerpts)
 	}
 }

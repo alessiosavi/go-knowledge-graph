@@ -24,4 +24,5 @@ services:
         condition: service_started
   edge:
     environment:
+      GKG_AGENT_STATE: memory
       GKG_AGENT_TIMEOUT_S: *agent_timeout

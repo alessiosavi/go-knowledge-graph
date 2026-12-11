@@ -55,6 +55,31 @@ func (e *providerError) retryable() bool {
 	return !e.permanent && (e.status == 0 || e.status == http.StatusTooManyRequests || e.status >= 500)
 }
 
+func (s *Server) warnAnswerFailure(ctx context.Context, message, class string, err error) {
+	if s.cfg.Agent.Log != config.AgentLogOff {
+		slog.WarnContext(ctx, message, "err", err)
+		return
+	}
+	var askID string
+	if ask := obs.AgentAsk(ctx); ask != nil {
+		askID = ask.ID
+	}
+	var status int
+	upstream, _ := errors.AsType[*providerError](err)
+	if rejection, ok := errors.AsType[*generationRejection](err); ok {
+		upstream = rejection.providerError
+	}
+	if upstream != nil {
+		status = upstream.status
+		if upstream.inBand {
+			status = http.StatusOK
+		}
+	} else if upstream, ok := errors.AsType[*llmauth.AuthPermanent](err); ok {
+		status = upstream.HTTPStatus
+	}
+	slog.WarnContext(ctx, message, "ask_id", askID, "error_class", class, "upstream_status", status)
+}
+
 // toolDef is one OpenAI-compatible function definition.
 type toolDef struct {
 	Type     string `json:"type"`

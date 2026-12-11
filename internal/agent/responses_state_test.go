@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -11,10 +12,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
+	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
@@ -278,5 +282,279 @@ func TestResponsesStateStorageAdmission(t *testing.T) {
 			t.Errorf("stored = %s, warnings = %s", out["stored"], out["warnings"])
 		}
 		expectAnswerHTTP(t, doReq(t, h, http.MethodGet, responseTestPath+"/"+responseID(t, out), "", nil), 404, "response_not_found", "")
+	}
+}
+
+func TestReviewerForgetUserAdmissionAtFenceCapacity(t *testing.T) {
+	now := time.Now()
+	var beforeCreate func()
+	memory := conversation.NewMemory(conversation.MemoryOptions{
+		MaxRecords: 1, Now: func() time.Time { return now },
+		Before: func(_ context.Context, op conversation.Operation) error {
+			if op == conversation.OpCreate && beforeCreate != nil {
+				beforeCreate()
+			}
+			return nil
+		},
+	})
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("First."), contentReply("In flight."))
+	s.SetConversationStore(memory)
+	h := responseStateHTTP(s)
+	created := doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"user":"visitor"`), nil)
+	id := responseID(t, checkResponse(t, created))
+	for _, user := range []string{"unmatched", "another-unmatched", "third-unmatched"} {
+		expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user="+user, "", nil), 204, "", "")
+	}
+	beforeCreate = func() {
+		now = time.Now()
+		// With one live record and another key in flight, both user
+		// reservations are occupied. Forget must still commit for both.
+		for _, user := range []string{"visitor", "in-flight"} {
+			expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user="+user, "", nil), 204, "", "")
+		}
+	}
+	late := doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"user":"in-flight"`), nil)
+	expectAnswerHTTP(t, late, 409, "conversation_deleted", "")
+	expectAnswerHTTP(t, doReq(t, h, http.MethodGet, responseTestPath+"/"+id, "", nil), 404, "response_not_found", "")
+	expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"/"+id, "", nil), 204, "", "")
+}
+
+func TestReviewerReadOnlyContinuationRenewsIdleRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name, store, warnings string
+	}{
+		{"opted out", "false", "[]"},
+		{"at capacity", "true", `["not_stored"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			memory := conversation.NewMemory(conversation.MemoryOptions{
+				MaxRecords: 1, Retention: time.Hour, Now: func() time.Time { return now },
+			})
+			s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2, contentReply("First."), contentReply("Followed up."))
+			s.SetConversationStore(conversation.NewCache(memory, 64, 1<<20))
+			h := responseStateHTTP(s)
+			first := checkResponse(t, postResponse(s, responseBody("")))
+			parent := responseID(t, first)
+			now = now.Add(45 * time.Minute)
+			next := checkResponse(t, postResponse(s, responseBody(`,"previous_response_id":"`+parent+`","store":`+tc.store)))
+			if string(next["previous_response_id"]) != string(first["id"]) || string(next["stored"]) != "false" ||
+				string(next["warnings"]) != tc.warnings {
+				t.Fatalf("did not continue without storing: %v", next)
+			}
+			now = now.Add(16 * time.Minute)
+			expectAnswerHTTP(t, doReq(t, h, http.MethodGet, responseTestPath+"/"+parent, "", nil), 200, "", "")
+		})
+	}
+}
+
+func TestReviewerReplayErrorDoesNotLogPriorShopperText(t *testing.T) {
+	logs := captureAskLogs(t)
+	const private = "private shopper mailbox test marker"
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 2,
+		contentReply("First."),
+		stubResponse{status: http.StatusBadRequest, body: `{"error":{"message":"provider preview: ` + private + `"}}`},
+	)
+	s.cfg.Agent.Log = config.AgentLogOff
+	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{}))
+	first := checkResponse(t, postResponse(s, `{"input":"`+private+`","domain":"catalog"}`))
+	id := responseID(t, first)
+	failure := postResponse(s, responseBody(`,"previous_response_id":"`+id+`"`))
+	expectAnswerHTTP(t, failure, 502, "", "")
+	stub.srv.Close()
+	if len(stub.requestBodies) != 2 || !strings.Contains(string(stub.requestBodies[1]), private) {
+		t.Fatalf("provider stub did not receive the historical marker")
+	}
+	if strings.Contains(logs.String(), private) {
+		t.Fatal("provider-error warning logged the prior shopper text with agent logging off")
+	}
+	if !strings.Contains(logs.String(), `"ask_id":"`+failure.Header().Get(obs.AgentAskIDHeader)+`"`) ||
+		!strings.Contains(logs.String(), `"error_class":"agent_error"`) ||
+		!strings.Contains(logs.String(), `"upstream_status":400`) {
+		t.Fatal("provider-error warning omitted the ask ID, error class or upstream status")
+	}
+}
+
+func TestResponseReplayBudgetFinalFailureLogging(t *testing.T) {
+	const private = "private historical shopper marker"
+	for _, mode := range []string{config.AgentLogOff, config.AgentLogCalls, config.AgentLogFull} {
+		t.Run(mode, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("First."),
+				toolCallReply("chunks", "get_chunks", `{"ids":["chunk-a"],"with_products":false}`),
+				stubResponse{status: http.StatusBadRequest, body: `{"error":{"message":"provider preview: ` + private + ` sekret-key"}}`},
+			)
+			s.cfg.Agent.Log = mode
+			s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{}))
+			first := checkResponse(t, postResponse(s, `{"input":"`+private+`","domain":"catalog"}`))
+			response := postResponse(s, responseBody(`,"previous_response_id":`+string(first["id"])))
+			out := checkResponse(t, response)
+			if !strings.Contains(string(out["warnings"]), "final_turn_failed") {
+				t.Fatalf("did not reach the budget-final fallback: %s", response.Body)
+			}
+			stub.srv.Close()
+			if len(stub.requestBodies) != 3 || !strings.Contains(string(stub.requestBodies[2]), private) {
+				t.Fatal("budget-final turn did not receive the historical marker")
+			}
+			for line := range strings.SplitSeq(logs.String(), "\n") {
+				if !strings.Contains(line, "agent: budget final turn failed") {
+					continue
+				}
+				if strings.Contains(line, "sekret-key") || strings.Contains(line, private) != (mode != config.AgentLogOff) {
+					t.Fatal("budget-final warning did not respect log mode or credential redaction")
+				}
+				if mode == config.AgentLogOff && (!strings.Contains(line, `"upstream_status":400`) ||
+					!strings.Contains(line, response.Header().Get(obs.AgentAskIDHeader))) {
+					t.Fatal("budget-final warning omitted upstream status or ask ID")
+				}
+				return
+			}
+			t.Fatal("missing budget-final warning")
+		})
+	}
+}
+
+func TestResponsesStateRequiresCallerAttestation(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2,
+		contentReply("Operator."), contentReply("Attested."), contentReply("Stateless."))
+	s.cfg.Server.APIKey = "fixture-backend-bearer"
+	s.cfg.Server.EdgeAssertionKey = "fixture-edge-assertion"
+	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{}))
+	h := responseStateHTTP(s)
+	const bearer = "Bearer fixture-backend-bearer"
+	direct := map[string]string{"Authorization": bearer}
+	attested := map[string]string{
+		"Authorization": bearer, "X-Gkg-Caller": "alice", "X-Gkg-Edge-Assertion": s.cfg.Server.EdgeAssertionKey,
+	}
+	directID := responseID(t, checkResponse(t, doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"user":"visitor"`), direct)))
+	edgeID := responseID(t, checkResponse(t, doReq(t, h, http.MethodPost, responseTestPath, responseBody(""), attested)))
+	expectAnswerHTTP(t, doReq(t, h, http.MethodGet, responseTestPath+"/"+edgeID, "", attested), 200, "", "")
+
+	for _, tc := range []struct {
+		name, method, path, body string
+	}{
+		{"store", http.MethodPost, responseTestPath, responseBody(`,"store":true`)},
+		{"default store", http.MethodPost, responseTestPath, responseBody("")},
+		{"replay without store", http.MethodPost, responseTestPath, responseBody(`,"store":false,"previous_response_id":"` + directID + `"`)},
+		{"get", http.MethodGet, responseTestPath + "/" + directID, ""},
+		{"delete id", http.MethodDelete, responseTestPath + "/" + directID, ""},
+		{"delete user", http.MethodDelete, responseTestPath + "?user=visitor", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, assertion := range []string{"", "wrong-assertion"} {
+				headers := map[string]string{"Authorization": bearer, "X-Gkg-Caller": "alice"}
+				if assertion != "" {
+					headers["X-Gkg-Edge-Assertion"] = assertion
+				}
+				expectAnswerHTTP(t, doReq(t, h, tc.method, tc.path, tc.body, headers), 403, "caller_unattested", "")
+			}
+		})
+	}
+	expectAnswerHTTP(t, doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"store":false,"user":"visitor"`),
+		map[string]string{"Authorization": bearer, "X-Gkg-Caller": "alice"}), 200, "", "")
+	expectAnswerHTTP(t, doReq(t, h, http.MethodGet, responseTestPath+"/"+directID, "", direct), 200, "", "")
+	expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user=visitor", "", direct), 204, "", "")
+}
+
+type replayPassageStore struct {
+	*answerHTTPStore
+	textReads, pointReads int
+}
+
+func (s *replayPassageStore) ChunkNeighbourhood(ctx context.Context, id string, n int) (graph.Chunk, []graph.Chunk, error) {
+	s.pointReads++
+	return s.answerHTTPStore.ChunkNeighbourhood(ctx, id, n)
+}
+
+func (s *replayPassageStore) ChunkExcerpts(_ context.Context, scope graph.Scope, ids []string, maxBytes int) (map[string]graph.Chunk, error) {
+	s.textReads++
+	if scope.Root != answerTestDomain || maxBytes != chunkread.ChunkTextCap {
+		return nil, fmt.Errorf("unexpected excerpt scope %v or cap %d", scope, maxBytes)
+	}
+	out := make(map[string]graph.Chunk)
+	for _, id := range ids {
+		c, err := s.readChunk(id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = c
+	}
+	return out, nil
+}
+
+// A graph read that fails while rehydrating a continuation is a hydration
+// error like every other graph read on the route, without internal text.
+func TestResponsesStateRehydrationReadError502(t *testing.T) {
+	store := answerJourneyStore()
+	s, _ := newAnswerHTTPServer(t, store, 2,
+		toolCallsReply(scriptedCall{"search", "search", lampSearch}),
+		contentReply("Lamp A [["+lampA+"]]."),
+	)
+	s.SetConversationStore(conversation.NewCache(conversation.NewMemory(conversation.MemoryOptions{}), 64, 1<<20))
+	first := checkResponse(t, postResponse(s, responseBody(``)))
+	store.readCards = func(context.Context) error { return errors.New("fixture graph read failed") }
+	w := postResponse(s, `{"input":"And the price?","domain":"catalog","previous_response_id":`+string(first["id"])+`}`)
+	expectAnswerHTTP(t, w, http.StatusBadGateway, "hydration_error", "")
+	if strings.Contains(w.Body.String(), "fixture graph read failed") {
+		t.Error("internal error text leaked into the response")
+	}
+}
+
+func TestResponseReplayBatchesPassageReads(t *testing.T) {
+	store := &replayPassageStore{answerHTTPStore: answerJourneyStore()}
+	store.docs = make(map[string]graph.ChunkDocument)
+	const textPrefix = "a"
+	longText := textPrefix + strings.Repeat("é", chunkread.ChunkTextCap)
+	store.readChunk = func(id string) (graph.Chunk, error) {
+		docID, domain := store.docs[id].DocumentID, answerTestDomain
+		switch id {
+		case "c-96":
+			docID = "reassigned-after-document-read"
+		case "c-97":
+			domain = "out-of-scope"
+		}
+		return graph.Chunk{ID: id, Domain: domain, DocID: docID, Text: longText}, nil
+	}
+	var turns []conversation.Turn
+	for i := range 10 {
+		var evidence conversation.Evidence
+		for j := range 10 {
+			n := i*10 + j
+			id, docID := fmt.Sprintf("c-%d", n), fmt.Sprintf("d-%d", n)
+			if n != 99 {
+				store.docs[id] = graph.ChunkDocument{DocumentID: docID, Title: docID, Domain: answerTestDomain}
+			}
+			if n == 98 {
+				docID = "reassigned-since-citation"
+			}
+			evidence.Passages = append(evidence.Passages, conversation.PassageRef{ID: id, DocumentID: docID})
+			evidence.CitedPassages = append(evidence.CitedPassages, id)
+		}
+		turns = append(turns, conversation.Turn{Evidence: evidence})
+	}
+	s := &Server{store: store}
+	ctx := withScope(t.Context(), graph.Exact(answerTestDomain))
+	seen := newSeenIndex()
+	ref := responsePromptReference{}
+	c := &responseConversation{parent: &conversation.Replay{Turns: turns}}
+	if err := s.rehydrateResponse(ctx, &answerLoopState{Seen: seen}, c, &ref); err != nil {
+		t.Fatal(err)
+	}
+	if store.documentReads != 1 || store.textReads != 1 || store.pointReads != 0 {
+		t.Fatalf("expected one document read and one excerpt batch, got %d document, %d batch and %d fixture reads",
+			store.documentReads, store.textReads, store.pointReads)
+	}
+	if len(ref.passages) != 96 || ref.passages[0].chunkID != "c-0" || ref.passages[95].chunkID != "c-95" {
+		t.Fatalf("unexpected replay passage set: %v", ref.passages)
+	}
+	for _, id := range []string{"c-96", "c-97", "c-98", "c-99"} {
+		if len(seen.Excerpts(id)) != 0 {
+			t.Errorf("rehydrated stale or out-of-scope passage %s", id)
+		}
+	}
+	excerpts := seen.Excerpts("c-0")
+	if len(excerpts) != 1 || !excerpts[0].Truncated ||
+		len(excerpts[0].Text) != chunkread.ChunkTextCap-1 || !utf8.ValidString(excerpts[0].Text) {
+		t.Fatalf("excerpt did not respect the UTF-8 byte limit")
 	}
 }

@@ -110,6 +110,11 @@ copy `GKG_PRODUCT_TEXT_*`: on a box that uses product value search, set them in
 `MEMGRAPH_PASSWORD`, `GKG_API_KEY` and `GKG_EDGE_ASSERTION_KEY` are generated
 only when missing, and remain stable on reruns. `make box-env ENV_FILE=<source-file>` selects an alternate
 source file. It prints key names only.
+When enabling `GKG_AGENT_STATE` on a box, set the same nonempty
+`GKG_EDGE_ASSERTION_KEY` for the edge and gkg, separate from `GKG_API_KEY`.
+The edge validates this at startup using the state mode from Compose's
+interpolation environment. If gkg's service env file is supplied separately,
+also set `GKG_AGENT_STATE` in the Compose interpolation environment.
 
 `GKG_AGENT_MAX_CALLS_PER_STEP` (`agent.max_calls_per_step`, default 16,
 valid integers 1–32) caps tool calls per turn. `GKG_AGENT_ANSWER_MAX_PRODUCTS`

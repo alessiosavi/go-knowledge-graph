@@ -122,7 +122,7 @@ func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, r
 	}
 	req.Context = turnContext
 	run, err := s.runStructuredAnswer(ctx, req, stores, response)
-	if err := writeAnswerRunError(w, ctx, err); err != nil {
+	if err := s.writeAnswerRunError(w, ctx, err); err != nil {
 		return answerHTTPResult{}, err
 	}
 	result := answerHTTPResult{scope: requestScope(ctx).Domains, context: turnContext, seen: run.Seen}
@@ -208,15 +208,18 @@ func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domai
 	return answer, cards.Resolved, nil
 }
 
-func writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
+func (s *Server) writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
 	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
 		return timeout
 	}
 	if err == nil {
 		return nil
 	}
-	slog.WarnContext(ctx, "agent: answer failed", "err", err)
+	if errors.Is(err, errAnswerGraphRead) {
+		return writeAnswerReadError(w, ctx, err)
+	}
 	kind, detail := classifyStreamError(err)
+	s.warnAnswerFailure(ctx, "agent: answer failed", kind, err)
 	writeError(w, http.StatusBadGateway, kind, detail)
 	return err
 }
@@ -280,6 +283,10 @@ func (c *answerHTTPContext) validate(stores []string) (*AnswerContext, error) {
 }
 
 // A graph read can return an unrelated error after its context expires.
+// errAnswerGraphRead marks graph reads that fail inside the agent run (replay
+// rehydration), so they answer like every other graph read on the route.
+var errAnswerGraphRead = errors.New("answer graph read failed")
+
 func writeAnswerReadError(w http.ResponseWriter, ctx context.Context, err error) error {
 	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
 		return timeout

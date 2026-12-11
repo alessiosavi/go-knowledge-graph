@@ -20,7 +20,7 @@ import (
 type responseConversation struct {
 	id, user, requestedUser string
 	access                  conversation.Access
-	save                    bool
+	save, unadmitted        bool
 	parent                  *conversation.Replay
 	requested               []string
 }
@@ -45,22 +45,41 @@ func responseAccess(ctx context.Context, domain string) conversation.Access {
 	}
 }
 
-func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState) error {
+func unattestedResponseCaller(r *http.Request) bool {
+	return len(r.Header.Values("X-Gkg-Caller")) != 0 &&
+		obs.ResponseCaller(r.Context()).Source != obs.ResponseCallerEdgeAttested
+}
+
+func rejectUnattestedResponseCaller(w http.ResponseWriter) error {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "caller_unattested"})
+	return errAskRejected
+}
+
+func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState) (func(), error) {
 	c := &responseConversation{
 		user: req.userKey, requestedUser: req.userKey, access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false",
 	}
+	var release func()
 	if req.previousID == "" {
 		c.id = obs.NewConversationID()
+		if c.user != "" {
+			var err error
+			release, err = s.conversations.ReserveUser(ctx, c.access.Principal, c.user)
+			if err != nil && !errors.Is(err, conversation.ErrCapacity) {
+				return nil, writeConversationError(w, ctx, err)
+			}
+			c.unadmitted = errors.Is(err, conversation.ErrCapacity)
+		}
 	} else {
 		replay, err := s.conversations.Replay(ctx, c.access, req.previousID)
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return nil, writeConversationError(w, ctx, err)
 		}
 		c.id, c.user, c.parent = replay.Head.ConversationID, replay.Head.User, &replay
 	}
 	obs.AgentAsk(ctx).Conversation(c.id, req.previousID, responsePrincipal(ctx))
 	run.conversation = c
-	return nil
+	return release, nil
 }
 
 func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, result answerHTTPResult, run responseRunState, includes map[string]bool, started time.Time) error {
@@ -70,7 +89,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 		return writeJSON(w, http.StatusOK, projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
 			result.requested, result.resolved, includes, run))
 	}
-	if c.save {
+	if c.save && !c.unadmitted {
 		out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, allResponseIncludes, run)
 		out.Stored, out.PreviousID = nil, req.previousID
 		rendered, err := json.Marshal(out)
@@ -95,14 +114,17 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 		case !errors.Is(err, conversation.ErrCapacity):
 			return writeConversationError(w, ctx, err)
 		}
-		result.answer.Warnings = append(result.answer.Warnings, "not_stored")
-	} else if c.parent != nil || c.user != "" {
+	}
+	if !c.unadmitted && (c.parent != nil || c.user != "") {
 		err := s.conversations.CheckWrite(ctx, conversation.ResponseRecord{
 			Access: c.access, User: c.user, ConversationID: c.id, PreviousID: req.previousID, StartedAt: started,
 		})
 		if err != nil {
 			return writeConversationError(w, ctx, err)
 		}
+	}
+	if c.save {
+		result.answer.Warnings = append(result.answer.Warnings, "not_stored")
 	}
 	out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, includes, run)
 	out.PreviousID = req.previousID
@@ -215,6 +237,9 @@ func (s *Server) responseStateHandler(serve func(http.ResponseWriter, *http.Requ
 		if s.conversations == nil {
 			writeError(w, http.StatusNotImplemented, "store_unavailable", "conversation storage is disabled")
 			return errAskRejected
+		}
+		if unattestedResponseCaller(r) {
+			return rejectUnattestedResponseCaller(w)
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()

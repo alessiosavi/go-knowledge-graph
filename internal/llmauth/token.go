@@ -26,7 +26,10 @@ const (
 )
 
 // AuthPermanent indicates that credentials or IAM permissions need operator attention.
-type AuthPermanent struct{ Detail string }
+type AuthPermanent struct {
+	Detail     string
+	HTTPStatus int
+}
 
 func (e *AuthPermanent) Error() string { return PermanentClass + ": " + e.Detail }
 
@@ -62,7 +65,7 @@ func VertexStatus(resp *http.Response, redact func(string) string) error {
 		}
 		detail += ": " + preview
 	}
-	return &AuthPermanent{Detail: detail}
+	return &AuthPermanent{Detail: detail, HTTPStatus: resp.StatusCode}
 }
 
 // PreviewPrefixBytes is the usual provider preview limit before the ellipsis.

@@ -100,11 +100,21 @@ func (s *Server) ResponsesHandler() http.Handler {
 		}
 		ctx := r.Context()
 		if s.conversations != nil {
+			unattested := unattestedResponseCaller(r)
+			if unattested && (req.previousID != "" || string(req.Store) != "false") {
+				return rejectUnattestedResponseCaller(w)
+			}
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, s.timeout)
 			defer cancel()
-			if err := s.prepareResponseConversation(w, ctx, req, &state); err != nil {
-				return err
+			if !unattested {
+				release, err := s.prepareResponseConversation(w, ctx, req, &state)
+				if err != nil {
+					return err
+				}
+				if release != nil {
+					defer release()
+				}
 			}
 		}
 		saving := state.conversation != nil && state.conversation.save

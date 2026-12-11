@@ -787,17 +787,21 @@ func TestEdgeAssertionValidation(t *testing.T) {
 	script := filepath.Join(repoRoot(t), "deploy/edge/15-validate-env.sh")
 	const bearer = "synthetic-test-bearer"
 	for _, tc := range []struct {
-		name, value string
-		valid       bool
+		name, value, state string
+		valid              bool
 	}{
-		{"optional", "", true},
-		{"shared", "synthetic-edge-assertion", true},
-		{"bearer reuse", bearer, false},
-		{"invalid characters", "synthetic-edge-assertion\nnewline", false},
+		{"optional", "", "", true},
+		{"off", "", "off", true},
+		{"memory requires key", "", "memory", false},
+		{"memory with key", "synthetic-edge-assertion", "memory", true},
+		{"shared", "synthetic-edge-assertion", "", true},
+		{"bearer reuse", bearer, "", false},
+		{"invalid characters", "synthetic-edge-assertion\nnewline", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("sh", script)
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SERVER_NAME=localhost", "GKG_API_KEY=" + bearer, "GKG_EDGE_ASSERTION_KEY=" + tc.value}
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SERVER_NAME=localhost", "GKG_API_KEY=" + bearer,
+				"GKG_EDGE_ASSERTION_KEY=" + tc.value, "GKG_AGENT_STATE=" + tc.state}
 			out, err := cmd.CombinedOutput()
 			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(string(out), "invalid GKG_EDGE_ASSERTION_KEY")) {
 				t.Fatalf("edge assertion validation did not match expected result: %v", err)

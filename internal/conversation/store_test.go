@@ -119,6 +119,9 @@ func TestConversationStoreContract(t *testing.T) {
 
 			newConv, newRoot := conv, root
 			newConv.ID, newRoot.ID, newRoot.ConversationID = "new", "new", "new"
+			release, err := store.ReserveUser(ctx, access.Principal, conv.User)
+			check(err, nil)
+			defer release()
 			check(store.DeleteUser(ctx, access.Principal, conv.User), nil)
 			check(store.Create(ctx, newConv, newRoot), ErrConversationDeleted)
 			now = now.Add(time.Second)
@@ -243,5 +246,33 @@ func TestConversationMemoryFaults(t *testing.T) {
 				t.Fatalf("failed create left a record: %v", err)
 			}
 		})
+	}
+}
+
+func TestReviewerDeleteReclaimsRecordSlot(t *testing.T) {
+	now := time.Now()
+	store := NewMemory(MemoryOptions{MaxRecords: 1, Now: func() time.Time { return now }})
+	ctx := t.Context()
+	access := Access{Principal: Principal{Name: "alice"}, Domain: "shop"}
+
+	create := func(id string) error {
+		return store.Create(ctx, Conversation{ID: id, Access: access},
+			ResponseRecord{ID: id, ConversationID: id, Access: access, StartedAt: now})
+	}
+	if err := create("first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, access, "first"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if _, err := store.Expire(ctx, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := create("second"); err != nil {
+		t.Fatalf("deleted record still consumes sole storage slot: %v", err)
+	}
+	if err := store.Delete(ctx, access, "first"); err != nil {
+		t.Fatalf("repeat deletion should stay idempotent while its tombstone lives: %v", err)
 	}
 }
