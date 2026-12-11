@@ -61,7 +61,7 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 	}
 	if req.previousID == "" {
 		c.id = obs.NewConversationID()
-		if c.user != "" {
+		if c.save || c.user != "" {
 			if err := ctx.Err(); err != nil {
 				return writeConversationError(w, ctx, err)
 			}

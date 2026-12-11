@@ -1068,7 +1068,7 @@ func TestAgentLogMode(t *testing.T) {
 }
 
 func TestAgentStateConfig(t *testing.T) {
-	for _, name := range []string{"GKG_AGENT_STATE", "GKG_AGENT_STATE_HOT_MB", "GKG_AGENT_STATE_RETENTION"} {
+	for _, name := range []string{"GKG_AGENT_STATE", "GKG_AGENT_STATE_HOT_MB", "GKG_AGENT_STATE_RETENTION", "GKG_AGENT_STATE_PATH", "GKG_AGENT_STATE_MAX_MB", "GKG_AGENT_STATE_MIN_FREE_MB"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
 			t.Fatal(err)
@@ -1078,7 +1078,8 @@ func TestAgentStateConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defaults.Agent.State != config.AgentStateOff || defaults.Agent.StateHotMB != 64 || defaults.Agent.StateRetention != 720*time.Hour {
+	if defaults.Agent.State != config.AgentStateOff || defaults.Agent.StateHotMB != 64 || defaults.Agent.StateRetention != 720*time.Hour ||
+		defaults.Agent.StatePath != "/var/lib/gkg/agent-state/agent.db" || defaults.Agent.StateMaxMB != 2048 || defaults.Agent.StateMinFreeMB != 1024 {
 		t.Fatalf("unexpected state defaults: %+v", defaults.Agent)
 	}
 	t.Setenv("GKG_AGENT_STATE", "memory")
@@ -1088,10 +1089,23 @@ func TestAgentStateConfig(t *testing.T) {
 	if err != nil || cfg.Agent.State != config.AgentStateMemory || cfg.Agent.StateHotMB != 32 || cfg.Agent.StateRetention != 48*time.Hour {
 		t.Fatalf("unexpected configured state: %+v (%v)", cfg.Agent, err)
 	}
+	t.Run("sqlite", func(t *testing.T) {
+		t.Setenv("GKG_AGENT_STATE", "sqlite")
+		t.Setenv("GKG_AGENT_STATE_PATH", "custom/agent.db")
+		t.Setenv("GKG_AGENT_STATE_MAX_MB", "100")
+		t.Setenv("GKG_AGENT_STATE_MIN_FREE_MB", "200")
+		sqlite, err := config.Load("")
+		if err != nil || sqlite.Agent.State != config.AgentStateSQLite || sqlite.Agent.StatePath != "custom/agent.db" ||
+			sqlite.Agent.StateMaxMB != 100 || sqlite.Agent.StateMinFreeMB != 200 {
+			t.Fatalf("unexpected SQLite configuration: %+v (%v)", sqlite.Agent, err)
+		}
+	})
 	for _, tc := range []struct{ key, value, detail string }{
-		{"GKG_AGENT_STATE", "sqlite", "sqlite is unavailable"},
 		{"GKG_AGENT_STATE", "invalid", "must be off, memory or sqlite"},
 		{"GKG_AGENT_STATE_HOT_MB", "0", "GKG_AGENT_STATE_HOT_MB"},
+		{"GKG_AGENT_STATE_PATH", "", "GKG_AGENT_STATE_PATH"},
+		{"GKG_AGENT_STATE_MAX_MB", "0", "GKG_AGENT_STATE_MAX_MB"},
+		{"GKG_AGENT_STATE_MIN_FREE_MB", "-1", "GKG_AGENT_STATE_MIN_FREE_MB"},
 		{"GKG_AGENT_STATE_RETENTION", "-1h", "GKG_AGENT_STATE_RETENTION"},
 	} {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {

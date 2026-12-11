@@ -59,8 +59,12 @@ var responseUserKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // ResponseCreateWindow bounds a state-enabled create from handler entry.
 // Allow five seconds beyond the agent timeout for hydration and commit.
-func (s *Server) ResponseCreateWindow() time.Duration {
-	return s.timeout + min(5*time.Second, time.Duration(math.MaxInt64)-s.timeout)
+func ResponseCreateWindow(cfg config.AgentConfig) time.Duration {
+	return responseCreateWindow(agentTimeout(cfg))
+}
+
+func responseCreateWindow(timeout time.Duration) time.Duration {
+	return timeout + min(5*time.Second, time.Duration(math.MaxInt64)-timeout)
 }
 
 // ResponsesHandler creates a domain-scoped response.
@@ -113,10 +117,9 @@ func (s *Server) ResponsesHandler() http.Handler {
 			}
 			var cancel context.CancelFunc
 			deadline := time.Now().Add(s.timeout)
-			if !unattested && req.previousID == "" && req.userKey != "" {
-				// Include body decoding in the lifetime of a first turn
-				// that a user forget can fence.
-				if limit := started.Add(s.ResponseCreateWindow()); limit.Before(deadline) {
+			if !unattested && req.previousID == "" && (req.userKey != "" || string(req.Store) != "false") {
+				// Include body decoding in a stored or forgettable first turn.
+				if limit := started.Add(responseCreateWindow(s.timeout)); limit.Before(deadline) {
 					deadline = limit
 				}
 			}

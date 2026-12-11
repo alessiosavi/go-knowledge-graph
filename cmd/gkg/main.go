@@ -77,6 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runEval(args[1:], stdout, stderr)
 	case "eval-sample":
 		return runEvalSample(args[1:], stdout, stderr)
+	case "agent-state":
+		return runAgentState(args[1:], stdout, stderr)
 	case "eval-agent":
 		return runEvalAgent(args[1:], stderr)
 	case "eval-settings":
@@ -540,6 +542,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
+	metrics := obs.NewWithJudgeFailureClasses(cfg.Judge.Auth == config.AuthGCP)
+	state, stopState, err := startAgentState(ctx, cfg.Agent, metrics)
+	if err != nil {
+		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
+		return 1
+	}
+	defer stopState()
+
 	profiler, profilerListener, err := listenPprof(cfg.Server.PprofAddr)
 	if err != nil {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
@@ -567,7 +577,6 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gkg serve: %v\n", err)
 		return 1
 	}
-	metrics := obs.NewWithJudgeFailureClasses(cfg.Judge.Auth == config.AuthGCP)
 	st.SetWriteLockWaitObserver(metrics.ObserveWriteLockWait)
 	pipe.SetMetrics(metrics)
 	workers := &ingest.Worker{Workers: serveWorkers, Pipeline: pipe}
@@ -577,7 +586,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	rest := newAPIServer(ctx, cfg, st, pipe, emb, metrics)
+	rest := newAPIServer(state, cfg, st, pipe, emb, metrics)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
@@ -642,20 +651,11 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 // newAPIServer is the HTTP wiring used by serve and the OpenAPI drift guard.
 // Keeping every extra mount here lets the guard inspect the real route table
 // without opening Memgraph or starting the ingestion workers.
-func newAPIServer(ctx context.Context, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
+func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
 	rest := api.NewServer(cfg, st, pipe)
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
-	if cfg.Agent.State == config.AgentStateMemory {
-		state := conversation.NewCache(
-			conversation.NewMemory(conversation.MemoryOptions{
-				Retention: cfg.Agent.StateRetention, CreateWindow: agentSrv.ResponseCreateWindow(),
-			}),
-			1024, cfg.Agent.StateHotMB<<20,
-		)
-		agentSrv.SetConversationStore(state)
-		go expireAgentState(ctx, state, cfg.Agent.StateRetention)
-	}
+	agentSrv.SetConversationStore(state)
 	rest.SetEmbedder(emb)
 	mcpSrv.SetEmbedder(emb)
 	rest.SetMetrics(metrics)
@@ -673,21 +673,6 @@ func newAPIServer(ctx context.Context, cfg config.Config, st *graph.Store, pipe 
 	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
 	rest.Mount("GET /v1/agent/status", agentSrv.StatusHandler())
 	return rest
-}
-
-func expireAgentState(ctx context.Context, store conversation.ConversationStore, retention time.Duration) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			if _, err := store.Expire(ctx, now.Add(-retention)); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "agent: conversation expiry failed", "err", err)
-			}
-		}
-	}
 }
 
 type mcpAsker struct{ server *agent.Server }
@@ -924,6 +909,8 @@ commands:
   eval-sample -domain SLUG -out FILE [-docs N -seed S]  export done documents and stored chunks read-only
   eval-sample -from FILE.jsonl -domain SLUG -out FILE   build a replay sample from external text
   eval-agent  run frozen questions through the metered ask or answer agent
+  agent-state purge --user KEY | --conversation ID  re-apply SQLite conversation deletions
+  agent-state backup --out FILE  export a SQLite conversation database
   eval-settings  print the eval settings projection, overrides, asserted fields and hash
   preset check FILE [-stoplist FILE]  validate a label and hygiene preset
   features check R.json  validate a product feature registry and print its digest and counts

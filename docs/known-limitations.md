@@ -5,8 +5,13 @@
 - `GKG_AGENT_STATE=off` (the default) keeps `POST /v1/agent/responses`
   stateless: callers keep their history and send it in `context.history`.
 - `GKG_AGENT_STATE=memory` stores conversations in process memory only
-  (bounded slots and bytes): a restart loses every stored conversation. The
-  durable SQLite store is not available yet (`sqlite` is rejected at startup).
+  (bounded slots and bytes): a restart loses every stored conversation.
+- `GKG_AGENT_STATE=sqlite` persists conversations on the state volume. Idle
+  retention and disk-pressure eviction can remove conversations. A pinned
+  WAL may delay reclamation and lead to `not_stored` responses.
+- Restoring a disk snapshot or SQLite export can bring back conversations
+  deleted after capture. Re-apply known deletions before allowing traffic.
+  See [conversation state backup and restore](deploy-aws.md#conversation-state-backup-and-restore).
 - Replayed history is not compacted yet: every stored turn of the path is
   replayed on a continuation, so long conversations grow the prompt.
 - Stateful requests through the edge need `GKG_EDGE_ASSERTION_KEY`; a caller

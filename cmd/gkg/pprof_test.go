@@ -36,7 +36,7 @@ func TestServeRejectsNonLoopbackPprof(t *testing.T) {
 
 func TestMainMuxDoesNotServePprof(t *testing.T) {
 	cfg := config.Config{}
-	h := newAPIServer(t.Context(), cfg, nil, nil, nil, obs.New()).Handler()
+	h := newAPIServer(nil, cfg, nil, nil, nil, obs.New()).Handler()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/debug/pprof/", nil))
 	if rec.Code != 404 {

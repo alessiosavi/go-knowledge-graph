@@ -208,22 +208,16 @@ func (m *Memory) appendTarget(rec ResponseRecord, now time.Time) (*memoryConvers
 }
 
 func (m *Memory) checkFence(rec ResponseRecord, now time.Time) error {
-	if rec.User == "" {
-		return nil
+	if rec.User != "" {
+		key := userBinding{rec.Access.Principal, rec.User}
+		// Evaluate both lookups: each one also reclaims its own expired entry.
+		matched := m.matchedFences.blocks(key, rec.StartedAt, now, deletionRetention)
+		short := m.shortFences.blocks(key, rec.StartedAt, now, m.opts.CreateWindow)
+		if matched || short {
+			return ErrConversationDeleted
+		}
 	}
-	key := userBinding{rec.Access.Principal, rec.User}
-	// Evaluate both lookups: each one also reclaims its own expired entry.
-	matched := m.matchedFences.blocks(key, rec.StartedAt, now, deletionRetention)
-	short := m.shortFences.blocks(key, rec.StartedAt, now, m.opts.CreateWindow)
-	if matched || short {
-		return ErrConversationDeleted
-	}
-	// A delayed context timer must not allow a first turn to commit
-	// after a forget that could have fenced it has expired.
-	if rec.PreviousID == "" && !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= m.opts.CreateWindow {
-		return context.DeadlineExceeded
-	}
-	return nil
+	return checkCreateAge(rec, now, m.opts.CreateWindow)
 }
 
 func (m *Memory) insert(conv *memoryConversation, rec ResponseRecord, now time.Time) error {
@@ -235,7 +229,11 @@ func (m *Memory) insert(conv *memoryConversation, rec ResponseRecord, now time.T
 	if len(m.records) >= m.opts.MaxRecords || rec.Bytes > m.opts.MaxBytes-m.bytes {
 		return ErrCapacity
 	}
-	m.records[rec.ID] = cloneRecord(rec)
+	rec = cloneRecord(rec)
+	if err := checkCreateAge(rec, m.opts.Now(), m.opts.CreateWindow); err != nil {
+		return err
+	}
+	m.records[rec.ID] = rec
 	m.bytes += rec.Bytes
 	conv.ids = append(conv.ids, rec.ID)
 	conv.LastUsedAt = now

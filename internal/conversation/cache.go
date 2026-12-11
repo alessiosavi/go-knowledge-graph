@@ -36,11 +36,15 @@ type cacheEntry struct {
 }
 
 func NewCache(store ConversationStore, maxEntries, maxBytes int) *Cache {
-	return &Cache{
+	cache := &Cache{
 		ConversationStore: store,
 		entries:           make(map[replayKey]*list.Element),
 		maxEntries:        maxEntries, maxBytes: maxBytes,
 	}
+	if source, ok := store.(interface{ onMaintenanceDelete(func(string)) }); ok {
+		source.onMaintenanceDelete(cache.invalidate)
+	}
+	return cache
 }
 
 func (c *Cache) Replay(ctx context.Context, access Access, id string) (Replay, error) {
