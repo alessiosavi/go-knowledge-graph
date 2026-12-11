@@ -861,9 +861,15 @@ continuations inherit. A supplied key on a continuation must match.
 ID lookups return `404 response_not_found` for missing, expired or out-of-scope
 responses. GET and continuation recheck the stored domain scope. Deletion by
 ID stays available to the original caller after a domain or scope change.
-A create racing a deletion returns `409 conversation_deleted`. Deletion
-markers and user fences are kept for 30 days. Text already emitted under
-`GKG_AGENT_LOG` follows log rotation independently of response storage.
+A create that encounters a deletion fence returns `409 conversation_deleted`.
+Response deletion markers and fences for matched user deletions last 30 days.
+A user deletion with no match still fences earlier creates for
+`GKG_AGENT_TIMEOUT_S` plus five seconds for hydration and commit. These
+short-lived fences have a separate 4,096-key budget. At capacity, 4,096
+caller hash buckets cover overflow. During that window, a bucket can also
+reject other first turns that started before the forget and hash to it.
+Creates that start after the fence proceed normally. Text already emitted
+under `GKG_AGENT_LOG` follows log rotation independently of response storage.
 
 Unknown fields, query parameters, or invalid limits return
 `400 invalid_request`, invalid context returns `400 invalid_context`, and

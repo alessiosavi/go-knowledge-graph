@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -209,6 +212,97 @@ func TestResponsesStateJourneyJ6(t *testing.T) {
 	during = conversation.OpCheckWrite
 	optedOut := doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"user":"visitor","store":false`), nil)
 	expectAnswerHTTP(t, optedOut, 409, "conversation_deleted", "")
+}
+
+type responseBodyBeforeRead struct {
+	io.Reader
+	beforeRead func()
+}
+
+func (b *responseBodyBeforeRead) Read(p []byte) (int, error) {
+	if b.beforeRead != nil {
+		beforeRead := b.beforeRead
+		b.beforeRead = nil
+		beforeRead()
+	}
+	return b.Reader.Read(p)
+}
+
+func TestResponsesStateForgetBeforeUserReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flood bool
+	}{
+		{name: "keyed fence"},
+		{name: "after no-match flood", flood: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2,
+				contentReply("Earlier conversation."), contentReply("In flight."), contentReply("Started after forget."))
+			memory := conversation.NewMemory(conversation.MemoryOptions{MaxRecords: 2})
+			s.SetConversationStore(conversation.NewCache(memory, 64, 1<<20))
+			h := responseStateHTTP(s)
+			earlier := checkResponse(t, doReq(t, h, http.MethodPost, responseTestPath, responseBody(`,"user":"earlier"`), nil))
+			earlierPath := responseTestPath + "/" + responseID(t, earlier)
+			forget := func(user string) {
+				t.Helper()
+				expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user="+user, "", nil), 204, "", "")
+			}
+			body := responseBody(`,"user":"first-visit"`)
+			r := httptest.NewRequest(http.MethodPost, responseTestPath, &responseBodyBeforeRead{
+				Reader: strings.NewReader(body),
+				beforeRead: func() {
+					if tc.flood {
+						for i := range 12 {
+							forget("unmatched-" + strconv.Itoa(i))
+						}
+					}
+					forget("first-visit")
+					forget("earlier")
+				},
+			})
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			expectAnswerHTTP(t, doReq(t, h, http.MethodGet, earlierPath, "", nil), 404, "response_not_found", "")
+			latePath := responseTestPath + "/" + w.Header().Get(obs.AgentAskIDHeader)
+			get := doReq(t, h, http.MethodGet, latePath, "", nil)
+			if w.Code != http.StatusConflict || get.Code != http.StatusNotFound {
+				t.Fatalf("forget during the body read returned 204, subsequent POST = %d and GET = %d, want 409 and 404", w.Code, get.Code)
+			}
+			expectAnswerHTTP(t, w, 409, "conversation_deleted", "")
+			fresh := checkResponse(t, doReq(t, h, http.MethodPost, responseTestPath, body, nil))
+			freshPath := responseTestPath + "/" + responseID(t, fresh)
+			expectAnswerHTTP(t, doReq(t, h, http.MethodGet, freshPath, "", nil), 200, "", "")
+		})
+	}
+}
+
+func TestResponsesStateForgetDeadlineIncludesBodyRead(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 2)
+	s.timeout = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{
+			CreateWindow: s.ResponseCreateWindow(),
+			Before: func(_ context.Context, op conversation.Operation) error {
+				if op == conversation.OpReserveUser {
+					t.Error("expired request attempted to reserve a user")
+					return context.DeadlineExceeded
+				}
+				return nil
+			},
+		}))
+		h := responseStateHTTP(s)
+		r := httptest.NewRequest(http.MethodPost, responseTestPath, &responseBodyBeforeRead{
+			Reader: strings.NewReader(responseBody(`,"user":"slow"`)),
+			beforeRead: func() {
+				expectAnswerHTTP(t, doReq(t, h, http.MethodDelete, responseTestPath+"?user=slow", "", nil), 204, "", "")
+				time.Sleep(s.ResponseCreateWindow() + time.Second)
+			},
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		expectAnswerHTTP(t, w, 504, "agent_timeout", "")
+	})
 }
 
 func TestResponsesStateJourneyJ7b(t *testing.T) {

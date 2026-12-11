@@ -43,6 +43,16 @@ func TestConversationStoreContract(t *testing.T) {
 				}
 			}
 			access := Access{Principal: Principal{Source: "edge", Name: "direct"}, Domain: "shop"}
+			forgotten := ResponseRecord{Access: access, User: "first-visit", StartedAt: now}
+			check(store.DeleteUser(ctx, access.Principal, forgotten.User), nil)
+			check(store.CheckWrite(ctx, forgotten), ErrConversationDeleted)
+			other := forgotten
+			other.Access.Principal.Source = "direct"
+			check(store.CheckWrite(ctx, other), nil)
+			now = now.Add(time.Second)
+			forgotten.StartedAt = now
+			check(store.CheckWrite(ctx, forgotten), nil)
+
 			conv := Conversation{ID: "conv", Access: access, User: "visitor"}
 			root := ResponseRecord{ID: "root", ConversationID: conv.ID, Access: access, User: conv.User, StartedAt: now,
 				Turn: Turn{Input: "first", Cards: []string{"a", "b"}}, Rendered: []byte(`{"output_text":"hello"}`)}
@@ -141,6 +151,49 @@ func TestConversationStoreContract(t *testing.T) {
 				t.Fatalf("expired %d conversations, want 1", n)
 			}
 		})
+	}
+}
+
+func TestConversationForgetFenceExpiry(t *testing.T) {
+	const window = time.Minute
+	now := time.Now()
+	ctx := t.Context()
+	store := NewMemory(MemoryOptions{Now: func() time.Time { return now }, MaxRecords: 1, CreateWindow: window})
+	access := Access{Principal: Principal{Name: "caller"}, Domain: "shop"}
+	forget := func(user string) {
+		t.Helper()
+		if err := store.DeleteUser(ctx, access.Principal, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget("keyed")
+	forget("overflow")
+	record := ResponseRecord{ID: "first", ConversationID: "conv", Access: access, User: "overflow", StartedAt: now}
+	conv := Conversation{ID: record.ConversationID, Access: access, User: record.User}
+	if err := store.Create(ctx, conv, record); !errors.Is(err, ErrConversationDeleted) {
+		t.Fatalf("live overflow fence: create error = %v", err)
+	}
+
+	now = now.Add(window)
+	if err := store.Create(ctx, conv, record); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("after fence expiry: stale create error = %v, want deadline exceeded", err)
+	}
+	if len(store.shortFences.entries) != 0 || len(store.shortFences.overflow) != 0 {
+		t.Fatal("create did not evict expired fences on access")
+	}
+
+	forget("keyed")
+	forget("overflow")
+	now = now.Add(window)
+	if _, err := store.Expire(ctx, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.shortFences.entries) != 0 || len(store.shortFences.overflow) != 0 {
+		t.Fatal("expiry sweep retained expired fences")
+	}
+	record.StartedAt = now
+	if err := store.Create(ctx, conv, record); err != nil {
+		t.Fatalf("fresh create after sweep: %v", err)
 	}
 }
 

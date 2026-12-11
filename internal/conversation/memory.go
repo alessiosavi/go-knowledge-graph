@@ -37,6 +37,9 @@ type MemoryOptions struct {
 	Now                  func() time.Time
 	Retention            time.Duration
 	MaxRecords, MaxBytes int
+	// CreateWindow covers the longest first turn that can still commit,
+	// measured from request entry. Defaults to 65 seconds.
+	CreateWindow time.Duration
 	// Before runs outside the store lock. Tests can block on ctx, inject
 	// read/write failures, or commit a deletion before an in-flight write.
 	Before func(context.Context, Operation) error
@@ -50,6 +53,7 @@ type Memory struct {
 	conversations map[string]*memoryConversation
 	tombstones    map[string]tombstone
 	users         map[userBinding]*userState
+	shortFences   shortFences
 	bytes         int
 }
 
@@ -87,12 +91,16 @@ func NewMemory(opts MemoryOptions) *Memory {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = defaultMaxBytes
 	}
+	if opts.CreateWindow <= 0 {
+		opts.CreateWindow = 65 * time.Second
+	}
 	return &Memory{
 		opts:          opts,
 		records:       make(map[string]ResponseRecord),
 		conversations: make(map[string]*memoryConversation),
 		tombstones:    make(map[string]tombstone),
 		users:         make(map[userBinding]*userState),
+		shortFences:   newShortFences(opts.MaxRecords, opts.CreateWindow),
 	}
 }
 
@@ -169,6 +177,9 @@ func (m *Memory) Create(ctx context.Context, conv Conversation, first ResponseRe
 		return ErrConflict
 	}
 	now := m.opts.Now()
+	if err := m.checkFence(first, now); err != nil {
+		return err
+	}
 	conv.CreatedAt, conv.LastUsedAt, conv.DeletedAt = now, now, time.Time{}
 	row := &memoryConversation{Conversation: conv}
 	key := userBinding{conv.Access.Principal, conv.User}
@@ -195,6 +206,9 @@ func (m *Memory) Append(ctx context.Context, rec ResponseRecord) error {
 	now := m.opts.Now()
 	conv, err := m.appendTarget(rec, now)
 	if err != nil {
+		return err
+	}
+	if err := m.checkFence(rec, now); err != nil {
 		return err
 	}
 	return m.insert(conv, rec, now)
@@ -232,18 +246,29 @@ func (m *Memory) appendTarget(rec ResponseRecord, now time.Time) (*memoryConvers
 }
 
 func (m *Memory) checkFence(rec ResponseRecord, now time.Time) error {
-	state := m.users[userBinding{rec.Access.Principal, rec.User}]
+	if rec.User == "" {
+		return nil
+	}
+	key := userBinding{rec.Access.Principal, rec.User}
+	state := m.users[key]
 	if state != nil && !state.deletedAt.IsZero() &&
 		now.Sub(state.deletedAt) < deletionRetention && !rec.StartedAt.After(state.deletedAt) {
 		return ErrConversationDeleted
+	}
+	if rec.PreviousID == "" {
+		if m.shortFences.blocks(key, rec.StartedAt, now) {
+			return ErrConversationDeleted
+		}
+		// A delayed context timer must not allow a first turn to commit
+		// after a forget that could have fenced it has expired.
+		if !rec.StartedAt.IsZero() && now.Sub(rec.StartedAt) >= m.opts.CreateWindow {
+			return context.DeadlineExceeded
+		}
 	}
 	return nil
 }
 
 func (m *Memory) insert(conv *memoryConversation, rec ResponseRecord, now time.Time) error {
-	if err := m.checkFence(rec, now); err != nil {
-		return err
-	}
 	if _, found := m.records[rec.ID]; found || !m.tombstones[rec.ID].deletedAt.IsZero() || rec.ID == "" {
 		return ErrConflict
 	}
@@ -402,6 +427,7 @@ func (m *Memory) DeleteUser(ctx context.Context, principal Principal, user strin
 	key := userBinding{principal, user}
 	state := m.users[key]
 	if state == nil || state.refs == 0 {
+		m.shortFences.add(key, now)
 		return nil
 	}
 	state.deletedAt = now
@@ -432,7 +458,9 @@ func (m *Memory) Expire(ctx context.Context, idleBefore time.Time) (int, error) 
 		return 0, err
 	}
 	defer m.mu.Unlock()
-	m.purgeDeletionMarkers(m.opts.Now())
+	now := m.opts.Now()
+	m.purgeDeletionMarkers(now)
+	m.shortFences.expire(now)
 	count := 0
 	for _, conv := range m.conversations {
 		if !conv.LastUsedAt.After(idleBefore) {

@@ -648,7 +648,9 @@ func newAPIServer(ctx context.Context, cfg config.Config, st *graph.Store, pipe 
 	agentSrv := agent.NewServer(cfg, st, emb)
 	if cfg.Agent.State == config.AgentStateMemory {
 		state := conversation.NewCache(
-			conversation.NewMemory(conversation.MemoryOptions{Retention: cfg.Agent.StateRetention}),
+			conversation.NewMemory(conversation.MemoryOptions{
+				Retention: cfg.Agent.StateRetention, CreateWindow: agentSrv.ResponseCreateWindow(),
+			}),
 			1024, cfg.Agent.StateHotMB<<20,
 		)
 		agentSrv.SetConversationStore(state)

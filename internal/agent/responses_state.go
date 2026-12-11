@@ -115,7 +115,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 			return writeConversationError(w, ctx, err)
 		}
 	}
-	if !c.unadmitted && (c.parent != nil || c.user != "") {
+	if c.parent != nil || c.user != "" {
 		err := s.conversations.CheckWrite(ctx, conversation.ResponseRecord{
 			Access: c.access, User: c.user, ConversationID: c.id, PreviousID: req.previousID, StartedAt: started,
 		})
