@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -75,6 +76,9 @@ func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, a
 	if response := answer.responses; response != nil {
 		ref, err := s.responseReference(ctx, answer, catalogue)
 		if err != nil {
+			if errors.Is(err, errCompactionFailed) {
+				return nil, "", err
+			}
 			return nil, "", fmt.Errorf("%w: %w", errAnswerGraphRead, err)
 		}
 		prompt, err := responseAnswerPrompts(ctx, s.cfg, responsePromptInput{

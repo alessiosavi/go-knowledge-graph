@@ -333,6 +333,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	var msgs []chatMessage
 	var transcript toolTranscript
 	var response *responseRunState
+	var roundStarts []int
 	finalPrompt := planFinalPrompt
 	if answer == nil {
 		msgs = []chatMessage{
@@ -355,6 +356,13 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		req := s.chatRequest(ask.Generation, msgs)
 		req.Tools, req.ToolChoice = defs, "auto"
 		reply, err := s.runTurn(ctx, req, events.delta)
+		if response != nil && errors.Is(err, errResponseTokenBudget) {
+			obs.AgentAsk(ctx).ReachContextBudget()
+			if steps == 0 && response.conversation != nil && response.conversation.checkpoint != nil {
+				return AskResponse{}, errCompactionFailed
+			}
+			break
+		}
 		if err != nil {
 			if answer == nil && toolsUnsupported(err) {
 				return s.askWithPlan(ctx, ask, events)
@@ -368,8 +376,20 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if response != nil || req.keepToolReasoning() {
 			assistant.ReasoningContent = reply.ReasoningContent
 		}
-		msgs = append(msgs, assistant)
 		steps++
+		if response != nil {
+			err := s.preflightResponseToolRound(req, assistant)
+			if errors.Is(err, errResponseTokenBudget) {
+				obs.AgentAsk(ctx).NextStep(s.maxSteps)
+				obs.AgentAsk(ctx).ReachContextBudget()
+				break
+			}
+			if err != nil {
+				return AskResponse{}, err
+			}
+			roundStarts = append(roundStarts, len(msgs))
+		}
+		msgs = append(msgs, assistant)
 		results, err := s.runToolBatch(ctx, reply.ToolCalls, &transcript, events.tool)
 		if err != nil {
 			return AskResponse{}, err
@@ -392,7 +412,11 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		// The final request continues the tool turn under the same user message.
 		msgs[0].Content = finalPrompt
 	}
-	return s.budgetFinalAnswer(ctx, s.chatRequest(ask.Generation, msgs), transcript.evidence, steps, events.delta)
+	final := s.chatRequest(ask.Generation, msgs)
+	if response != nil {
+		final = s.trimResponseFinal(ctx, final, roundStarts)
+	}
+	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.delta)
 }
 
 // runTurn performs one model turn. When emit is non-nil and the turn may
@@ -403,6 +427,15 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 // return tool calls to memoize content-only streaming; a rejected or closed
 // stream's retry must succeed to memoize unsupported streaming.
 func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamEvent) error) (chatReply, error) {
+	var response *responseRunState
+	if answer := answerMode(ctx); answer != nil {
+		response = answer.responses
+	}
+	if response != nil {
+		if err := s.responsePreflight(req); err != nil {
+			return chatReply{}, err
+		}
+	}
 	if emit != nil && s.streamThisTurn(len(req.Tools) > 0) {
 		reply, err := s.llm.chatStream(ctx, req, func(text string) error {
 			return emit(streamEvent{Kind: "delta", Text: text})
@@ -429,8 +462,11 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, emit func(streamE
 		return chatReply{}, err
 	}
 	reply, err := s.llm.chat(ctx, req)
-	if answer := answerMode(ctx); err == nil && answer != nil && answer.responses != nil && answer.responses.usage != nil {
-		answer.responses.usage.observe(reply)
+	if err == nil && response != nil {
+		s.llm.observePromptTokens(reply)
+		if response.usage != nil {
+			response.usage.observe(reply)
+		}
 	}
 	return reply, err
 }

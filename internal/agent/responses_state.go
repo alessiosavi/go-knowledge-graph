@@ -22,6 +22,7 @@ type responseConversation struct {
 	access                  conversation.Access
 	save                    bool
 	parent                  *conversation.Replay
+	checkpoint              *conversation.Checkpoint
 	requested               []string
 }
 
@@ -137,7 +138,7 @@ func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult
 		ID: askID, ConversationID: c.id, PreviousID: req.previousID,
 		Access: c.access, User: c.user, StartedAt: started, CreatedAt: started,
 		Model: s.llm.model, InstructionsMode: string(mode), InstructionsSHA256: hex.EncodeToString(digest[:]),
-		AuthorizationScope: result.scope, Rendered: rendered,
+		AuthorizationScope: result.scope, Rendered: rendered, Checkpoint: c.checkpoint,
 		Turn: conversation.Turn{Input: req.Input, Output: output},
 	}
 	if s.cfg.Agent.Log == config.AgentLogFull {

@@ -16,6 +16,9 @@ func (s *Server) responseReference(ctx context.Context, answer *answerLoopState,
 			if err := s.rehydrateResponse(ctx, answer, c, &ref); err != nil {
 				return responsePromptReference{}, err
 			}
+			if err := s.compactResponseReplay(ctx, answer, &ref); err != nil {
+				return responsePromptReference{}, err
+			}
 		}
 		if c.save {
 			// Start collecting this ask's evidence after loading the parent's.
@@ -179,7 +182,7 @@ func (s *Server) rehydratePassages(ctx context.Context, seen *seenIndex, ref *re
 		}
 		text, truncated := chunkread.BoundText(chunk.Text)
 		seen.addExcerpt(id, Excerpt{Tool: "get_chunks", Text: text, Truncated: truncated})
-		ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentTitle: doc.Title})
+		ref.passages = append(ref.passages, responsePromptPassage{chunkID: id, documentID: doc.DocumentID, documentTitle: doc.Title})
 	}
 	return nil
 }

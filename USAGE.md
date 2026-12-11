@@ -869,6 +869,26 @@ creates with the same parent make separate branches in the same
 `conversation_id`. The first turn selects the optional `user` key, which
 continuations inherit. A supplied key on a continuation must match.
 
+Responses estimates input tokens before each model call from the rendered
+request, including tool definitions and results, with calibration from reported
+usage. The input ceiling is `GKG_AGENT_COMPACT_TOKENS` (default 256,000).
+Set `GKG_AGENT_CONTEXT_WINDOW_TOKENS` to the endpoint's context window when it
+is smaller than 256k (for example, 128000). With a window configured, the
+ceiling is the lesser of the two limits after reserving 1,024 tokens and
+`GKG_AGENT_MAX_TOKENS` (8,000 tokens when unset) from the window. A window of
+0 uses the compaction ceiling alone. The YAML keys are `agent.compact_tokens`
+and `agent.context_window_tokens`.
+
+If a model turn would exceed the ceiling, the agent stops tool execution and
+tries a final answer with the conversation and the tool rounds that fit.
+If the replay alone exceeds the ceiling, gkg summarizes it in oldest-first
+windows and rechecks the full request. The summary uses up to 8,000 output
+tokens and carries scoped evidence and the latest ordered cards. A saved
+continuation stores the checkpoint on its new branch. Summarizer tokens count
+toward `usage`, and agent logs identify each compaction window. A summary
+failure or a request that still exceeds the ceiling after compaction returns
+`502 compaction_failed`.
+
 - `GET /v1/agent/responses/{id}` returns the stored snapshot. Repeat
   `include` in the query, for example `?include=products.details&include=passages`.
   The same includes yield the same body as the create even after graph changes.

@@ -46,6 +46,7 @@ type responsePromptProduct struct {
 
 type responsePromptPassage struct {
 	chunkID       string
+	documentID    string
 	documentTitle string
 }
 
@@ -145,10 +146,29 @@ func responseRetrievalPolicy(cfg config.Config, maxProducts int) string {
 func responseUserContent(input string, ref responsePromptReference, namedProducts bool) string {
 	var content strings.Builder
 	content.WriteString("Conversation so far (reference only)")
+	writeResponseReplay(&content, ref)
+	if ref.context != nil {
+		if len(ref.context.ProductIDs) > 0 {
+			content.WriteString("\nProducts on screen:")
+			for _, id := range ref.context.ProductIDs {
+				content.WriteString("\n" + quoteAnswerContext(id))
+			}
+		}
+		writeResponseTurns(&content, "Caller history delta:", ref.context.History)
+	}
+	if catalogue := strings.TrimSuffix(ref.catalogue, answerNamedProductsFooter); namedProducts && catalogue != "" {
+		content.WriteString("\n\n" + catalogue)
+	}
+	content.WriteString("\n\n" + answerQuestionHeading + "\n")
+	content.WriteString(input)
+	return content.String()
+}
+
+func writeResponseReplay(content *strings.Builder, ref responsePromptReference) {
 	if ref.checkpointSummary != "" {
 		content.WriteString("\nCheckpoint summary: " + quoteAnswerContext(ref.checkpointSummary))
 	}
-	writeResponseTurns(&content, "Replayed turns:", ref.replayedTurns)
+	writeResponseTurns(content, "Replayed turns:", ref.replayedTurns)
 	if len(ref.cardOrders) != 0 {
 		content.WriteString("\nProduct cards shown in previous replies (oldest reply first, in card order, null for an unavailable card):")
 		for _, order := range ref.cardOrders {
@@ -173,7 +193,7 @@ func responseUserContent(input string, ref responsePromptReference, namedProduct
 			for i, alias := range product.requestedAliases {
 				aliases[i] = quoteAnswerContext(alias)
 			}
-			fmt.Fprintf(&content, "\n- canonical id=%s%s, title=%s, requested aliases=[%s]",
+			fmt.Fprintf(content, "\n- canonical id=%s%s, title=%s, requested aliases=[%s]",
 				quoteAnswerContext(product.productID), productMarkerIDField(product.productID, product.graphID),
 				quoteAnswerContext(product.title), strings.Join(aliases, ", "))
 		}
@@ -181,24 +201,9 @@ func responseUserContent(input string, ref responsePromptReference, namedProduct
 	if len(ref.passages) > 0 {
 		content.WriteString("\nPassages:")
 		for _, passage := range ref.passages {
-			fmt.Fprintf(&content, "\n- chunk id=%s, document title=%s", quoteAnswerContext(passage.chunkID), quoteAnswerContext(passage.documentTitle))
+			fmt.Fprintf(content, "\n- chunk id=%s, document title=%s", quoteAnswerContext(passage.chunkID), quoteAnswerContext(passage.documentTitle))
 		}
 	}
-	if ref.context != nil {
-		if len(ref.context.ProductIDs) > 0 {
-			content.WriteString("\nProducts on screen:")
-			for _, id := range ref.context.ProductIDs {
-				content.WriteString("\n" + quoteAnswerContext(id))
-			}
-		}
-		writeResponseTurns(&content, "Caller history delta:", ref.context.History)
-	}
-	if catalogue := strings.TrimSuffix(ref.catalogue, answerNamedProductsFooter); namedProducts && catalogue != "" {
-		content.WriteString("\n\n" + catalogue)
-	}
-	content.WriteString("\n\n" + answerQuestionHeading + "\n")
-	content.WriteString(input)
-	return content.String()
 }
 
 func writeResponseTurns(content *strings.Builder, heading string, turns []HistoryTurn) {

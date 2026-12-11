@@ -209,36 +209,40 @@ const (
 	AgentStateSQLite = "sqlite"
 )
 
+const DefaultAgentCompactTokens = 256000
+
 // AgentConfig configures the optional "Ask the graph" LLM agent served at
 // POST /v1/agent/ask. Disabled by default; the endpoint answers 501 while
 // disabled and the web UI hides its ask panel.
 type AgentConfig struct {
-	Auth              string        `yaml:"auth"`
-	Temperature       *float64      `yaml:"temperature"`
-	MaxTokens         *int          `yaml:"max_tokens"`
-	ReasoningEfforts  []string      `yaml:"reasoning_efforts"`
-	TopKEnabled       bool          `yaml:"top_k_enabled"`
-	Enabled           bool          `yaml:"enabled"`
-	AnswerEnabled     bool          `yaml:"answer_enabled"`
-	AnswerMaxProducts int           `yaml:"answer_max_products"`
-	Stream            bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
-	BaseURL           string        `yaml:"base_url"`
-	APIKey            string        `yaml:"api_key"`
-	Model             string        `yaml:"model"`
-	State             string        `yaml:"state"`
-	StatePath         string        `yaml:"state_path"`
-	StateMaxMB        int           `yaml:"state_max_mb"`
-	StateMinFreeMB    int           `yaml:"state_min_free_mb"`
-	StateHotMB        int           `yaml:"state_hot_mb"`
-	StateRetention    time.Duration `yaml:"state_retention"`
-	Log               string        `yaml:"log"`
-	MaxSteps          int           `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
-	MaxCallsPerStep   int           `yaml:"max_calls_per_step"`
-	MaxToolCalls      int           `yaml:"max_tool_calls"`
-	ParallelTools     int           `yaml:"parallel_tools"`
-	TimeoutS          int           `yaml:"timeout_s"`         // whole-ask budget in seconds
-	ContextBudgetKB   int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
-	SearchProducts    int           `yaml:"search_products"`   // product slots in mixed search before applying the result limit
+	Auth                string        `yaml:"auth"`
+	Temperature         *float64      `yaml:"temperature"`
+	MaxTokens           *int          `yaml:"max_tokens"`
+	ReasoningEfforts    []string      `yaml:"reasoning_efforts"`
+	TopKEnabled         bool          `yaml:"top_k_enabled"`
+	Enabled             bool          `yaml:"enabled"`
+	AnswerEnabled       bool          `yaml:"answer_enabled"`
+	AnswerMaxProducts   int           `yaml:"answer_max_products"`
+	Stream              bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
+	BaseURL             string        `yaml:"base_url"`
+	APIKey              string        `yaml:"api_key"`
+	Model               string        `yaml:"model"`
+	State               string        `yaml:"state"`
+	StatePath           string        `yaml:"state_path"`
+	StateMaxMB          int           `yaml:"state_max_mb"`
+	StateMinFreeMB      int           `yaml:"state_min_free_mb"`
+	StateHotMB          int           `yaml:"state_hot_mb"`
+	StateRetention      time.Duration `yaml:"state_retention"`
+	Log                 string        `yaml:"log"`
+	MaxSteps            int           `yaml:"max_steps"` // tool-turn budget per ask (clamped 1..30)
+	MaxCallsPerStep     int           `yaml:"max_calls_per_step"`
+	MaxToolCalls        int           `yaml:"max_tool_calls"`
+	ParallelTools       int           `yaml:"parallel_tools"`
+	TimeoutS            int           `yaml:"timeout_s"`         // whole-ask budget in seconds
+	ContextBudgetKB     int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
+	CompactTokens       int           `yaml:"compact_tokens"`
+	ContextWindowTokens int           `yaml:"context_window_tokens"` // zero when the model window is unknown
+	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search before applying the result limit
 
 	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
@@ -425,6 +429,7 @@ func defaults() Config {
 			AnswerMaxProducts: MaxAnswerProducts,
 			TimeoutS:          60,
 			ContextBudgetKB:   256,
+			CompactTokens:     DefaultAgentCompactTokens,
 			SearchProducts:    defaultAgentSearchProducts,
 		},
 		Ingest: IngestConfig{
@@ -515,6 +520,12 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Agent.MaxToolCalls < 1 {
 		return Config{}, errors.New("config: GKG_AGENT_MAX_TOOL_CALLS must be positive")
+	}
+	if cfg.Agent.CompactTokens < 1 {
+		return Config{}, errors.New("config: GKG_AGENT_COMPACT_TOKENS must be positive")
+	}
+	if cfg.Agent.ContextWindowTokens < 0 {
+		return Config{}, errors.New("config: GKG_AGENT_CONTEXT_WINDOW_TOKENS must be nonnegative")
 	}
 	if cfg.Agent.ParallelTools < 1 || cfg.Agent.ParallelTools > maxAgentParallelTools {
 		return Config{}, fmt.Errorf("config: GKG_AGENT_PARALLEL_TOOLS must be between 1 and %d", maxAgentParallelTools)

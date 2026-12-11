@@ -252,11 +252,11 @@ type client struct {
 	backoff      []time.Duration
 	attemptGate  func() error // eval only
 
-	// mu guards the stream-negotiation memos; both are set once and last
-	// for the process lifetime (one client per running server).
+	// mu guards stream negotiation and the token estimate for this client's model.
 	mu                   sync.Mutex
 	streamUnsupported    bool
 	contentOnlyStreaming bool
+	bytesPerPromptToken  float64
 }
 
 // memoStreamUnsupported records that the provider rejected (or closed) a
