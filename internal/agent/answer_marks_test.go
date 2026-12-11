@@ -262,18 +262,56 @@ func TestResponseMarksModelVariants(t *testing.T) {
 	seen.addProduct(graphB, "dentalica.com:6919")
 	seen.addProduct(graphC, "dentalica.com:4611686018427388028")
 	seen.addProduct(graphD, "dentalica.com:4611686018427388007")
-	// Shapes seen live on gkg-gcp (2026-12-11): a store before a graph id, the
-	// prompt's placeholder store before a product_id, and a label inside the brackets.
+	// Shapes seen live on gkg-gcp (2026-12-11): a store before a graph id and a
+	// label inside the brackets resolve; the prompt's old placeholder store before
+	// a product_id stays unresolved (the rule no longer shows it).
 	input := "A [[dentalica.com:" + graphA + "]], B [[shop.example:dentalica.com:6919]], " +
 		"C [[dentalica.com:4611686018427388028|Sonda]], D [[dentalica.com:4611686018427388007|Explorer Sonde 2]], " +
 		"E [[dentalica.com:" + unseen + "]]."
 	marks := resolveResponseMarks(input, seen, config.MaxAnswerProducts)
-	want := []string{"dentalica.com:5", "dentalica.com:6919", "dentalica.com:4611686018427388028", "dentalica.com:4611686018427388007"}
-	if !slices.Equal(marks.Products, want) || marks.NotReturned != 1 {
-		t.Fatalf("marks = %+v, want products %v and one unseen marker", marks, want)
+	want := []string{"dentalica.com:5", "dentalica.com:4611686018427388028", "dentalica.com:4611686018427388007"}
+	if !slices.Equal(marks.Products, want) || marks.NotReturned != 2 {
+		t.Fatalf("marks = %+v, want products %v and two unresolved markers", marks, want)
 	}
 	if got, wantSummary := marks.summary(input), "A, B, C, D, E."; got != wantSummary {
 		t.Errorf("summary = %q, want %q", got, wantSummary)
+	}
+}
+
+func TestResponseMarksRecoveryLimits(t *testing.T) {
+	const graphOwned = "0123456789abcdef0123456789abcdef"
+	seen := newSeenIndex()
+	seen.addProduct("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "shop.example:1")
+	seen.addProduct("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "shop.example:1|blue")
+	seen.addProduct("cccccccccccccccccccccccccccccccc", "shop.example:2")
+	seen.addProduct(graphOwned, "shop.example:3")
+	for _, tc := range []struct {
+		name, text string
+		max        int
+		products   []string
+		dropped    int
+		summary    string
+	}{
+		{"exact id with a bar wins", "Pick [[shop.example:1|blue]].", 10, []string{"shop.example:1|blue"}, 0, "Pick."},
+		{"other store before a graph id", "Pick [[other.example:" + graphOwned + "]] or [[shop.example:2]].", 1, []string{"shop.example:2"}, 1, "Pick  or."},
+		{"own store before a graph id", "Pick [[shop.example:" + graphOwned + "]].", 10, []string{"shop.example:3"}, 0, "Pick."},
+		{"label with a comma", "Pick [[shop.example:1|Series Blue, shop.example:2]].", 10, nil, 0, "Pick [[shop.example:1|Series Blue, shop.example:2]]."},
+		{"label with brackets", "Pick [[shop.example:1|Gracey [2 mm]]] now.", 10, nil, 0, "Pick [[shop.example:1|Gracey [2 mm]]] now."},
+		{"unresolved label", "See [[help:faq|Read more]].", 10, nil, 0, "See [[help:faq|Read more]]."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marks := resolveResponseMarks(tc.text, seen, tc.max)
+			if !slices.Equal(marks.Products, tc.products) || marks.NotReturned != tc.dropped {
+				t.Fatalf("marks = %+v, want products %v, not returned %d", marks, tc.products, tc.dropped)
+			}
+			if got := marks.summary(tc.text); got != tc.summary {
+				t.Errorf("summary = %q, want %q", got, tc.summary)
+			}
+		})
+	}
+	const literal = `{"literal":"[[help:faq|Read more]]"}`
+	if marks := resolveResponseMarks(literal, seen, 10); marks.NotReturned != 0 || marks.summary(literal) != literal {
+		t.Errorf("JSON literal changed: %+v -> %q", marks, marks.summary(literal))
 	}
 }
 
