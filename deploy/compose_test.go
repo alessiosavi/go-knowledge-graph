@@ -122,7 +122,7 @@ func TestComposeDoclingEntrypoint(t *testing.T) {
 			"MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "DOCLING_API_KEY="+key))
 		docling := model.Services["docling"]
 		if len(docling.Entrypoint) != 4 || !slices.Equal(docling.Entrypoint[:2], []string{"/bin/sh", "-c"}) || docling.Entrypoint[3] != "--" {
-			t.Fatal("docling must wrap the image entrypoint with a shell and an explicit $0")
+			t.Fatal("docling must wrap the image command with a shell and an explicit $0")
 		}
 		// `compose config` re-escapes a literal $ as $$ in its output. A source
 		// without $$ would be interpolated at config time (to the host value,
@@ -166,7 +166,7 @@ func TestDoclingEntrypointAPIKey(t *testing.T) {
 printf 'present=%s\nkey=%s\n' "${DOCLING_SERVE_API_KEY+x}" "${DOCLING_SERVE_API_KEY-}"
 printf 'arg=%s\n' "$@"
 `
-	if err := os.WriteFile(filepath.Join(bin, "container-entrypoint"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docling-serve"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -188,7 +188,7 @@ printf 'arg=%s\n' "$@"
 			if err != nil {
 				t.Fatalf("docling wrapper: %v\n%s", err, out)
 			}
-			want := "present=" + tc.present + "\nkey=" + tc.key + "\narg=docling-serve\narg=run\n"
+			want := "present=" + tc.present + "\nkey=" + tc.key + "\narg=run\n"
 			if string(out) != want {
 				t.Fatalf("wrapper output = %q, want %q", out, want)
 			}
@@ -515,7 +515,7 @@ func TestDoclingEntrypointSyncWait(t *testing.T) {
 	script := strings.ReplaceAll(docling.Entrypoint[2], "$$", "$")
 	bin := t.TempDir()
 	stub := "#!/bin/sh\nprintf '%s' \"${DOCLING_SERVE_MAX_SYNC_WAIT-unset}\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "container-entrypoint"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docling-serve"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, budget, wait, want string }{
