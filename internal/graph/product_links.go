@@ -41,6 +41,7 @@ type ProductLinkIndex struct {
 	products    map[string]Product // display metadata shared by the index legs
 	productsOff bool
 
+	discovery  map[string]*nameIndex
 	postings   map[string][]int
 	searchRows []searchableProduct
 	searchOff  bool
@@ -75,7 +76,7 @@ func (index *ProductLinkIndex) WithProductDisplaysCappedForTest() *ProductLinkIn
 		urlOwners: index.urlOwners, urlOff: index.urlOff,
 		pageOwners: index.pageOwners, pageOff: index.pageOff, pageAmbiguous: index.pageAmbiguous,
 		productsOff: true,
-		postings:    index.postings, searchRows: index.searchRows, searchOff: index.searchOff,
+		discovery:   index.discovery, postings: index.postings, searchRows: index.searchRows, searchOff: index.searchOff,
 	}
 }
 

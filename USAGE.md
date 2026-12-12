@@ -2272,6 +2272,8 @@ returned results. Keep private ranking files outside Git.
 
 ## Product feature observations
 
+See [name discovery](docs/name-discovery.md) for the catalogue name mode, spelling dictionaries and citation rules.
+
 ```sh
 gkg features check R.json
 gkg products emit -registry R.json records.jsonl > record-obs.jsonl

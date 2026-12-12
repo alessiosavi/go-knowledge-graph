@@ -918,8 +918,12 @@ paths:
     post:
       tags: [products]
       operationId: findProducts
-      summary: Find products by attribute meaning, feature value, or numeric bounds
+      summary: Find products by catalogue name, code, attribute meaning, feature value, or numeric bounds
       description: |
+        Supply name with optional domain and limit for catalogue discovery.
+        Verify spelling suggestions before citing. An ambiguous hit needs independent
+        support from the question or an exact code in a returned passage.
+
         With a non-blank query, ranks products by the cosine similarity of their best matching
         stored attribute text. Hits are candidates. Use the product lookup with with_texts
         to read the value, and feature mode for exact and numeric constraints.
@@ -2404,7 +2408,17 @@ components:
       oneOf:
         - $ref: "#/components/schemas/ProductFeatureSearchRequest"
         - $ref: "#/components/schemas/ProductQuerySearchRequest"
+        - $ref: "#/components/schemas/ProductNameSearchRequest"
+    ProductNameSearchRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name: { type: string, pattern: '\S', description: Catalogue name or code with 1–500 Unicode characters after trimming. }
+        domain: { type: string, description: Optional exact domain ID. }
+        limit: { type: integer, minimum: 1, maximum: 20, default: 10 }
     ProductFeatureSearchRequest:
+      not: { required: [name] }
       type: object
       required: [feature]
       properties:
@@ -2430,6 +2444,7 @@ components:
           not:
             required: [value]
     ProductQuerySearchRequest:
+      not: { required: [name] }
       type: object
       required: [query]
       properties:
@@ -2445,6 +2460,24 @@ components:
       oneOf:
         - $ref: "#/components/schemas/ProductFeatureSearchResponse"
         - $ref: "#/components/schemas/ProductQuerySearchResponse"
+        - $ref: "#/components/schemas/ProductNameSearchResponse"
+    ProductNameSearchResponse:
+      type: object
+      required: [mode, hits]
+      properties:
+        mode: { type: string, enum: [name] }
+        partial: { type: boolean, description: One or more candidate indexes exceeded the search budget. }
+        hits:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [product, match]
+            properties:
+              product: { $ref: "#/components/schemas/Product" }
+              match: { type: string, enum: [code, exact, title, separator, edit, phonetic] }
+              span: { type: string }
+              ambiguous: { type: boolean }
     ProductFeatureSearchResponse:
       type: object
       required: [hits]

@@ -98,7 +98,9 @@ func (s *Server) handleProductSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	var err error
-	if req.MeaningQuery() != "" {
+	if req.Name != nil {
+		result, err = search.FindProductsName(r.Context(), s.store, req)
+	} else if req.MeaningQuery() != "" {
 		result, err = search.FindProductsQuery(r.Context(), s.store, s.emb, s.cfg.ProductText, req)
 	} else {
 		result, err = s.store.FindProducts(r.Context(), req)

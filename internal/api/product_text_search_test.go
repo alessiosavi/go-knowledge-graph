@@ -177,6 +177,12 @@ func TestProductTextReadREST(t *testing.T) {
 	s := NewServer(cfg, st, nil)
 	s.SetEmbedder(graphtest.ProductTextEmbedder{})
 	handler := s.Handler()
+	names := httptest.NewRecorder()
+	handler.ServeHTTP(names, httptest.NewRequest(http.MethodPost, "/v1/products/search", strings.NewReader(`{"name":"Ceramickit","domain":"t3-text-reads"}`)))
+	var result search.ProductNameResult
+	if err := json.Unmarshal(names.Body.Bytes(), &result); err != nil || names.Code != 200 || result.Mode != "name" || len(result.Hits) != 1 || result.Hits[0].Product.ID != graphtest.TextReadManyID {
+		t.Fatalf("name: %d %s %v", names.Code, names.Body, err)
+	}
 	r := httptest.NewRecorder()
 	handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/products/search",
 		strings.NewReader(`{"query":"ceramic","domain":"t3-text-reads","limit":20}`)))

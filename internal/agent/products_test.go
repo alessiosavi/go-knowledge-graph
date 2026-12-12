@@ -21,7 +21,7 @@ import (
 
 func TestProductToolSchemas(t *testing.T) {
 	defs := make(map[string]toolDef)
-	for _, def := range toolDefs() {
+	for _, def := range toolDefs(false) {
 		defs[def.Function.Name] = def
 	}
 	for _, tc := range []struct {
@@ -58,7 +58,7 @@ func TestProductToolSchemas(t *testing.T) {
 }
 
 func TestGetProductMentionsSchema(t *testing.T) {
-	for _, def := range toolDefs() {
+	for _, def := range toolDefs(false) {
 		if def.Function.Name != "get_product" {
 			continue
 		}

@@ -27,6 +27,7 @@ const (
 var errProductSearchEnvelopeBudget = errors.New("product search metadata exceeds the search response budget")
 
 type ProductSearchRequest struct {
+	Name    *string `json:"name,omitempty" jsonschema:"Catalogue name or code, 1–500 runes. Accepts only domain and limit."`
 	Query   *string `json:"query,omitempty" jsonschema:"Meaning search over product attribute texts. Trimmed to 1–500 runes; blank or null selects feature mode"`
 	Domain  string  `json:"domain,omitempty" jsonschema:"Restrict matches to this domain ID"`
 	Feature string  `json:"feature,omitempty" jsonschema:"Feature ID from list_features, required in feature mode"`

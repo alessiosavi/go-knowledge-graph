@@ -1,0 +1,164 @@
+package graph
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+type ProductSuggestion struct {
+	Product   Product `json:"product"`
+	Match     string  `json:"match"`
+	Span      string  `json:"span,omitempty"`
+	strength  int
+	Ambiguous bool `json:"ambiguous,omitempty"`
+}
+
+type ProductDiscovery struct {
+	Base, Names []ProductSuggestion
+	Partial     bool
+}
+
+func (s *Store) DiscoverProducts(ctx context.Context, q, domain string, limit int) (ProductDiscovery, error) {
+	index, err := s.LoadProductLinkIndex(ctx)
+	if err != nil {
+		return ProductDiscovery{}, err
+	}
+	return index.discover(ctx, q, domain, limit)
+}
+
+func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, limit int) (ProductDiscovery, error) {
+	var out ProductDiscovery
+	words := ProductSearchTokens(FoldProductSearchText(q))
+	if len(words) == 0 || limit <= 0 {
+		return out, nil
+	}
+	products, err := index.searchProducts(ctx, words, domain, limit)
+	if err != nil {
+		return out, err
+	}
+	seen := map[string]bool{}
+	if index.code != nil {
+		for _, m := range index.code.Match(q) {
+			if (domain == "" || domain == m.Product.Domain) && !seen[m.Product.ID] {
+				out.Base = append(out.Base, ProductSuggestion{Product: m.Product, Match: "code", Span: m.Text})
+				seen[m.Product.ID] = true
+				if len(out.Base) == limit {
+					break
+				}
+			}
+		}
+	}
+	for _, p := range products {
+		if seen[p.ID] || len(out.Base) >= limit {
+			continue
+		}
+		match := "title"
+		if strings.Contains(productSearchPhrase(words), productSearchPhrase(ProductSearchTokens(FoldProductSearchText(p.Title)))) {
+			match = "exact"
+		}
+		out.Base = append(out.Base, ProductSuggestion{Product: p, Match: match})
+	}
+	out.Partial = index.codeErr != nil || index.discovery == nil
+	hits := map[int]nameMatch{}
+	remaining := 8192
+	domains := []string{domain}
+	if domain == "" {
+		domains = slices.Sorted(maps.Keys(index.discovery))
+	}
+	for _, d := range domains {
+		if idx := index.discovery[d]; idx != nil && !idx.match(ctx, words, hits, &remaining) {
+			out.Partial = true
+			return out, ctx.Err()
+		}
+	}
+	ranked := slices.Collect(maps.Values(hits))
+	slices.SortFunc(ranked, func(a, b nameMatch) int {
+		x, y := index.searchRows[a.row], index.searchRows[b.row]
+		return cmp.Or(a.compare(b), cmp.Compare(x.length, y.length), cmp.Compare(x.product.Store, y.product.Store), cmp.Compare(x.product.ProductID, y.product.ProductID), cmp.Compare(x.product.ID, y.product.ID))
+	})
+	for _, h := range ranked {
+		row := index.searchRows[h.row]
+		if h.reason != "separator" && conflictsWithSuffix(words, h.span, row.title) {
+			continue
+		}
+		out.Names = append(out.Names, ProductSuggestion{Product: row.product, Match: h.reason, Span: h.span, strength: h.rank, Ambiguous: h.ambiguous})
+		if len(out.Names) == min(5, limit) {
+			break
+		}
+	}
+	return out, ctx.Err()
+}
+
+// An explicit model suffix is stronger than edit distance. A single letter
+// may be the first letter of a repeated suffix, but cannot select a sibling.
+func conflictsWithSuffix(query []string, span string, title []string) bool {
+	if len(query) < 2 {
+		return false
+	}
+	suffix := query[len(query)-1]
+	if utf8.RuneCountInString(suffix) > 2 || IsProductSearchStopword(suffix) {
+		return false
+	}
+	if !strings.Contains(productSearchPhrase(query), " "+span+" ") {
+		return false
+	}
+	return !slices.ContainsFunc(title, func(w string) bool { return len(w) <= 2 && strings.HasPrefix(w, suffix) })
+}
+
+// MergeProductNames interleaves a bounded number of suggestions with the
+// existing title and meaning ranking. Preserve the leading exact match and
+// the ordinary interpretation of an ambiguous query.
+func MergeProductNames(base, names []ProductSuggestion, limit int) []ProductSuggestion {
+	ordered := make([]ProductSuggestion, 0, limit)
+	seen := map[string]bool{}
+	add := func(h ProductSuggestion) {
+		if len(ordered) < limit && !seen[h.Product.ID] {
+			if h.Match == "meaning" || h.Match == "title" {
+				for _, candidate := range names {
+					if candidate.Product.ID == h.Product.ID {
+						h = candidate
+						break
+					}
+				}
+			}
+			ordered = append(ordered, h)
+			seen[h.Product.ID] = true
+		}
+	}
+	// Prefer agreement with the leading independent ranking within a
+	// spelling tier. Never let a repeat meaning hit clear a name warning.
+	if len(base) > 0 && len(names) > 0 {
+		for i, h := range names {
+			if h.strength != names[0].strength {
+				break
+			}
+			if base[0].Product.ID == h.Product.ID {
+				names = slices.Clone(names)
+				names[0], names[i] = h, names[0]
+				break
+			}
+		}
+	}
+	for len(base) > 0 && (base[0].Match == "exact" || base[0].Match == "code") {
+		add(base[0])
+		base = base[1:]
+	}
+	if len(base) > 0 && len(names) > 0 && names[0].Ambiguous && base[0].Product.ID != names[0].Product.ID {
+		add(base[0])
+		base = base[1:]
+	}
+	for i, h := range names[:min(len(names), 5)] {
+		add(h)
+		if i < len(base) {
+			add(base[i])
+		}
+	}
+	for _, h := range base {
+		add(h)
+	}
+	return ordered
+}
