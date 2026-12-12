@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -34,6 +35,7 @@ type Store struct {
 	productTextCoverage productTextCoverageCache
 	chunkVectors        chunkVectorRuntime
 	chunkReadiness      chunkReadinessCache
+	entityReadiness     atomic.Pointer[entityReady]
 }
 
 // SetWriteLockWaitObserver registers the optional lock wait observer.

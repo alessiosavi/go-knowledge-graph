@@ -203,3 +203,26 @@ func TestQueryScopeKeepsVectorOnlyChildHit(t *testing.T) {
 		}
 	}
 }
+
+type roundStore struct {
+	countingEntityStore
+	depths []int
+}
+
+func (st *roundStore) EntityVectorRound(ctx context.Context, vec []float64, depth int, scope graph.Scope, limit int) ([]graph.EntitySearchRow, error) {
+	st.depths = append(st.depths, depth)
+	if depth == 10 {
+		return []graph.EntitySearchRow{{Domain: "local", ID: "one"}}, nil
+	}
+	if depth == 20 {
+		return []graph.EntitySearchRow{{Domain: "local", ID: "one"}, {Domain: "local", ID: "two"}}, nil
+	}
+	return nil, context.DeadlineExceeded
+}
+func TestEntityVectorWidening(t *testing.T) {
+	st := &roundStore{}
+	hits, err := Query(t.Context(), st, fixedQueryVector{}, "fixture", "entity", 2, InScope(graph.Exact("local")))
+	if err != nil || len(hits) != 2 || !slices.Equal(st.depths, []int{10, 20}) {
+		t.Fatalf("hits=%v depths=%v err=%v", hits, st.depths, err)
+	}
+}

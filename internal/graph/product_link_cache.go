@@ -251,6 +251,7 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 	if err != nil {
 		return productLinkSnapshot{}, err
 	}
+	index.postings = titlePostings(ctx, index.searchRows, 16<<20)
 	if index.codeErr == nil {
 		index.code, err = buildProductMentionIndex(ctx, observations, true)
 		if err != nil {

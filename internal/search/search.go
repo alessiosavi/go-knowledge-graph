@@ -15,6 +15,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"golang.org/x/sync/errgroup"
 )
 
 // QueryEmbedder embeds a query text (structurally satisfied by the embed
@@ -152,24 +153,46 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 
 	// Complete required reads before optional probes compete for connections.
 	var chunkRows []graph.ChunkSearchRow
-	if kind != "entity" {
+	var entityRows []graph.EntitySearchRow
+	readChunks := func(c context.Context) error {
 		var err error
-		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
+		chunkRows, err = st.ChunkTextSearchInWindow(c, q, opt.scope, limit, opt.window)
 		if err != nil {
-			opt.recordLeg("chunk_bm25", 0)
-			return nil, fmt.Errorf("search: chunk text leg: %w", err)
+			chunkRows = nil
+			return fmt.Errorf("search: chunk text leg: %w", err)
 		}
+		return nil
+	}
+	readEntities := func(c context.Context) error {
+		var err error
+		entityRows, err = st.EntityTextSearchIn(c, q, opt.scope, limit)
+		if err != nil {
+			entityRows = nil
+			return fmt.Errorf("search: entity text leg: %w", err)
+		}
+		return nil
+	}
+	var err error
+	switch kind {
+	case "entity":
+		err = readEntities(ctx)
+	case "chunk":
+		err = readChunks(ctx)
+	default:
+		reads, readCtx := errgroup.WithContext(ctx)
+		reads.Go(func() error { return readChunks(readCtx) })
+		reads.Go(func() error { return readEntities(readCtx) })
+		err = reads.Wait()
+	}
+	// Observation callbacks need not be concurrency-safe.
+	if kind != "entity" {
 		opt.recordLeg("chunk_bm25", len(chunkRows))
 	}
-	var entityRows []graph.EntitySearchRow
 	if kind != "chunk" {
-		var err error
-		entityRows, err = st.EntityTextSearchIn(ctx, q, opt.scope, limit)
-		if err != nil {
-			opt.recordLeg("entity_text", 0)
-			return nil, fmt.Errorf("search: entity text leg: %w", err)
-		}
 		opt.recordLeg("entity_text", len(entityRows))
+	}
+	if err != nil {
+		return nil, err
 	}
 	var vectors queryVectorLegs
 	if emb != nil && ctx.Err() == nil {
@@ -316,7 +339,39 @@ func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRo
 	return hits
 }
 
+type entityVectorStore interface {
+	EntityVectorRound(context.Context, []float64, int, graph.Scope, int) ([]graph.EntitySearchRow, error)
+}
+
 func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, scope graph.Scope, rows map[string]graph.EntitySearchRow) []string {
+	if rounds, ok := st.(entityVectorStore); ok {
+		depth := limit
+		if !scope.All() {
+			depth = 5 * min(limit, maxChunkANNDepth/5)
+		}
+		var best []graph.EntitySearchRow
+		for {
+			batch, err := rounds.EntityVectorRound(ctx, vec, depth, scope, limit)
+			if err != nil || ctx.Err() != nil {
+				break
+			}
+			if len(batch) > len(best) {
+				best = batch
+			}
+			if scope.All() || len(best) >= limit || depth >= maxChunkANNDepth {
+				break
+			}
+			depth = min(depth*2, maxChunkANNDepth)
+		}
+		kept := make([]string, 0, len(best))
+		for _, r := range best {
+			if scope.Contains(r.Domain) {
+				rows[r.ID] = r
+				kept = append(kept, r.ID)
+			}
+		}
+		return kept
+	}
 	vectorLimit := limit
 	if !scope.All() {
 		vectorLimit *= 5
@@ -375,15 +430,19 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 	}
 	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
-	words := snippetQuery(q)
 	for id, score := range fused {
 		r := byID[id]
 		hits = append(hits, Hit{
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
-			Snippet: Snippet(r.Text, words), DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
+			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
 	}
-	return topHits(hits, limit), len(semantic) > 0
+	hits = topHits(hits, limit)
+	words := snippetQuery(q)
+	for i, h := range hits {
+		hits[i].Snippet = Snippet(byID[h.ID].Text, words)
+	}
+	return hits, len(semantic) > 0
 }
 
 // snippetQuery returns the query's search words, longest first, so the
