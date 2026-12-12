@@ -382,6 +382,13 @@ options:
 - **gkg REST**: `POST /v1/search` (entity + chunk hits), `GET /v1/entities/{id-or-key}`
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
+
+  In Memgraph 3.15, text search through `POST /v1/cypher` or the MCP `cypher`
+  tool rejects unquoted `/.../` terms. Quote them as `"/.../"`. Single-term
+  phrase prefixes such as `data.name:"quillon"*` also cause errors. Named-field
+  phrase prefix and slop modifiers and large `cardinality` aggregations may
+  return different results. See the [Memgraph 3.15 release notes](https://memgraph.com/docs/release-notes).
+
   By default, entity and traversal reads show typed facts that meet the assert
   floor or that the judge confirmed. Set `include_low_confidence` or check
   **Include low-confidence facts** in the viewer to show all typed facts.

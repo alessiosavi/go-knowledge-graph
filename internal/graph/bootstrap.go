@@ -359,14 +359,13 @@ func (s *Store) constraintExists(ctx context.Context, label, prop string) (bool,
 	return false, nil
 }
 
-// orderTextIndexProperties makes Memgraph assign property ids to text and
-// name before domain_tok. Memgraph 3.14 silently leaves a text-index
-// property unindexed when it is declared after a property with a higher
-// internal id (ids follow first use of a property name). On a fresh
-// database, creating entity_text_v2 first would give domain_tok a lower id
-// than text, and chunk_text_v2 would then never index domain_tok. This
-// cheap indexed read references the names in the required order; on an
-// existing graph text and name are already older than domain_tok.
+// orderTextIndexProperties keeps bootstrap compatible with a rollback to
+// Memgraph 3.14. That version skips a text-index property declared after
+// one with a higher internal ID (IDs follow first use of a property name).
+// On a fresh database, creating entity_text_v2 first would give domain_tok
+// a lower ID than text, so chunk_text_v2 would skip domain_tok on 3.14.
+// This indexed read registers text and name before domain_tok. Memgraph
+// 3.15 indexes domain_tok without this ordering.
 func (s *Store) orderTextIndexProperties(ctx context.Context) error {
 	if _, err := s.runRead(ctx, `
 MATCH (n:Chunk {id: '__gkg_property_order__'})

@@ -2484,7 +2484,7 @@ func TestAWSTeardownOptionalParameters(t *testing.T) {
 }
 
 func TestAWSSnapshot(t *testing.T) {
-	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-disk-full"} {
+	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete", "snapshot-disk-full"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newAWS(t)
 			h.mode(mode)
@@ -2505,12 +2505,25 @@ func TestAWSSnapshot(t *testing.T) {
 [ "$1" = --username ] && [ "$2" = "$MEMGRAPH_USER" ] && [ "$3" = --password ] && [ "$4" = "$MEMGRAPH_PASSWORD" ] || exit 71
 [ "$(cat)" = 'CREATE SNAPSHOT;' ] || exit 72
 [ "$STUB_MODE" != snapshot-mg-fail ] || { echo "$MEMGRAPH_PASSWORD" >&2; exit 42; }
+dir=$STUB_DIR/snapshots
 [ "$STUB_MODE" != snapshot-no-new ] || exit 0
-printf 'first' > "$STUB_DIR/snapshots/new_a"
-printf '%01024d' 0 > "$STUB_DIR/snapshots/new_b"
-touch -t 202601010001 "$STUB_DIR/snapshots/new_a"
-touch -t 202601010002 "$STUB_DIR/snapshots/new_b"
-echo 'Snapshot created'
+printf '%01024d' 0 > "$dir/requested"
+printf 'scheduled' > "$dir/scheduled"
+printf 'partial' > "$dir/pending.tmp"
+touch -t 202601010001 "$dir/requested"
+touch -t 202601010002 "$dir/scheduled"
+touch -t 202601010003 "$dir/pending.tmp"
+case "$STUB_MODE" in
+  snapshot-no-path) printf '"path"\n'; exit 0 ;;
+  snapshot-missing) snapshot=missing ;;
+  snapshot-incomplete) snapshot=pending.tmp ;;
+  *) snapshot=requested ;;
+esac
+if [ "${5:-}" = --output-format=csv ]; then
+  printf '"path"\n"""%s/%s"""\n' "$dir" "$snapshot"
+else
+  echo 'Snapshot created'
+fi
 `
 			os.WriteFile(filepath.Join(containerBin, "mgconsole"), []byte(console), 0700)
 			for _, name := range []string{"mkdir", "mktemp", "mv"} {
@@ -2537,10 +2550,19 @@ echo 'Snapshot created'
 				if len(archives) != 0 {
 					t.Fatal("failed snapshot published an archive")
 				}
+				switch mode {
+				case "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete":
+					if !strings.Contains(out, "no completed snapshot found") {
+						t.Fatalf("missing snapshot diagnostic: %s", out)
+					}
+				}
 				return
 			}
-			if len(archives) != 1 || h.count("/var/backups/gkg") == 0 || !strings.Contains(out, "/var/backups/gkg/") {
+			if len(archives) != 1 || h.count("/var/backups/gkg") == 0 {
 				t.Fatal("snapshot archive must be outside the repo under /var/backups/gkg")
+			}
+			if want := "/var/backups/gkg/" + filepath.Base(archives[0]) + "\n"; out != want {
+				t.Fatalf("snapshot output = %q, want %q", out, want)
 			}
 			if !regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z\.tar$`).MatchString(filepath.Base(archives[0])) {
 				t.Fatal("backup filename must be a UTC timestamp")
@@ -2555,8 +2577,8 @@ echo 'Snapshot created'
 			}
 			defer f.Close()
 			header, err := tar.NewReader(f).Next()
-			if err != nil || filepath.Base(header.Name) != "new_b" || header.Size != 1024 {
-				t.Fatal("archive did not select the newest snapshot created by this run")
+			if err != nil || header.Name != "requested" || header.Size != 1024 {
+				t.Fatalf("archive did not contain the snapshot returned by CREATE SNAPSHOT: header=%+v err=%v", header, err)
 			}
 			if h.count(`--username "$MEMGRAPH_USER"`) != 1 || h.count(`--password "$MEMGRAPH_PASSWORD"`) != 1 {
 				t.Fatal("credentials must expand inside the container shell")

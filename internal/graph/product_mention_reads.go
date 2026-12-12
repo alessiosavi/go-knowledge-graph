@@ -27,7 +27,7 @@ const (
 	mentionKeyLimit      = 64
 	mentionTermLimit     = 512
 	mentionQueryBytes    = 16 << 10
-	mentionTokenBytes    = 40 // Memgraph 3.14 drops tokens of this length or longer.
+	mentionTokenBytes    = 40 // Memgraph text indexes drop tokens of this length or longer.
 )
 
 const (
