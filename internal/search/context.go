@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,15 +18,15 @@ import (
 // Coordinator lives for one authorized request. Scope, providers, embedding
 // space and search configuration are immutable across its reads.
 type Coordinator struct {
-	ctx            context.Context
-	store          Store
-	embed          QueryEmbedder
-	scope          graph.Scope
-	futures, reads sync.Map
+	ctx                      context.Context
+	store                    Store
+	embed                    QueryEmbedder
+	scope                    graph.Scope
+	futures, reads, channels sync.Map
 }
 type readKey struct {
-	query, entity string
-	window        graph.DateWindow
+	query, entity, settings string
+	window                  graph.DateWindow
 }
 
 type Evidence struct {
@@ -49,7 +50,22 @@ func (c *Coordinator) Embedding(q string) *QueryEmbedding {
 // Start looks up both channels independently of the catalogue and of one
 // another. Waiting twice, even in concurrent tool calls, does not reread.
 func (c *Coordinator) Start(q, entity string, window graph.DateWindow, opts ...Option) func() Evidence {
-	key := readKey{q, entity, window}
+	var opt options
+	for _, apply := range opts {
+		apply(&opt)
+	}
+	opt.scope, opt.window, opt.contextual = c.scope, window, true
+	var settings strings.Builder
+	for _, key := range slices.Sorted(maps.Keys(opt.legOverrides)) {
+		if opt.legOverrides[key] {
+			settings.WriteByte('+')
+		} else {
+			settings.WriteByte('-')
+		}
+		settings.WriteString(key)
+		settings.WriteByte(0)
+	}
+	key := readKey{q, entity, settings.String(), window}
 	type flight struct {
 		done     chan struct{}
 		evidence Evidence
@@ -59,7 +75,7 @@ func (c *Coordinator) Start(q, entity string, window graph.DateWindow, opts ...O
 	if !reused {
 		go func() {
 			defer close(work.done)
-			work.evidence = c.collect(key, opts)
+			work.evidence = c.collect(key, opt)
 		}()
 	} else {
 		slog.DebugContext(c.ctx, "retrieval reused", "channel", "context")
@@ -68,15 +84,10 @@ func (c *Coordinator) Start(q, entity string, window graph.DateWindow, opts ...O
 	return func() Evidence { <-f.done; return f.evidence }
 }
 
-func (c *Coordinator) collect(k readKey, opts []Option) Evidence {
+func (c *Coordinator) collect(k readKey, opt options) Evidence {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(c.ctx, 350*time.Millisecond)
 	defer cancel()
-	var opt options
-	for _, apply := range opts {
-		apply(&opt)
-	}
-	opt.scope, opt.window, opt.contextual = c.scope, k.window, true
 	type result struct {
 		hits []Hit
 		err  error
@@ -84,19 +95,29 @@ func (c *Coordinator) collect(k readKey, opts []Option) Evidence {
 	}
 	read := func(kind string, limit int) <-chan result {
 		ch := make(chan result, 1)
-		go func() {
+		q := k.query
+		if kind == "entity" {
+			q = k.entity
+		}
+		type channelKey struct {
+			kind, query, settings string
+			window                graph.DateWindow
+		}
+		key := channelKey{kind, q, k.settings, k.window}
+		lookup := sync.OnceValue(func() result {
 			legs := map[string]int{}
-			q := k.query
-			if kind == "entity" {
-				q = k.entity
-			}
 			var emb QueryEmbedder
 			if future := c.Embedding(q); future != nil {
 				emb = future
 			}
 			hits, err := Query(ctx, c.store, emb, q, kind, limit, func(o *options) { *o = opt; o.observeLeg = func(key string, n int) { legs[key] = n } })
-			ch <- result{hits, err, legs}
-		}()
+			return result{hits, err, legs}
+		})
+		current, reused := c.channels.LoadOrStore(key, lookup)
+		if reused {
+			slog.DebugContext(ctx, "retrieval reused", "channel", kind)
+		}
+		go func() { ch <- current.(func() result)() }()
 		return ch
 	}
 	passages, entities := read("chunk", 20), read("entity", 10)

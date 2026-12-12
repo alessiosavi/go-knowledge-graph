@@ -289,13 +289,16 @@ func (s *seenIndex) record(tool string, result any) {
 				continue
 			}
 			for _, product := range *chunk.Products {
-				if p := s.pending[product.ProductID]; p != nil && !product.OutsideReturnedText && slices.Contains(product.Via, "code") {
+				if product.OutsideReturnedText {
+					continue
+				}
+				if p := s.pending[product.ProductID]; p != nil && slices.Contains(product.Via, "code") {
 					p.corroborated = true
 				}
 				s.addProduct(product.ID, product.ProductID)
 				// Keep independently returned links in either tool order.
 				// buildMarkedAnswer emits them only for verified cards.
-				s.addLink(chunk.ID, Link{ProductID: product.ProductID, Via: product.Via, OutsideReturnedText: product.OutsideReturnedText})
+				s.addLink(chunk.ID, Link{ProductID: product.ProductID, Via: product.Via})
 			}
 		}
 	}

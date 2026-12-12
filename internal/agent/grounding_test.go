@@ -322,3 +322,22 @@ func TestLegacySpecificationNeedsMatchingProduct(t *testing.T) {
 		}
 	}
 }
+
+func TestIndependentPassageReuseAcrossEntityQueries(t *testing.T) {
+	st := terminologyStore()
+	s := &Server{store: st}
+	ctx := s.evidenceContext(withDomain(t.Context(), "catalog"), "Anello rosso", nil)
+	for _, arg := range []string{
+		`{"query":"one","kind":"entity"}`,
+		`{"query":"two","kind":"entity"}`,
+		`{"query":"two","kind":"entity","since":"2024-01-01"}`,
+	} {
+		got, err := s.toolSearch(ctx, json.RawMessage(arg))
+		if err != nil || len(got.(searchOut).Context) == 0 {
+			t.Fatal(err)
+		}
+	}
+	if n := st.chunkRead.Load(); n != 2 {
+		t.Fatalf("passage reads=%d, want one per date window", n)
+	}
+}

@@ -113,6 +113,13 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 			}
 		}
 		for i, h := range out {
+			if h.Provenance != nil {
+				// A question can share lexical rows across entity searches.
+				// Keep relationship enrichment local to this expansion.
+				proof := *h.Provenance
+				proof.Relations = slices.Clone(proof.Relations)
+				out[i].Provenance = &proof
+			}
 			for _, edge := range edges {
 				if h.ID != edge.Passage.ID {
 					continue
