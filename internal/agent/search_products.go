@@ -24,7 +24,7 @@ func (s *Server) searchProductHits(ctx context.Context, query, domain string, li
 	results := make(chan result, 1)
 	go func() {
 		var r result
-		if st, ok := s.store.(search.ProductNames); ok && s.cfg.Discovery.WordLists != "" {
+		if st, ok := s.store.(search.ProductNames); ok {
 			r.discovery, r.err = st.DiscoverProducts(ctx, query, domain, limit)
 		} else {
 			var products []graph.Product
@@ -71,24 +71,28 @@ func productSuggestionHit(h graph.ProductSuggestion) searchHitOut {
 
 const nameGuidance = "Name suggestions are unverified. Open get_product before citing. For ambiguous terms keep the ordinary interpretation and require independent context or a matching code from get_chunks. Ask for clarification if unsure."
 
-func (out *searchOut) mergeNames(d graph.ProductDiscovery, limit int) {
-	base := slices.Clone(d.Base)
-	previous := map[string]searchHitOut{}
+func (out *searchOut) suggest(query string, candidates []graph.ProductSuggestion) {
+	ids := make([]string, len(out.Hits))
 	for i, h := range out.Hits {
-		previous[h.ID] = h
-		if i >= len(d.Base) {
-			base = append(base, graph.ProductSuggestion{Product: graph.Product{ID: h.ID}, Match: "meaning"})
+		ids[i] = h.ID
+		if h.Match == "code" {
+			continue
+		}
+		for _, candidate := range candidates {
+			if candidate.Product.ID == h.ID && h.Match == "meaning" {
+				out.Hits[i].NameSpan = candidate.Span
+				out.Hits[i].NameReason = candidate.Match
+				out.Hits[i].Ambiguous = true
+				out.NameGuidance = nameGuidance
+			}
 		}
 	}
-	out.Hits = out.Hits[:0]
-	for _, h := range graph.MergeProductNames(base, d.Names, limit) {
-		hit := productSuggestionHit(h)
-		if hit.Match == "name" {
+	if extra, ok := graph.AdditionalName(query, candidates, ids); ok {
+		hit := productSuggestionHit(extra)
+		if size, err := searchHitSize(hit); err == nil && size <= 4096 {
+			out.Suggestions = []searchHitOut{hit}
 			out.NameGuidance = nameGuidance
-		} else {
-			hit = previous[hit.ID]
 		}
-		out.Hits = append(out.Hits, hit)
 	}
 }
 
@@ -315,7 +319,7 @@ func (s *Server) productResults(ctx context.Context, query, domain, kind string,
 			}
 		}
 		if len(discovery.Names) > 0 {
-			out.mergeNames(discovery, productLimit)
+			out.suggest(query, discovery.Names)
 		}
 		if err := ctx.Err(); err != nil {
 			return out, err

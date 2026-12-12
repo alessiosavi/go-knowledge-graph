@@ -240,3 +240,24 @@ func TestCallerFormatAndStreamingCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinaryWordAndProductInterpretation(t *testing.T) {
+	st := &discoveryStore{}
+	st.chunks = []graph.ChunkSearchRow{{ID: "ordinary", DocID: "dictionary", Domain: "shop", Text: "Stone is a solid material."}}
+	s := &Server{store: st}
+	ctx := s.evidenceContext(withDomain(t.Context(), "shop"), "stone", nil)
+	v, err := s.toolSearch(ctx, json.RawMessage(`{"query":"stone","kind":"product"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := v.(searchOut)
+	if len(out.Suggestions) != 1 || len(out.Hits) != 1 || len(out.Context) != 1 {
+		t.Fatal(out)
+	}
+	e := evidenceFor(ctx)
+	e.visible = []visibleTool{{"search", out}}
+	answer := e.validate(ctx, "Sto-Ne [[shop.com:2]]", true)
+	if strings.Contains(answer, "Sto-Ne") || !strings.Contains(answer, "solid material") {
+		t.Fatal(answer)
+	}
+}

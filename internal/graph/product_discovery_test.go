@@ -3,9 +3,7 @@ package graph
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
+
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,16 +20,15 @@ func TestProductDiscovery(t *testing.T) {
 	} {
 		idx.addProductSearchRow(p, &budget)
 	}
-	lex := &nameVocabulary{words: map[string]bool{"stone": true, "kit": true, "crystol": true}}
-	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, lex, 1<<20)
+	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, true, 1<<20)
 	for _, tc := range []struct {
 		q, id, kind string
 		amb         bool
 	}{
-		{"crystelkit", "one", "separator", false},
-		{"crystle", "one", "edit", false},
+		{"crystelkit", "one", "separator", true},
+		{"crystle", "one", "edit", true},
 		{"stone", "ambiguous", "separator", true},
-		{"crystol", "", "", false}, {"crystel43", "", "", false}, {"kit", "", "", false},
+		{"crystol", "one", "edit", true}, {"crystel43", "", "", false}, {"kit", "", "", false},
 	} {
 		got, err := idx.discover(t.Context(), tc.q, "a", 5)
 		if err != nil || got.Partial {
@@ -55,7 +52,7 @@ func TestProductDiscovery(t *testing.T) {
 			t.Fatal("optional timeout lost exact match", got, err)
 		}
 	})
-	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, lex, 1)
+	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, true, 1)
 	got, err := idx.discover(t.Context(), "crystel kit", "a", 5)
 	if err != nil || !got.Partial || len(got.Base) != 1 || got.Base[0].Match != "exact" {
 		t.Fatal(got, err)
@@ -69,7 +66,6 @@ func TestProductDiscovery(t *testing.T) {
 
 func TestDiscoveryCatalogueRefresh(t *testing.T) {
 	f := newPushFixtureWithFeature(t, "catalogue_code")
-	f.store.vocabulary = &nameVocabulary{words: map[string]bool{"kit": true}}
 	f.snapshot(pushA, 1, "imported", pushRecord(pushOne, "Lunaris Kit", "null", `{"scalar":"AA12345"}`))
 	d, err := f.store.DiscoverProducts(t.Context(), "Lunairs", "", 5)
 	if err != nil || len(d.Names) != 1 {
@@ -121,24 +117,35 @@ func TestNameModelSuffix(t *testing.T) {
 	}
 }
 
-func TestNameWordLists(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "words")
-	if _, err := loadNameVocabulary(path, "it"); !os.IsNotExist(err) {
-		t.Fatalf("missing dictionary: %v", err)
-	}
-	for _, input := range []string{" \n", "ordinary\n" + strings.Repeat("x", 1<<16)} {
-		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
-			t.Fatal(err)
+func TestUnknownSpellingWithoutDictionary(t *testing.T) {
+	index := ProductLinkIndex{}
+	budget := productLinkBudget{maxRows: 100}
+	index.addProductSearchRow(Product{ID: "first", Domain: "a", Title: "Lunaris Kit", Brand: "Qopal"}, &budget)
+	index.searchRows[0].aliases = [][]string{{"orbital"}}
+	index.addProductSearchRow(Product{ID: "foreign", Domain: "b", Title: "Lunairs"}, &budget)
+	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 1<<20)
+	for _, q := range []string{"Lunairs", "Qopla", "Oribtal"} {
+		d, err := index.discover(t.Context(), q, "a", 3)
+		if err != nil || len(d.Names) != 1 || d.Names[0].Product.ID != "first" || !d.Names[0].Ambiguous {
+			t.Fatal(q, d, err)
 		}
-		if v, err := loadNameVocabulary(path, "it"); err == nil || v != nil {
-			t.Fatal("empty or incomplete dictionary accepted")
+	}
+}
+func TestExactCodeAndNumericSuffixPreservation(t *testing.T) {
+	index := ProductLinkIndex{}
+	p := Product{ID: "first", Domain: "a", Title: "Lunaris 123"}
+	budget := productLinkBudget{maxRows: 50}
+	index.addProductSearchRow(p, &budget)
+	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 1<<20)
+	index.code = BuildProductMentionIndex([]ProductIdentifierObservation{{Product: p, Feature: "catalogue_code", ValueFold: new("LX12345")}})
+	d, err := index.discover(t.Context(), "LX12345", "a", 5)
+	if err != nil || len(d.Base) != 1 || d.Base[0].Match != "code" {
+		t.Fatal(d, err)
+	}
+	for _, q := range []string{"LX12354", "Lunairs 124", "Lunaris124"} {
+		d, err := index.discover(t.Context(), q, "a", 5)
+		if err != nil || len(d.Names) != 0 {
+			t.Fatal(q, d, err)
 		}
-	}
-	if err := os.WriteFile(path, []byte("Caffè 1024\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	v, err := loadNameVocabulary(path, "it")
-	if err != nil || !v.italian || !v.ordinary("caffe") || v.ordinary("1024") {
-		t.Fatal(v, err)
 	}
 }

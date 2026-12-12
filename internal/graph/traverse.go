@@ -430,7 +430,7 @@ LIMIT $limit`,
 		return nil, fmt.Errorf("graph: entity text search: %w", err)
 	}
 	rows := entitySearchRows(recs)
-	if s.vocabulary != nil && limit > 0 {
+	if limit > 0 {
 		rows = s.expandEntityNames(ctx, original, scope, rows, limit)
 	}
 	return rows, ctx.Err()

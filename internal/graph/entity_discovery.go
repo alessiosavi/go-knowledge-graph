@@ -76,7 +76,7 @@ func (s *Store) entityNameSnapshot(ctx context.Context) (snapshot *entityNames) 
 		fields = append(fields, namedFields{domain: l.domain, primary: words})
 		v.labels = append(v.labels, l)
 	}
-	v.indexes = indexNames(ctx, len(fields), func(i int) namedFields { return fields[i] }, s.vocabulary, 24<<20)
+	v.indexes = indexNames(ctx, len(fields), func(i int) namedFields { return fields[i] }, true, 24<<20)
 	if ctx.Err() != nil {
 		return nil
 	}

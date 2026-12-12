@@ -246,7 +246,10 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 				return err
 			}
 		}
-		return txLoadProductLinkOwners(ctx, tx, token.stores, index, linkLimit)
+		if err := txLoadProductLinkOwners(ctx, tx, token.stores, index, linkLimit); err != nil {
+			return err
+		}
+		return index.loadNameFields(ctx, tx, token)
 	})
 	if err != nil {
 		return productLinkSnapshot{}, err
@@ -258,8 +261,9 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 			return productLinkSnapshot{}, err
 		}
 	}
-	index.discovery = buildNameIndexes(ctx, index.searchRows, s.vocabulary, 32<<20)
-	slog.DebugContext(ctx, "built product link index", "page_ambiguous", index.pageAmbiguous)
+	start := time.Now()
+	index.discovery = buildNameIndexes(ctx, index.searchRows, true, 32<<20)
+	slog.DebugContext(ctx, "built product link index", "page_ambiguous", index.pageAmbiguous, "name_build", time.Since(start), "partitions", len(index.discovery), "fields_partial", index.fieldsPartial)
 	if index.codeErr != nil || index.urlOff || index.pageOff || index.productsOff || index.searchOff {
 		slog.WarnContext(ctx, "product link index cap reached",
 			"code", index.codeErr, "url_off", index.urlOff, "page_off", index.pageOff,

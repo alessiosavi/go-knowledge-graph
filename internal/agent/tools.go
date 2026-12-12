@@ -49,6 +49,7 @@ type searchHitOut struct {
 }
 
 type searchOut struct {
+	Suggestions      []searchHitOut `json:"suggestions,omitempty"`
 	independent      bool
 	Context          []searchHitOut `json:"context,omitempty"`
 	Entities         []searchHitOut `json:"entities,omitempty"`
@@ -181,7 +182,7 @@ const (
 func toolDefs(names bool) []toolDef {
 	nameHelp := ""
 	if names {
-		nameHelp = " Catalogue hits can also carry match=code or match=name with name_reason (separator, edit or phonetic), name_span and ambiguous. Follow name_guidance. names_partial means the candidate search was incomplete."
+		nameHelp = " Exact codes carry match=code. A separate suggestions list carries unverified name_reason, name_span and ambiguous. Follow name_guidance. names_partial means the candidate search was incomplete."
 	}
 	return []toolDef{
 		functionTool("search",

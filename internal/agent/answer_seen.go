@@ -188,11 +188,11 @@ func (s *seenIndex) record(tool string, result any) {
 	case searchOut:
 		s.covered = s.covered || out.independent
 		s.incomplete = s.incomplete || out.Incomplete
-		for _, hit := range slices.Concat(out.Hits, out.Catalogue, out.Context) {
+		for _, hit := range slices.Concat(out.Hits, out.Catalogue, out.Context, out.Suggestions) {
 			s.evidenceHit(hit)
 			switch hit.Kind {
 			case "product":
-				if hit.Match == "name" {
+				if hit.Match == "name" || hit.Ambiguous {
 					// A suggestion alone must never enter graph ID, variant, prefix
 					// recovery, or persisted conversation evidence maps.
 					if hit.ProductID != "" {

@@ -63,7 +63,7 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		}
 		out.Base = append(out.Base, ProductSuggestion{Product: p, Match: match})
 	}
-	out.Partial = index.codeErr != nil || index.discovery == nil
+	out.Partial = index.fieldsPartial || index.codeErr != nil || index.discovery == nil
 	// Keep completed title and code hits when spelling work runs out of
 	// time. Leave the caller room to merge and return those results.
 	budget := 50 * time.Millisecond
@@ -79,7 +79,16 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		domains = slices.Sorted(maps.Keys(index.discovery))
 	}
 	for _, d := range domains {
-		if idx := index.discovery[d]; idx != nil && !idx.match(names, words, hits, &remaining) {
+		idx, ok := index.discovery[d]
+		if !ok {
+			continue
+		}
+		if idx == nil {
+			out.Partial = true
+			continue
+		}
+		out.Partial = out.Partial || idx.partial
+		if !idx.match(names, words, hits, &remaining) {
 			out.Partial = true
 			return out, ctx.Err()
 		}
@@ -91,7 +100,7 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 	})
 	for _, h := range ranked {
 		row := index.searchRows[h.row]
-		if h.reason != "separator" && conflictsWithSuffix(words, h.span, row.title) {
+		if numericConflict(words, h.span, row) || h.reason != "separator" && conflictsWithSuffix(words, h.span, row.title) {
 			continue
 		}
 		out.Names = append(out.Names, ProductSuggestion{Product: row.product, Match: h.reason, Span: h.span, strength: h.rank, Ambiguous: h.ambiguous})
@@ -100,6 +109,19 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		}
 	}
 	return out, ctx.Err()
+}
+
+func numericConflict(words []string, span string, row searchableProduct) bool {
+	for _, word := range words {
+		if nameDigits(word) == "" || slices.Contains(strings.Fields(span), word) {
+			continue
+		}
+		if slices.Contains(row.title, word) || slices.ContainsFunc(row.aliases, func(words []string) bool { return slices.Contains(words, word) }) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // An explicit model suffix is stronger than edit distance. A single letter
@@ -115,7 +137,12 @@ func conflictsWithSuffix(query []string, span string, title []string) bool {
 	if !strings.Contains(productSearchPhrase(query), " "+span+" ") {
 		return false
 	}
-	return !slices.ContainsFunc(title, func(w string) bool { return len(w) <= 2 && strings.HasPrefix(w, suffix) })
+	return !slices.ContainsFunc(title, func(w string) bool {
+		if nameDigits(suffix) != "" {
+			return w == suffix || strings.HasSuffix(w, suffix) && nameDigits(w) == nameDigits(suffix)
+		}
+		return len(w) <= 2 && strings.HasPrefix(w, suffix)
+	})
 }
 
 // MergeProductNames interleaves a bounded number of suggestions with the
@@ -170,4 +197,28 @@ func MergeProductNames(base, names []ProductSuggestion, limit int) []ProductSugg
 		add(h)
 	}
 	return ordered
+}
+
+// AdditionalName selects one independent suggestion after the ordinary prefix.
+// Its coverage is a discovery constraint only, never proof of identity.
+func AdditionalName(q string, names []ProductSuggestion, ordinary []string) (ProductSuggestion, bool) {
+	words := ProductSearchTokens(FoldProductSearchText(q))
+	for _, h := range names {
+		p := h.Product
+		if slices.Contains(ordinary, p.ID) {
+			continue
+		}
+		tokens := ProductSearchTokens(FoldProductSearchText(strings.Join([]string{h.Span, p.Title, p.Brand, p.Category, p.Subcategory}, " ")))
+		covered := 0
+		for _, w := range words {
+			if slices.Contains(tokens, w) {
+				covered++
+			}
+		}
+		if covered > 0 && covered*2 >= len(words) {
+			h.Ambiguous = true
+			return h, true
+		}
+	}
+	return ProductSuggestion{}, false
 }

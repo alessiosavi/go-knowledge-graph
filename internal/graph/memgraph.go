@@ -29,12 +29,12 @@ type Store struct {
 	// unique-constraint violation the driver does not retry. Multiple
 	// processes against one database are out of scope for v0 (one gkg
 	// process owns the store).
-	mu                  sync.Mutex
-	chunkInputRevision  uint64 // guarded by mu
-	writeLockWait       func(time.Duration)
-	productLinks        productLinkCache
-	entityNames         entityNameCache
-	vocabulary          *nameVocabulary
+	mu                 sync.Mutex
+	chunkInputRevision uint64 // guarded by mu
+	writeLockWait      func(time.Duration)
+	productLinks       productLinkCache
+	entityNames        entityNameCache
+
 	productTextFloor    float64
 	productTextCoverage productTextCoverageCache
 	chunkVectors        chunkVectorRuntime
@@ -51,10 +51,6 @@ func (s *Store) SetWriteLockWaitObserver(observe func(time.Duration)) {
 // Open connects to Memgraph over Bolt and verifies connectivity and
 // credentials before returning, so misconfiguration fails fast at startup.
 func Open(ctx context.Context, cfg config.Config) (*Store, error) {
-	vocabulary, err := loadNameVocabulary(cfg.Discovery.WordLists, cfg.Discovery.Locale)
-	if err != nil {
-		return nil, fmt.Errorf("graph: load name vocabulary: %w", err)
-	}
 	auth := neo4j.NoAuth()
 	if cfg.Memgraph.User != "" || cfg.Memgraph.Password != "" {
 		auth = neo4j.BasicAuth(cfg.Memgraph.User, cfg.Memgraph.Password, "")
@@ -72,8 +68,8 @@ func Open(ctx context.Context, cfg config.Config) (*Store, error) {
 		return nil, fmt.Errorf("graph: connect %s: %w", cfg.Memgraph.URI, err)
 	}
 	return &Store{
-		driver:           drv,
-		vocabulary:       vocabulary,
+		driver: drv,
+
 		evidenceMode:     cfg.Facts.EvidenceMode,
 		confirmFacts:     cfg.Facts.RequireConfirmation,
 		productTextFloor: cfg.ProductText.SimilarityFloor(),
