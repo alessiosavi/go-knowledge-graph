@@ -9,7 +9,6 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
-	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 // Excerpt is the text of a passage returned by a tool.
@@ -52,6 +51,7 @@ type seenIndex struct {
 	exact, confirmedNames      map[string]bool
 	covered, incomplete, risky bool
 	question                   []string
+	rawQuestion                string
 	reference                  string
 	referenceTitle             []string
 	pending                    map[string]*nameEvidence
@@ -184,6 +184,40 @@ func (s *seenIndex) addLink(chunkID string, link Link) {
 	s.links[chunkID] = append(s.links[chunkID], link)
 }
 
+func (s *seenIndex) recordProductContext(tool string, c productContext) {
+	if c.independent || c.Incomplete {
+		s.record(tool, searchOut{Context: c.Context, independent: c.independent, Incomplete: c.Incomplete})
+	}
+}
+
+// Use the catalogue's exact fold after finding candidate windows. Mention
+// matching alone ignores punctuation that can distinguish two identifiers.
+func (s *seenIndex) matchesIdentifier(features []graph.ProductEvidence) bool {
+	keys := make(map[string]bool)
+	for _, f := range features {
+		if f.Feature.Kind != "code" || f.Conflict || f.ReleaseID == "" {
+			continue
+		}
+		values := f.Items
+		if len(values) == 0 {
+			values = []string{f.Raw}
+		}
+		for _, value := range values {
+			keys[productobs.Fold("code", value)] = true
+		}
+	}
+	windows := make(map[string]bool, len(keys))
+	for value := range keys {
+		windows[productobs.CodeKey(value)] = true
+	}
+	for _, m := range productobs.MatchCodes(s.rawQuestion, windows) {
+		if keys[productobs.Fold("code", m.Text)] {
+			return true
+		}
+	}
+	return false
+}
+
 // record indexes typed entries after fitting and the verified variant that resolved a product lookup.
 func (s *seenIndex) record(tool string, result any) {
 	switch out := result.(type) {
@@ -259,12 +293,22 @@ func (s *seenIndex) record(tool string, result any) {
 				}
 			}
 		}
-	case graph.ProductSearchResult:
+	case featureProductsOut:
+		s.recordProductContext(tool, out.productContext)
 		for _, hit := range out.Hits {
-			s.addProduct(hit.Product.ID, hit.Product.ProductID)
+			id := hit.Product.ProductID
+			if id != "" && len(out.Hits) == 1 && !out.continuation && out.Cursor == "" && !hit.EvidenceTruncated && s.matchesIdentifier(hit.Evidence) {
+				s.exact[id] = true
+				if pending := s.pending[id]; pending != nil {
+					pending.corroborated = true
+				}
+			}
+			s.addProduct(hit.Product.ID, id)
 		}
-	case search.ProductQueryResult:
+	case meaningProductsOut:
+		s.recordProductContext(tool, out.productContext)
 		for _, hit := range out.Hits {
+			s.risky = true
 			s.addProduct(hit.ID, hit.ProductID)
 			for _, match := range hit.Matched {
 				s.addProductText(hit.ProductID, answerCardText{
@@ -273,9 +317,7 @@ func (s *seenIndex) record(tool string, result any) {
 			}
 		}
 	case productDetailOut:
-		if out.independent || out.Incomplete {
-			s.record(tool, searchOut{Context: out.Context, independent: out.independent, Incomplete: out.Incomplete})
-		}
+		s.recordProductContext(tool, out.productContext)
 		if out.ProductID == "" {
 			return
 		}

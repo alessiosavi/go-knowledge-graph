@@ -19,6 +19,7 @@ type requestEvidence struct {
 	visible       []visibleTool
 	clipped       bool
 	searchPlanned bool // Set before launching any workers in the batch.
+	findPlanned   bool
 	jsonOutput    bool
 	seen          *seenIndex
 	coordinator   *search.Coordinator
@@ -37,7 +38,8 @@ func (s *Server) evidenceContext(ctx context.Context, question string, answer *a
 	if answer != nil {
 		e.seen = answer.Seen
 	}
-	e.seen.question = graph.ProductSearchTokens(graph.FoldProductSearchText(question))
+	e.seen.question = terms(question)
+	e.seen.rawQuestion = question
 	e.resolved = sync.OnceValue(func() string {
 		if answer == nil {
 			return question
@@ -87,7 +89,7 @@ func contextHit(h search.Hit) searchHitOut {
 // Context is accounted for in the serialized frame before fitting any
 // products. Do not truncate a JSON string or expose an omitted source.
 func (out *searchOut) addContext(hits []search.Hit) {
-	remaining := 4096 - 2
+	remaining := passageBytes - 2
 	for _, h := range hits {
 		if len(out.Context) == 3 {
 			break
@@ -109,22 +111,38 @@ func (out *searchOut) addContext(hits []search.Hit) {
 	}
 }
 
-// A known card may be opened without a search. Attach independent evidence
-// to the same visible tool result, under the same deadline and byte budget.
-// Never broaden a search's date window with a second, unfiltered read.
-func directProductEvidence(ctx context.Context, product graph.Product) searchOut {
-	e := evidenceFor(ctx)
-	if e == nil || e.searchPlanned || product.ProductID == "" {
-		return searchOut{}
-	}
+const passageBytes = 4096
+
+// Product tools share the same independent read. A scheduled search owns
+// its date window, so never supplement that search with unfiltered data.
+type productContext struct {
+	Context     []searchHitOut `json:"context,omitempty"`
+	Incomplete  bool           `json:"incomplete,omitempty"`
+	independent bool
+}
+
+func (e *requestEvidence) startProductContext(ctx context.Context) func() productContext {
 	q := e.resolved()
-	if e.seen.reference != product.ProductID && !containsWords(e.seen.question, terms(product.Title)) {
-		return searchOut{}
+	wait := e.coordinator.Start(q, q, graph.DateWindow{}, evalSearchOptions(ctx, nil)...)
+	return func() productContext {
+		main := wait()
+		var out searchOut
+		out.addContext(main.Passages)
+		return productContext{Context: out.Context, independent: true, Incomplete: main.Incomplete}
 	}
-	main := e.coordinator.Start(q, q, graph.DateWindow{}, evalSearchOptions(ctx, nil)...)()
-	out := searchOut{independent: true, Incomplete: main.Incomplete}
-	out.addContext(main.Passages)
-	return out
+}
+
+// A known card can also be opened without a search.
+func directProductEvidence(ctx context.Context, product graph.Product) productContext {
+	e := evidenceFor(ctx)
+	if e == nil || e.searchPlanned || e.findPlanned || product.ProductID == "" {
+		return productContext{}
+	}
+	e.resolved()
+	if e.seen.reference != product.ProductID && !containsWords(e.seen.question, terms(product.Title)) {
+		return productContext{}
+	}
+	return e.startProductContext(ctx)()
 }
 
 func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, kind string, limit, slots int, w graph.DateWindow) (any, error) {

@@ -29,9 +29,7 @@ var errProductToolBudget = errors.New("product tool metadata exceeds the agent r
 
 type productDetailOut struct {
 	graph.ProductDetailWithMentions
-	Context           []searchHitOut `json:"context,omitempty"`
-	Incomplete        bool           `json:"incomplete,omitempty"`
-	independent       bool
+	productContext
 	FeaturesOmitted   int `json:"features_omitted,omitempty"`
 	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
 	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
@@ -131,9 +129,7 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		mentions := firstMention + max(0, remaining-extraPages)
 		out := productDetailOut{
 			ProductDetailWithMentions: detail,
-			Context:                   evidence.Context,
-			Incomplete:                evidence.Incomplete,
-			independent:               evidence.independent,
+			productContext:            evidence,
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,
@@ -162,7 +158,7 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 	if errors.Is(err, errProductToolBudget) && len(evidence.Context) > 0 {
 		// A large mandatory card frame can crowd out the entire supplement.
 		// Preserve the card, but do not grant coverage from hidden passages.
-		evidence = searchOut{Incomplete: true}
+		evidence = productContext{Incomplete: true}
 		out, err = fitProductResult(count, prefix)
 	}
 	if err != nil || len(out.Variants) == variantCount {
@@ -174,6 +170,17 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		out.VariantsTruncated = 0
 	}
 	return out, err
+}
+
+type featureProductsOut struct {
+	graph.ProductSearchResult
+	productContext
+	continuation bool
+}
+
+type meaningProductsOut struct {
+	search.ProductQueryResult
+	productContext
 }
 
 func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -189,26 +196,38 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 	if args.Name != nil {
 		return nil, argerr.New("use search with kind product for catalogue names")
 	}
-	if args.MeaningQuery() != "" {
-		out, err := search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
+	budget := agentResultBudget
+	finish := func() productContext { return productContext{} }
+	if e := evidenceFor(ctx); e != nil && !e.searchPlanned {
+		finish = e.startProductContext(ctx)
+		// Respect the store's cursor when reserving passage and JSON space.
+		budget -= passageBytes + 64
+	}
+	if query := args.MeaningQuery(); query != "" {
+		embedder := s.emb
+		if e := evidenceFor(ctx); e != nil && embedder != nil {
+			embedder = e.coordinator.Embedding(query)
+		}
+		out, err := search.FindProductsQuery(ctx, s.store, embedder, s.cfg.ProductText, args)
+		evidence := finish()
 		if errors.Is(err, graph.ErrProductReadInput) {
 			err = argerr.Wrap(err)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return fitProductQueryResult(out)
+		return fitProductQueryResult(meaningProductsOut{out, evidence})
 	}
 	limit := productSearchDefaultLimit
 	if args.Limit != nil && *args.Limit > 0 {
 		limit = min(*args.Limit, productSearchMaxLimit)
 	}
 	args.Limit = &limit
-	out, err := s.store.FindProductsBudget(ctx, args, agentResultBudget)
+	out, err := s.store.FindProductsBudget(ctx, args, budget)
 	if errors.Is(err, graph.ErrProductReadInput) {
 		return nil, argerr.Wrap(err)
 	}
-	return out, err
+	return featureProductsOut{out, finish(), args.Cursor != ""}, err
 }
 
 func productToolDomain(scope graph.Scope, domain string) (string, error) {
@@ -221,7 +240,7 @@ func productToolDomain(scope graph.Scope, domain string) (string, error) {
 	return domain, nil
 }
 
-func fitProductQueryResult(out search.ProductQueryResult) (search.ProductQueryResult, error) {
+func fitProductQueryResult(out meaningProductsOut) (meaningProductsOut, error) {
 	out.Hits = slices.Clone(out.Hits)
 	for i := range out.Hits {
 		hit := &out.Hits[i]
@@ -244,7 +263,7 @@ func fitProductQueryResult(out search.ProductQueryResult) (search.ProductQueryRe
 		out.Hits[i].Title = ""
 		out.Hits[i].Brand = ""
 	}
-	return fitProductResult(len(out.Hits), func(n int) search.ProductQueryResult {
+	return fitProductResult(len(out.Hits), func(n int) meaningProductsOut {
 		page := out
 		page.Hits = out.Hits[:n]
 		return page

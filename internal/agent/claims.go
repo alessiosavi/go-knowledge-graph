@@ -66,7 +66,7 @@ func (e *requestEvidence) commitVisible() {
 	for _, item := range e.visible {
 		if item.result != nil {
 			e.seen.record(item.name, item.result)
-		} else if item.name == "search" {
+		} else if item.name == "search" || item.name == "find_products" {
 			failedSearch = true
 		}
 	}

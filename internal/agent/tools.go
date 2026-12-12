@@ -410,6 +410,10 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	req.ProductsLimit = limit
+	if e := evidenceFor(ctx); e != nil {
+		// A conversation may request a known document without a search.
+		e.resolved()
+	}
 	return chunkread.Read(ctx, s.store, req)
 }
 

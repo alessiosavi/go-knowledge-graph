@@ -41,7 +41,10 @@ deployment option is required.
   revalidated reference includes independent passages in the same tool
   result. A search already scheduled in the same or a prior round supplies
   coverage under its own date window. Conversation history cannot supply
-  a new attribute.
+  a new attribute. The same independent read accompanies feature and
+  meaning searches. A single complete result for a released identifier
+  can establish the code asked about. A partial page, conflicting field,
+  or similarity hit cannot. The product still needs a visible open.
 - Rank complete normalized expressions over nearby ordered words, then
   contextual and fused matches. A shared multiword span can nominate an
   excerpt in a longer question. It cannot verify a product association.

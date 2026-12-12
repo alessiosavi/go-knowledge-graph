@@ -562,6 +562,7 @@ func TestReferenceDocumentFollowUp(t *testing.T) {
 		want                bool
 	}{
 		{"open only", "get_product", "Lamp A weighs 120 g.", []string{lampA}, true},
+		{"chunk only", "get_chunks", "Lamp A weighs 120 g.", []string{lampA}, true},
 		{"search", "search", "Lamp A weighs 120 g.", []string{lampA}, true},
 		{"other record", "get_product", "Lamp B weighs 180 g.", []string{lampA}, false},
 		{"repeated title", "get_product", "Lamp A", []string{lampA}, false},
@@ -576,6 +577,8 @@ func TestReferenceDocumentFollowUp(t *testing.T) {
 			args := `{"id":"a"}`
 			if tc.tool == "search" {
 				args = lampSearch
+			} else if tc.tool == "get_chunks" {
+				args = `{"ids":["chunk-a"],"with_products":false}`
 			}
 			s, stub := newAnswerHTTPServer(t, st, 3, toolCallReply("read", tc.tool, args), contentReply(`{"evidence_sections":[{"kind":"excerpt","sources":["chunk-a"]}]}`))
 			r := performAnswerJourney(t, s, answerJSON(t, AnswerRequest{Domain: "catalog", Question: "How heavy is it?", Context: &AnswerContext{ProductIDs: tc.ids, History: []HistoryTurn{{Role: "assistant", Text: "Lamp A weighs 999 kg."}}}}))
@@ -619,5 +622,104 @@ func TestDirectEvidenceCardBudget(t *testing.T) {
 	e.commitVisible()
 	if e.seen.covered || e.seen.Chunk("fresh") || !e.seen.incomplete || len(e.seen.opened) != 1 {
 		t.Fatal("omitted supplement granted coverage or discarded the visible record")
+	}
+}
+
+func TestFindProductsIdentifierEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, kind string
+		want             bool
+	}{
+		{"released code", "AB12345", "code", true},
+		{"spacing and case", "ab 12345", "code", true},
+		{"wrong suffix", "AB123456", "code", false},
+		{"prefix", "AB1234", "code", false},
+		{"different punctuation", "AB-12345", "code", false},
+		{"ordinary feature", "AB12345", "enum", false},
+		{"conflict", "AB12345", "code", false},
+		{"unreleased", "AB12345", "code", false},
+		{"ambiguous", "AB12345", "code", false},
+		{"next page", "AB12345", "code", false},
+		{"previous page", "AB12345", "code", false},
+		{"clipped evidence", "AB12345", "code", false},
+		{"unopened", "AB12345", "code", false},
+		{"failed passage read", "AB12345", "code", false},
+	} {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/structured=%t", tc.name, structured), func(t *testing.T) {
+				st := answerJourneyStore()
+				// Keep the human title distinct from the stub graph ID "a".
+				card := st.cards.Cards[lampA]
+				card.Title = "Amber Lamp"
+				st.cards.Cards[lampA] = card
+				st.detail.Title = card.Title
+				st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", DocID: "doc-a", Domain: "catalog", Text: "Assembly instructions for desk lamps."}}
+				code := answerEvidence("catalogue_code", tc.code)
+				code.Feature.Kind = tc.kind
+				code.Conflict = tc.name == "conflict"
+				if tc.name == "unreleased" {
+					code.ReleaseID = ""
+				}
+				st.found.Hits = []graph.ProductHit{{Product: st.detail.Product, Evidence: []graph.ProductEvidence{code}}}
+				if tc.name == "ambiguous" {
+					st.found.Hits = append(st.found.Hits, graph.ProductHit{Product: st.cards.Cards[lampB].Product, Evidence: []graph.ProductEvidence{code}})
+				}
+				if tc.name == "next page" {
+					st.found.Cursor = "more"
+				}
+				args := `{"feature":"catalogue_code","value":"AB12345"}`
+				if tc.name == "previous page" {
+					args = `{"feature":"catalogue_code","value":"AB12345","cursor":"prior"}`
+				}
+				st.found.Hits[0].EvidenceTruncated = tc.name == "clipped evidence"
+				replies := []stubResponse{toolCallReply("find", "find_products", args)}
+				if tc.name != "unopened" {
+					replies = append(replies, toolCallReply("open", "get_product", `{"id":"a"}`))
+				}
+				replies = append(replies, contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"},{"kind":"attribute","product":"a","field":"weight","value":"120 g"}]}`))
+				s, stub := newAnswerHTTPServer(t, st, 4, replies...)
+				if tc.name == "failed passage read" {
+					s.store = &faultStore{st, func(context.Context, string) ([]graph.ChunkSearchRow, error) { return nil, errors.New("rate limited") }}
+				}
+				var text string
+				const question = "What is the weight of SKU AB12345?"
+				if structured {
+					r := performAnswerJourney(t, s, answerJSON(t, AnswerRequest{Domain: "catalog", Question: question}))
+					if (len(r.Products) == 1) != tc.want {
+						t.Errorf("cards=%d", len(r.Products))
+					}
+					text = r.Summary
+				} else {
+					r, err := s.Ask(t.Context(), AskRequest{Domain: "catalog", Question: question})
+					if err != nil {
+						t.Fatal(err)
+					}
+					text = r.Answer
+				}
+				stub.srv.Close()
+				if strings.Contains(text, "120 g") != tc.want || strings.Contains(text, card.Title) != tc.want || len(stub.requestBodies) != len(replies) {
+					t.Errorf("answer=%q turns=%d", text, len(stub.requestBodies))
+				}
+				if tc.want && (st.chunkRead.Load() != 1 || !strings.Contains(string(stub.requestBodies[1]), "Assembly instructions")) {
+					t.Fatal("expected a single visible independent read on find_products")
+				}
+			})
+		}
+	}
+}
+
+func TestFindProductsMeaningSharesEvidence(t *testing.T) {
+	st := terminologyStore()
+	st.texts = func(context.Context, []float64, string, int, []string) (graph.ProductTextSearchResult, error) {
+		return graph.ProductTextSearchResult{Hits: []graph.ProductTextHit{{ID: "a", Domain: "catalog", ProductID: lampA, Title: st.detail.Title}}}, nil
+	}
+	s, stub := newAnswerHTTPServer(t, st, 4, toolCallReply("find", "find_products", `{"query":"Anello rosso"}`), toolCallReply("open", "get_product", `{"id":"a"}`), contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"}]}`))
+	emb := &meaningSearchEmbedder{}
+	s.emb = emb
+	s.cfg.ProductText.Search = true
+	r := performAnswerJourney(t, s, `{"domain":"catalog","question":"Anello rosso"}`)
+	stub.srv.Close()
+	if len(r.Products) != 0 || len(r.Passages) != 2 || st.chunkRead.Load() != 1 || emb.calls.Load() != 1 || !st.textSearchCalled.Load() {
+		t.Fatal(r.Summary, len(r.Products), len(r.Passages), st.chunkRead.Load(), emb.calls.Load())
 	}
 }

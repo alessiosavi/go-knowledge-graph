@@ -88,8 +88,13 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		case response != nil && response.executed+admitted >= response.maxToolCalls:
 			call.Err, call.Refused = errors.New("tool-call budget for this response exceeded"), obs.RefusedResponseCap
 		default:
-			if evidence != nil && call.Tool == "search" {
-				evidence.searchPlanned = true
+			if evidence != nil {
+				switch call.Tool {
+				case "search":
+					evidence.searchPlanned = true
+				case "find_products":
+					evidence.findPlanned = true
+				}
 			}
 			admitted++
 		}
