@@ -71,3 +71,53 @@ func TestNameEvidenceJourney(t *testing.T) {
 	s.record("get_product", opened)
 	check(true)
 }
+
+func TestNameEvidenceOrder(t *testing.T) {
+	const productID = "shop.com:2"
+	const variantID = "shop.com:3"
+	var opened productDetailOut
+	opened.Product = graph.Product{ID: "owner", Store: "shop.com", ProductID: productID}
+	opened.Variants = []graph.ProductVariant{{ProductID: variantID}}
+	opened.ProductTextFields = &graph.ProductTextFields{Texts: []graph.ProductText{{Key: "material", Text: "stone"}}}
+	opened.Pages = []graph.ProductPage{{ChunkIDs: []string{"page"}}}
+	opened.ProductMentionFields = &graph.ProductMentionFields{Mentions: []graph.ProductChunkMention{{ChunkID: "mention", DocID: "doc", Excerpt: "sample"}}}
+	links := []chunkread.ChunkProduct{{ID: "owner", ProductID: productID, Via: []string{"code"}}}
+	chunks := chunkread.Result{Chunks: []chunkread.Item{{ID: "code", Products: &links}}}
+	for _, order := range []string{"open first", "code first"} {
+		t.Run(order, func(t *testing.T) {
+			s := newSeenIndex()
+			s.question = []string{"stone"}
+			s.record("search", searchOut{Hits: []searchHitOut{{Kind: "product", Match: "name", ProductID: productID, Ambiguous: true, NameSpan: "stone"}}})
+			open := func() { s.record("get_product", opened) }
+			code := func() { s.record("get_chunks", chunks) }
+			first, second := open, code
+			if order == "code first" {
+				first, second = second, first
+			}
+			first()
+			for _, id := range []string{productID, variantID, "owner"} {
+				if _, ok := s.Product(id); ok {
+					t.Fatalf("early citation for %s", id)
+				}
+			}
+			if s.Chunk("mention") {
+				t.Fatal("unconfirmed product supplied its own mention")
+			}
+			second()
+			for _, id := range []string{productID, variantID, "owner"} {
+				if got, ok := s.Product(id); !ok || got != productID {
+					t.Errorf("unavailable %s", id)
+				}
+			}
+			card := buildAnswerCard(graph.ProductCard{Product: opened.Product}, s)
+			if len(card.Texts) != 1 || card.Texts[0].Tool != "get_product" || !s.Chunk("mention") {
+				t.Errorf("missing detail: %+v", card.Texts)
+			}
+			for _, id := range []string{"page", "mention", "code"} {
+				if got := s.Links(id); len(got) != 1 || got[0].ProductID != productID {
+					t.Errorf("link %q: %+v", id, got)
+				}
+			}
+		})
+	}
+}

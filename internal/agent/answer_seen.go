@@ -34,8 +34,15 @@ type Link struct {
 }
 
 type nameEvidence struct {
-	span                            string
-	ambiguous, opened, corroborated bool
+	span                    string
+	ambiguous, corroborated bool
+	// Hold only fitted get_product responses until independent confirmation.
+	opened []nameDetail
+}
+
+type nameDetail struct {
+	tool string
+	out  productDetailOut
 }
 
 type seenIndex struct {
@@ -89,11 +96,18 @@ func (s *seenIndex) addProduct(id, productID string) {
 		return
 	}
 	if p := s.pending[productID]; p != nil {
-		if !p.opened || p.ambiguous && !p.corroborated {
+		if len(p.opened) == 0 || p.ambiguous && !p.corroborated {
 			return
 		}
 		delete(s.pending, productID)
+		for _, d := range p.opened {
+			s.recordProductDetail(d.tool, d.out)
+		}
 	}
+	s.registerProduct(id, productID)
+}
+
+func (s *seenIndex) registerProduct(id, productID string) {
 	if s.observedProducts != nil {
 		s.observedProducts[productID] = struct{}{}
 	}
@@ -235,40 +249,16 @@ func (s *seenIndex) record(tool string, result any) {
 			}
 		}
 	case productDetailOut:
-		if p := s.pending[out.ProductID]; p != nil {
-			p.opened = true
-			p.corroborated = p.corroborated || s.supportsName(p.span, out.Product)
-		}
-		s.addProduct(out.ID, out.ProductID)
-		if s.pending[out.ProductID] != nil {
+		if out.ProductID == "" {
 			return
 		}
-		addVariant := func(id string) {
-			if id != "" {
-				s.products[id] = out.ProductID
-				s.products[productobs.ProductID(out.Store, id)] = out.ProductID
-			}
+		if p := s.pending[out.ProductID]; p != nil {
+			p.opened = append(p.opened, nameDetail{tool, out})
+			p.corroborated = p.corroborated || s.supportsName(p.span, out.Product)
+			s.addProduct(out.ID, out.ProductID)
+			return
 		}
-		addVariant(out.selectedVariant)
-		for _, variant := range out.Variants {
-			addVariant(variant.ProductID)
-		}
-		if out.ProductTextFields != nil {
-			for _, entry := range out.Texts {
-				s.addProductText(out.ProductID, answerCardText{Tool: tool, ProductText: entry})
-			}
-		}
-		for _, page := range out.Pages {
-			for _, id := range page.ChunkIDs {
-				s.addLink(id, Link{ProductID: out.ProductID, Kind: "page"})
-			}
-		}
-		if out.ProductMentionFields != nil {
-			for _, mention := range out.Mentions {
-				s.recordExcerpt(mention.ChunkID, mention.DocID, Excerpt{Tool: tool, Text: mention.Excerpt})
-				s.addLink(mention.ChunkID, Link{ProductID: out.ProductID, Kind: "mention"})
-			}
-		}
+		s.recordProductDetail(tool, out)
 	case chunkread.Result:
 		for _, chunk := range out.Chunks {
 			s.recordExcerpt(chunk.ID, chunk.DocID, Excerpt{Tool: tool, Text: chunk.Text, Truncated: chunk.Truncated})
@@ -280,9 +270,8 @@ func (s *seenIndex) record(tool string, result any) {
 					p.corroborated = true
 				}
 				s.addProduct(product.ID, product.ProductID)
-				if s.pending[product.ProductID] != nil {
-					continue
-				}
+				// Keep independently returned links in either tool order.
+				// buildMarkedAnswer emits them only for verified cards.
 				s.addLink(chunk.ID, Link{ProductID: product.ProductID, Via: product.Via, OutsideReturnedText: product.OutsideReturnedText})
 			}
 		}
@@ -300,4 +289,34 @@ func (s *seenIndex) supportsName(span string, p graph.Product) bool {
 		}
 	}
 	return false
+}
+
+func (s *seenIndex) recordProductDetail(tool string, out productDetailOut) {
+	s.registerProduct(out.ID, out.ProductID)
+	addVariant := func(id string) {
+		if id != "" {
+			s.products[id] = out.ProductID
+			s.products[productobs.ProductID(out.Store, id)] = out.ProductID
+		}
+	}
+	addVariant(out.selectedVariant)
+	for _, variant := range out.Variants {
+		addVariant(variant.ProductID)
+	}
+	if out.ProductTextFields != nil {
+		for _, entry := range out.Texts {
+			s.addProductText(out.ProductID, answerCardText{Tool: tool, ProductText: entry})
+		}
+	}
+	for _, page := range out.Pages {
+		for _, id := range page.ChunkIDs {
+			s.addLink(id, Link{ProductID: out.ProductID, Kind: "page"})
+		}
+	}
+	if out.ProductMentionFields != nil {
+		for _, mention := range out.Mentions {
+			s.recordExcerpt(mention.ChunkID, mention.DocID, Excerpt{Tool: tool, Text: mention.Excerpt})
+			s.addLink(mention.ChunkID, Link{ProductID: out.ProductID, Kind: "mention"})
+		}
+	}
 }
