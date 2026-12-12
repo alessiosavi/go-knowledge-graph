@@ -52,7 +52,7 @@ type answerModeKey struct{}
 // Presence in the loop context selects answer mode and carries its request-local state.
 type answerLoopState struct {
 	answerRun
-	references   []string
+	references   []responsePromptProduct
 	conversation *AnswerContext
 	stores       []string
 	responses    *responseRunState

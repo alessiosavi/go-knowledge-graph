@@ -281,6 +281,10 @@ func TestMultiHopClaimRequiresEveryEdge(t *testing.T) {
 	for _, broken := range []bool{false, true} {
 		st := &chainStore{answerJourneyStore(), broken}
 		st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "The power unit supplies the converter."}}
+		for i := range 19 {
+			id := fmt.Sprintf("partial-%d", i)
+			st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: id, DocID: id, Domain: "catalog", Text: "power " + id})
+		}
 		s, _ := newAnswerHTTPServer(t, st.answerHTTPStore, 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"chain","sources":["chunk-a","chunk-b"]}]}`))
 		s.store = st
 		r := performAnswerJourney(t, s, `{"question":"power unit","domain":"catalog"}`)
@@ -339,5 +343,101 @@ func TestIndependentPassageReuseAcrossEntityQueries(t *testing.T) {
 	}
 	if n := st.chunkRead.Load(); n != 2 {
 		t.Fatalf("passage reads=%d, want one per date window", n)
+	}
+}
+
+func TestCoordinatedSearchHonorsEntityLimits(t *testing.T) {
+	st := answerJourneyStore()
+	st.products = func(context.Context, string, string, int) ([]graph.Product, error) { return nil, nil }
+	for i := range 40 {
+		st.entities = append(st.entities, graph.EntitySearchRow{ID: fmt.Sprint(i), Domain: "catalog", Name: fmt.Sprintf("part %d", i)})
+	}
+	s := &Server{store: st}
+	ctx := s.evidenceContext(withDomain(t.Context(), "catalog"), "part", nil)
+	for _, tc := range []struct {
+		kind        string
+		limit, want int
+	}{{"entity", 10, 10}, {"entity", 11, 11}, {"entity", 0, 20}, {"entity", 30, 30}, {"auto", 20, 20}} {
+		raw := fmt.Sprintf(`{"query":"part","kind":%q,"limit":%d}`, tc.kind, tc.limit)
+		v, err := s.toolSearch(ctx, json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(v.(searchOut).Hits); got != tc.want {
+			t.Errorf("%s returned %d, want %d", raw, got, tc.want)
+		}
+	}
+	if st.chunkRead.Load() != 1 {
+		t.Error("changing entity limits repeated the passage read")
+	}
+}
+
+func TestPrivateCatalogueParaphraseAndFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		question string
+		ids      []string
+		want     bool
+	}{
+		{"How heavy is Lamp A?", nil, true},
+		{"How heavy is it?", []string{lampA}, true},
+		{"How heavy is it?", []string{lampB}, false},
+		{"How heavy is it?", []string{lampA, lampB}, false},
+		{"How heavy is it?", []string{"shop.example:deleted"}, false},
+	} {
+		st := answerJourneyStore()
+		s, _ := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply(`{"evidence_sections":[{"kind":"attribute","product":"a","field":"weight","value":"120 g"}]}`))
+		req := AnswerRequest{Question: tc.question, Domain: "catalog"}
+		if len(tc.ids) > 0 {
+			req.Context = &AnswerContext{ProductIDs: tc.ids}
+		}
+		r := performAnswerJourney(t, s, answerJSON(t, req))
+		if (len(r.Products) == 1) != tc.want || strings.Contains(r.Summary, "120 g") != tc.want {
+			t.Errorf("%+v => %s", tc, r.Summary)
+		}
+	}
+}
+
+func TestOpenedTitleAllowsItsOwnVisibleDocumentValue(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{{"Lamp A weighs 120 g.", true}, {"Lamp B weighs 120 g.", false}, {"Lamp A weighs 120 kg.", false}, {"Lamp A weighs 1120 g.", false}, {"Lamp A weighs 40 g. Lamp B weighs 120 g.", false}} {
+		st := answerJourneyStore()
+		st.detail.Features = nil
+		st.detail.ProductMentionFields = nil
+		st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", DocID: "doc-a", Domain: "catalog", Text: tc.text}}
+		s, _ := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply("Lamp A [[a]] weighs 120 g [[chunk-a]]."))
+		out := performAnswerJourney(t, s, `{"domain":"catalog","question":"Compare lamps"}`)
+		if (len(out.Products) == 1) != tc.want || strings.Contains(out.Summary, "120 g") != tc.want {
+			t.Errorf("%s => %s", tc.text, out.Summary)
+		}
+	}
+}
+
+func TestAmbiguousNameNeedsIndependentCategory(t *testing.T) {
+	for _, q := range []string{"luna della sera", "luna with light"} {
+		s := newSeenIndex()
+		s.question = terms(q)
+		if s.supportsName("luna", graph.Product{Category: "Casa della luce with accessory"}) {
+			t.Error(q)
+		}
+	}
+}
+
+func TestMultipleSupportedSectionsNeedNoForcedClarification(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, terminologyStore(), 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"excerpt","sources":["chunk-a"]},{"kind":"excerpt","sources":["chunk-b"]}],"clarify":false}`))
+	r, err := s.Ask(t.Context(), AskRequest{Question: "Anello rosso", Domain: "catalog", instructions: "Do not use JSON."})
+	if err != nil || strings.Contains(r.Answer, "?") || json.Valid([]byte(r.Answer)) || !strings.Contains(r.Answer, "mandrino") {
+		t.Fatal(err, r.Answer)
+	}
+}
+
+func TestNamedIdentityWithIndependentPassage(t *testing.T) {
+	st := answerJourneyStore()
+	st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "Description of Lamp A in the guide."}}
+	s, _ := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"},{"kind":"excerpt","sources":["chunk-a"]}]}`))
+	r := performAnswerJourney(t, s, `{"domain":"catalog","question":"Description of Lamp A"}`)
+	if len(r.Products) != 1 || len(r.Passages) != 1 {
+		t.Fatal(r.Summary)
 	}
 }

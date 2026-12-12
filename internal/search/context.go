@@ -26,6 +26,7 @@ type Coordinator struct {
 }
 type readKey struct {
 	query, entity, settings string
+	entityLimit             int
 	window                  graph.DateWindow
 }
 
@@ -47,10 +48,16 @@ func (c *Coordinator) Embedding(q string) *QueryEmbedding {
 	return f.(*QueryEmbedding)
 }
 
+// EntityLimit lets explicit entity and mixed searches request a larger
+// result set. Product and passage searches use ten independent candidates.
+func EntityLimit(limit int) Option {
+	return func(o *options) { o.entityLimit = min(100, max(10, limit)) }
+}
+
 // Start looks up both channels independently of the catalogue and of one
 // another. Waiting twice, even in concurrent tool calls, does not reread.
 func (c *Coordinator) Start(q, entity string, window graph.DateWindow, opts ...Option) func() Evidence {
-	var opt options
+	opt := options{entityLimit: 10}
 	for _, apply := range opts {
 		apply(&opt)
 	}
@@ -65,7 +72,7 @@ func (c *Coordinator) Start(q, entity string, window graph.DateWindow, opts ...O
 		settings.WriteString(key)
 		settings.WriteByte(0)
 	}
-	key := readKey{q, entity, settings.String(), window}
+	key := readKey{q, entity, settings.String(), opt.entityLimit, window}
 	type flight struct {
 		done     chan struct{}
 		evidence Evidence
@@ -101,9 +108,10 @@ func (c *Coordinator) collect(k readKey, opt options) Evidence {
 		}
 		type channelKey struct {
 			kind, query, settings string
+			limit                 int
 			window                graph.DateWindow
 		}
-		key := channelKey{kind, q, k.settings, k.window}
+		key := channelKey{kind, q, k.settings, limit, k.window}
 		lookup := sync.OnceValue(func() result {
 			legs := map[string]int{}
 			var emb QueryEmbedder
@@ -120,7 +128,7 @@ func (c *Coordinator) collect(k readKey, opt options) Evidence {
 		go func() { ch <- current.(func() result)() }()
 		return ch
 	}
-	passages, entities := read("chunk", 20), read("entity", 10)
+	passages, entities := read("chunk", 20), read("entity", k.entityLimit)
 	var out Evidence
 	for _, leg := range []struct {
 		name string
@@ -162,6 +170,17 @@ type Relation struct {
 	Type      string `json:"type"`
 	Confirmed bool   `json:"confirmed"`
 }
+
+// Continues reports whether two confirmed edges support an ordered traversal.
+// Reversing the second traversal preserves its original source direction.
+func (a Relation) Continues(b Relation, reverseSecond bool) bool {
+	if reverseSecond {
+		b.From, b.To = b.To, b.From
+	}
+	return a.Confirmed && b.Confirmed && a.Type != "" && b.Type != "" &&
+		a.From != "" && a.To != "" && b.To != "" && a.To == b.From && a.From != b.To
+}
+
 type Provenance struct {
 	Relations []Relation `json:"relations,omitempty"`
 	Origins   []Origin   `json:"origins,omitempty"`

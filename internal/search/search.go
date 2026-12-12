@@ -85,6 +85,7 @@ type options struct {
 	observeLeg     func(string, int)
 	legOverrides   map[string]bool
 	contextual     bool
+	entityLimit    int
 	reservePassage bool
 	observePassage func(Hit)
 }

@@ -348,7 +348,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	if answer != nil && answer.responses != nil {
 		instructions = answer.responses.instructions
 	}
-	evidenceFor(ctx).jsonOutput = slices.Contains(terms(instructions), "json")
+	evidenceFor(ctx).jsonOutput = requestJSON.MatchString(instructions)
 	if slog.Default().Enabled(ctx, slog.LevelDebug) {
 		settings, _ := json.Marshal(GenerationSettings{Temperature: &turn.Temperature, TopP: turn.TopP, TopK: turn.TopK, ReasoningEffort: turn.ReasoningEffort})
 		slog.DebugContext(ctx, "agent generation", "model", turn.Model, "settings", string(settings), "max_tokens", turn.MaxTokens, "structured", answer != nil)

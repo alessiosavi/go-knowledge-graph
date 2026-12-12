@@ -52,6 +52,7 @@ type seenIndex struct {
 	exact, confirmedNames      map[string]bool
 	covered, incomplete, risky bool
 	question                   []string
+	reference                  string
 	pending                    map[string]*nameEvidence
 	products                   map[string]string
 	graphProducts              map[string]string
@@ -313,7 +314,7 @@ func (s *seenIndex) supportsName(span string, p graph.Product) bool {
 		return false
 	}
 	for _, w := range s.question {
-		if utf8.RuneCountInString(w) >= 4 && !slices.Contains(terms, w) && slices.Contains(context, w) {
+		if utf8.RuneCountInString(w) >= 4 && !graph.IsProductSearchStopword(w) && !slices.Contains(terms, w) && slices.Contains(context, w) {
 			return true
 		}
 	}

@@ -19,6 +19,10 @@ const evidencePolicy = `- Preserve competing interpretations. Search for the exp
 - For terminology, ambiguous names, technical attributes or chains, return private JSON {"evidence_sections":[{"kind":"excerpt","sources":["chunk id"]}],"clarify":false,"language":"en"}. Use kind identity with product, attribute with product, field, exact value including unit and optional variant, agreement with independent sources and identical value, or chain with ordered sources (reverse_second=true for edges sharing a target). Include only permitted details. Keep ordinary presentation rules for other answers.
 `
 
+// Plain affirmative formatting requests only. A passing mention of JSON,
+// including a prohibition, must not switch the renderer.
+var requestJSON = regexp.MustCompile(`(?i)(?:^|[.!?\n])\s*(?:please\s+)?(?:(?:use|return|output|respond in|answer in|format as)\s+)?(?:only\s+)?json\b`)
+
 type assertion struct {
 	Kind, Product, Field, Value, Variant string
 	ReverseSecond                        bool `json:"reverse_second,omitempty"`
@@ -171,8 +175,9 @@ func (s *seenIndex) verify(a assertion) decision {
 		if !opened || p.Title == "" {
 			return d
 		}
-		identified := s.exact[id] || containsWords(s.question, terms(p.Title)) || s.confirmedNames[id]
-		if !identified {
+		title := terms(p.Title)
+		identified := s.exact[id] || s.confirmedNames[id] || s.reference == id
+		if !identified && !containsWords(s.question, title) {
 			return d
 		}
 		d.product = id
@@ -180,19 +185,25 @@ func (s *seenIndex) verify(a assertion) decision {
 		if a.Kind == "identity" {
 			// A title containing just one term of a technical expression
 			// does not connect the expression to that product.
-			if !s.confirmedNames[id] && !s.exact[id] && !slices.Equal(s.question, terms(p.Title)) && (len(s.direct) > 0 || len(terms(p.Title)) == 1 && !s.supportsName(strings.Join(terms(p.Title), " "), p.Product)) {
+			if !identified && len(title) == 1 && !slices.Equal(s.question, title) && !s.supportsName(title[0], p.Product) {
 				return d
 			}
 			d.text = p.Title
 			d.state = supported
 			return d
 		}
-		if a.Field == "" || a.Value == "" || !containsWords(s.question, terms(a.Field)) || p.SelectedVariant != a.Variant {
+		if a.Field == "" || a.Value == "" || p.SelectedVariant != a.Variant {
 			return d
 		}
 		if a.Variant != "" && !slices.ContainsFunc(p.Variants, func(v graph.ProductVariant) bool {
 			return v.ProductID == a.Variant && (containsWords(s.question, terms(v.SKU)) || containsWords(s.question, terms(v.Title)))
 		}) {
+			return d
+		}
+		// The model can map a paraphrase to a field. Show the literal
+		// catalogue predicate and value so no inferred property is asserted.
+		// A competing one-word title still needs contextual support.
+		if !identified && len(title) == 1 && !containsWords(s.question, terms(a.Field)) && !s.supportsName(title[0], p.Product) && len(s.direct) > 0 {
 			return d
 		}
 		found := false
@@ -224,10 +235,7 @@ func (s *seenIndex) connected(ids []string, reverseSecond bool) bool {
 	}
 	for _, a := range first.Provenance.Relations {
 		for _, b := range second.Provenance.Relations {
-			if reverseSecond {
-				b.From, b.To = b.To, b.From
-			}
-			if a.From != "" && b.To != "" && a.Confirmed && b.Confirmed && a.Type != "" && b.Type != "" && a.To != "" && a.To == b.From && a.From != b.To {
+			if a.Continues(b, reverseSecond) {
 				return true
 			}
 		}
@@ -245,8 +253,10 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 	plain := draftMarker.ReplaceAllString(draft, "")
 	for _, span := range specification.FindAllStringIndex(plain, -1) {
 		value := plain[span[0]:span[1]]
-		matched := false
+		matched, ambiguous := false, false
 		closest := -1
+		var owner string
+		eligible := true
 		for _, p := range s.opened {
 			if p.Title == "" {
 				continue
@@ -255,7 +265,19 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 			if pos < 0 || pos < closest {
 				continue
 			}
+			if pos == closest {
+				if len(p.Title) < len(owner) {
+					continue
+				}
+				if len(p.Title) == len(owner) {
+					ambiguous = true
+					continue
+				}
+			}
+			ambiguous = false
 			closest = pos
+			owner = p.Title
+			eligible = p.SelectedVariant == ""
 			matched = false
 			for _, f := range p.Features {
 				if !f.Conflict && f.ReleaseID != "" && f.Raw == value && p.SelectedVariant == "" {
@@ -263,10 +285,13 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 				}
 			}
 		}
-		if closest == -1 {
+		if ambiguous {
+			return true
+		}
+		if !matched && eligible {
 			for _, excerpts := range s.excerpts {
 				for _, ex := range excerpts {
-					if slices.Contains(specification.FindAllString(ex.Text, -1), value) {
+					if supportsSpecification(ex.Text, owner, value) {
 						matched = true
 						break
 					}
@@ -277,6 +302,29 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 			}
 		}
 		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+// Bind the literal quantity to a product in the same clause. A quantity
+// for another model elsewhere in the excerpt is not supporting evidence.
+func supportsSpecification(text, title, value string) bool {
+	for _, loc := range specification.FindAllStringIndex(text, -1) {
+		if text[loc[0]:loc[1]] != value {
+			continue
+		}
+		if title == "" {
+			return true
+		}
+		prefix := text[:loc[0]]
+		prefix = prefix[strings.LastIndexAny(prefix, ".!?;\n")+1:]
+		if !containsWords(terms(prefix), terms(title)) {
+			continue
+		}
+		// A later number in a comparison is not this item's value.
+		if !specification.MatchString(prefix) {
 			return true
 		}
 	}
@@ -361,7 +409,7 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 			}
 		}
 	}
-	clarify := len(lines) == 0 || p.Clarify || len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
+	clarify := len(lines) == 0 || p.Clarify || (!private || len(p.Sections) == 0) && len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
 	insufficient := len(lines) == 0
 	if clarify {
 		question := "Which item or context do you mean?"

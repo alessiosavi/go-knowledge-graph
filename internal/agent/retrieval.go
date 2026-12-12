@@ -46,14 +46,27 @@ func (s *Server) evidenceContext(ctx context.Context, question string, answer *a
 			cards, err := s.store.ProductCards(ctx, scope.Root, a.ProductIDs, 0)
 			if err == nil {
 				for _, id := range a.ProductIDs {
+					if owner := cards.Resolved[id]; owner != "" {
+						id = owner
+					}
 					card, ok := cards.Cards[id]
 					if ok && card.Domain == scope.Root && slices.Contains(answer.stores, card.Store) && card.Title != "" {
+						if len(a.ProductIDs) == 1 && id == card.ProductID {
+							e.seen.reference = id
+						}
 						titles = append(titles, truncateSearchRunes(card.Title, 120))
 					}
 				}
 			}
 		} else {
-			titles = answer.references
+			for _, ref := range answer.references {
+				if id, ok := e.seen.Product(ref.productID); ok && id == ref.productID {
+					titles = append(titles, truncateSearchRunes(ref.title, 120))
+					if len(answer.references) == 1 {
+						e.seen.reference = id
+					}
+				}
+			}
 		}
 		if len(titles) == 0 {
 			return question
@@ -103,7 +116,11 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 	if kind == "entity" {
 		entityQ = q
 	}
-	independent := e.coordinator.Start(original, entityQ, w, evalSearchOptions(ctx, nil)...)
+	opts := evalSearchOptions(ctx, nil)
+	if kind == "entity" || kind == "auto" && q == original && limit <= 20 {
+		opts = append(opts, search.EntityLimit(limit))
+	}
+	independent := e.coordinator.Start(original, entityQ, w, opts...)
 	if slots == 0 && kind != "auto" {
 		slots = s.cfg.Agent.SearchProductSlots()
 	}
@@ -140,7 +157,7 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 	var regular []search.Hit
 	switch {
 	case kind == "product":
-	case limit > 20 || q != original && kind != "entity":
+	case kind != "entity" && (limit > 20 || q != original):
 		var emb search.QueryEmbedder
 		if f := e.coordinator.Embedding(q); f != nil {
 			emb = f

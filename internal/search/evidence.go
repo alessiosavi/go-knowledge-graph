@@ -102,7 +102,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 			seen[h.ID] = true
 		}
 		for _, id := range ordered {
-			if seen[id] || len(out) >= limit {
+			if seen[id] || len(out) >= limit+5 {
 				continue
 			}
 			row := rows[id]
@@ -131,7 +131,8 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 				p.Relations = append(p.Relations, Relation{edge.From, edge.To, edge.Type, edge.Confirmed})
 			}
 		}
-		return out, true
+		reserveChainSupport(out)
+		return out[:min(limit, len(out))], true
 	}
 	direct := make([]string, 0, len(base))
 	byID := map[string]Hit{}
@@ -182,6 +183,39 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		appendHit(id)
 	}
 	return out, true
+}
+
+// Only a confirmed continuation of a direct source can take the third
+// context slot from a partial match. Keep the two leading interpretations
+// and never replace a complete expression.
+func reserveChainSupport(hits []Hit) {
+	if len(hits) <= 3 || hits[2].tier >= 4 {
+		return
+	}
+	for _, anchor := range hits[:2] {
+		if anchor.tier < 4 || anchor.Provenance == nil {
+			continue
+		}
+		for _, first := range anchor.Provenance.Relations {
+			if !first.Confirmed || first.Type == "" || first.To == "" {
+				continue
+			}
+			for i, h := range hits {
+				if h.ID == anchor.ID || h.Domain != anchor.Domain || h.Provenance == nil {
+					continue
+				}
+				for _, next := range h.Provenance.Relations {
+					if first.Continues(next, false) || first.Continues(next, true) {
+						if i > 2 {
+							copy(hits[3:i+1], hits[2:i])
+							hits[2] = h
+						}
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // Weighted personalized PageRank on the bounded, undirected evidence graph.
