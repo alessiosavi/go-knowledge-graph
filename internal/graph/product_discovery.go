@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -63,6 +64,14 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		out.Base = append(out.Base, ProductSuggestion{Product: p, Match: match})
 	}
 	out.Partial = index.codeErr != nil || index.discovery == nil
+	// Keep completed title and code hits when spelling work runs out of
+	// time. Leave the caller room to merge and return those results.
+	budget := 50 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-5*time.Millisecond)
+	}
+	names, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	hits := map[int]nameMatch{}
 	remaining := 8192
 	domains := []string{domain}
@@ -70,7 +79,7 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		domains = slices.Sorted(maps.Keys(index.discovery))
 	}
 	for _, d := range domains {
-		if idx := index.discovery[d]; idx != nil && !idx.match(ctx, words, hits, &remaining) {
+		if idx := index.discovery[d]; idx != nil && !idx.match(names, words, hits, &remaining) {
 			out.Partial = true
 			return out, ctx.Err()
 		}

@@ -89,6 +89,16 @@ func (e productTextQueryEmbedder) EmbedQuery(ctx context.Context, q string) ([]f
 	return e.embed(ctx, q)
 }
 
+func TestProductNameUnavailable(t *testing.T) {
+	s := NewServer(config.Config{}, nil, nil)
+	s.store = productTextReadStore{}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/products/search", strings.NewReader(`{"name":"Orbelux"}`)))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"unavailable"`) {
+		t.Errorf("HTTP %d %s", w.Code, w.Body)
+	}
+}
+
 func TestFindProductsQueryMeaningStatus(t *testing.T) {
 	upstream := errors.New("upstream fault")
 	for _, tc := range []struct {

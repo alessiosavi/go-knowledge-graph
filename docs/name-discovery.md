@@ -16,7 +16,9 @@ when the question and retrieved evidence cannot distinguish them.
 Supply 1–500 trimmed characters and only an optional exact domain and a limit
 of 1–20 (default 10). The result has `mode: name` and `hits` with a product,
 a match reason and, for suggestions, the matched query span. A lookup can
-return no hits. `partial` signals a capped candidate source. The existing
+return no hits. `partial` signals a capped candidate source. Spelling checks
+get up to 50 ms, reserving 5 ms before the caller deadline. When that budget
+expires, completed code and title hits remain available as partial results. The existing
 feature cursor, semantic query, identifiers, canonical keys, folds and
 `get_entity` selectors keep their original meaning.
 
@@ -48,9 +50,10 @@ and external clients still require their own grounding checks.
 Entity text search uses the same spelling rules and exact aliases when word
 lists are configured. It rechecks proposed labels against live entities within
 the resolved scope. The one-minute cache admits at most 16,000 labels across
-the graph and skips labels over 256 bytes. Oversized graphs and store errors fall back to the text index with a
-30-second retry interval. Cancelled reads can retry immediately. Edits to aliases may
-take a minute to appear. The extra read budget is 150 ms.
+the graph and skips labels over 256 bytes. Oversized graphs, store errors
+and builds exceeding the 150 ms budget fall back to text search with a
+30-second retry interval. A caller cancellation or shorter deadline permits
+immediate retry. Edits to aliases may take a minute to appear.
 
 ## Reproduction
 

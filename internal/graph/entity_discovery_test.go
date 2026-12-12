@@ -3,7 +3,31 @@ package graph
 import (
 	"context"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestEntityNameRetryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &Store{}
+		parent, stop := context.WithTimeout(t.Context(), 0)
+		defer stop()
+		child, cancel := context.WithTimeoutCause(parent, time.Second, errEntityDiscoveryBudget)
+		defer cancel()
+		if st.entityNameSnapshot(child) != nil || st.entityNames.current.Load() != nil {
+			t.Fatal("caller deadline suppressed other callers")
+		}
+		timeout, release := context.WithTimeoutCause(t.Context(), 0, errEntityDiscoveryBudget)
+		defer release()
+		if st.entityNameSnapshot(timeout) != nil {
+			t.Fatal("unexpected snapshot")
+		}
+		cached := st.entityNameSnapshot(t.Context())
+		if cached == nil || cached.exact != nil || time.Until(cached.until) != 30*time.Second {
+			t.Fatalf("missing retry backoff: %+v", cached)
+		}
+	})
+}
 
 func TestScopedEntityDiscovery(t *testing.T) {
 	st := foldIntegrationStore(t)

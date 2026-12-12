@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestProductDiscovery(t *testing.T) {
@@ -42,6 +44,14 @@ func TestProductDiscovery(t *testing.T) {
 			t.Errorf("%q %+v", tc.q, got)
 		}
 	}
+	synctest.Test(t, func(t *testing.T) {
+		short, cancel := context.WithTimeout(t.Context(), 2*time.Millisecond)
+		defer cancel()
+		got, err := idx.discover(short, "crystel kit", "a", 5)
+		if err != nil || !got.Partial || len(got.Names) != 0 || len(got.Base) != 1 || got.Base[0].Match != "exact" {
+			t.Fatal("optional timeout lost exact match", got, err)
+		}
+	})
 	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, lex, 1)
 	got, err := idx.discover(t.Context(), "crystel kit", "a", 5)
 	if err != nil || !got.Partial || len(got.Base) != 1 || got.Base[0].Match != "exact" {

@@ -3,6 +3,7 @@ package graph
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -25,7 +26,9 @@ type entityNames struct {
 	indexes map[string]*nameIndex
 }
 
-func (s *Store) entityNameSnapshot(ctx context.Context) *entityNames {
+var errEntityDiscoveryBudget = errors.New("entity discovery time budget exhausted")
+
+func (s *Store) entityNameSnapshot(ctx context.Context) (snapshot *entityNames) {
 	c := &s.entityNames
 	if v := c.current.Load(); v != nil && time.Now().Before(v.until) {
 		return v
@@ -37,6 +40,13 @@ func (s *Store) entityNameSnapshot(ctx context.Context) *entityNames {
 	if v := c.current.Load(); v != nil && time.Now().Before(v.until) {
 		return v
 	}
+	// A slow index build should back off just like a store failure. A
+	// shorter caller deadline or disconnect must not affect other callers.
+	defer func() {
+		if snapshot == nil && (ctx.Err() == nil || errors.Is(context.Cause(ctx), errEntityDiscoveryBudget)) {
+			c.current.Store(&entityNames{until: time.Now().Add(30 * time.Second)})
+		}
+	}()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -45,10 +55,6 @@ func (s *Store) entityNameSnapshot(ctx context.Context) *entityNames {
  UNWIND [e.name] + coalesce(e.aliases, []) AS label
  RETURN e.id AS id,e.domain AS domain,left(label,257) AS value LIMIT $cap`, map[string]any{"cap": maxLabels + 1})
 	if err != nil || len(recs) > maxLabels {
-		// A cancelled request must not suppress discovery for other clients.
-		if ctx.Err() == nil {
-			c.current.Store(&entityNames{until: time.Now().Add(30 * time.Second)})
-		}
 		return nil
 	}
 	v := &entityNames{exact: make(map[string][]int)}
@@ -80,7 +86,7 @@ func (s *Store) entityNameSnapshot(ctx context.Context) *entityNames {
 }
 
 func (s *Store) expandEntityNames(ctx context.Context, q string, scope Scope, base []EntitySearchRow, limit int) []EntitySearchRow {
-	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	ctx, cancel := context.WithTimeoutCause(ctx, 150*time.Millisecond, errEntityDiscoveryBudget)
 	defer cancel()
 	words := ProductSearchTokens(FoldProductSearchText(q))
 	if len(words) == 0 || len(words) > 32 {

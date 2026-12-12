@@ -2,11 +2,14 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
+
+var ErrProductNameUnavailable = errors.New("product name discovery unavailable")
 
 // ProductNames is optional for deployments that serve only feature reads.
 type ProductNames interface {
@@ -31,7 +34,7 @@ func FindProductsName(ctx context.Context, store any, req graph.ProductSearchReq
 	}
 	names, ok := store.(ProductNames)
 	if !ok {
-		return out, fmt.Errorf("product name discovery unavailable")
+		return out, ErrProductNameUnavailable
 	}
 	candidates, err := names.DiscoverProducts(ctx, q, req.Domain, limit)
 	if err != nil {
