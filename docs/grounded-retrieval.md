@@ -83,8 +83,8 @@ The independent judge received the synthetic questions and shuffled sources
 without answer keys. It returned source indices and minimal supporting spans.
 The fixture has 350 questions in English and Italian in two synthetic domains.
 The name matcher was adjusted after an initial run exposed missing whole titles
-inside sentences. Treat the results as regression evidence. A new untouched
-holdout is needed to estimate generalization.
+inside sentences. Treat this first set as regression evidence. The separate confirmation set
+below was labelled after the implementation was frozen for scoring.
 
 | Group | Questions | Fully supported selections | Supported references / returned |
 |---|---:|---:|---:|
@@ -99,6 +99,31 @@ judge's labels are read for scoring after selection. The validator emitted
 questions lacked the intended suggestion under the half-query threshold.
 This is a test of the validator with a simulated proposer. Precision and
 answer rates with a real generation model remain unknown.
+
+### Blind confirmation at cffdc50
+
+A separate synthetic trial used 350 new English and Italian questions in
+two domains. It has disjoint record IDs (10000 through 10349), product names
+and source texts. The judge saw the questions and shuffled candidates before
+scoring, with no predictions or answer key. A Go test overlay changed only the
+fixture path and ID range. The labelled input stays outside the development
+fixtures, with SHA-256 `5a17b96b1cb79b54d7898dc827f78b0a71a4c43f265ddbe9f05812c785604f9b`.
+
+| Group | Fully supported selections | Supported references / returned |
+|---|---:|---:|
+| Terminology | 95/100 | 95/95 |
+| Approximate names | 66/100 | 66/66 |
+| Ordinary products | 100/100 | 100/100 |
+| Two-hop | 25/50 | 50/50 |
+
+The scripted proposer yielded 311 supported citations on 286 questions.
+The other 64 had no supported selection. Passage retrieval placed a supporting
+source first on 72/150 baseline trials and 150/150 treatment trials, with
+all supporting sources in the first three in both arms. Family bootstrap
+intervals for first-support improvement were +53 to +73 percentage points
+for terminology and +18 to +42 for two-hop. A relevant first passage alone
+cannot establish the second edge. These measurements do not establish the
+accuracy of a deployed generation model.
 
 ### Name index
 

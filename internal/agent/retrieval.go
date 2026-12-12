@@ -54,6 +54,7 @@ func (s *Server) evidenceContext(ctx context.Context, question string, answer *a
 					if ok && card.Domain == scope.Root && slices.Contains(answer.stores, card.Store) && card.Title != "" {
 						if len(a.ProductIDs) == 1 && id == card.ProductID {
 							e.seen.reference = id
+							e.seen.referenceTitle = terms(card.Title)
 						}
 						titles = append(titles, truncateSearchRunes(card.Title, 120))
 					}
@@ -65,6 +66,7 @@ func (s *Server) evidenceContext(ctx context.Context, question string, answer *a
 					titles = append(titles, truncateSearchRunes(ref.title, 120))
 					if len(answer.references) == 1 {
 						e.seen.reference = id
+						e.seen.referenceTitle = terms(ref.title)
 					}
 				}
 			}

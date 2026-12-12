@@ -122,10 +122,21 @@ func (s *seenIndex) evidenceHit(h searchHitOut) {
 			}
 		}
 		s.sources[h.ID] = h
-		if search.DirectContext(*h.Snippet, s.question) {
+		// A pronoun can refer to one revalidated card. Require its entire
+		// current title and additional visible text, even for short model
+		// suffixes that a partial expression match would ignore.
+		if search.DirectContext(*h.Snippet, s.question) || s.referenceContext(*h.Snippet) {
 			s.direct = append(s.direct, h.ID)
 		}
 	}
+}
+
+func (s *seenIndex) referenceContext(snippet string) bool {
+	if len(s.referenceTitle) == 0 {
+		return false
+	}
+	words := terms(snippet)
+	return len(words) > len(s.referenceTitle) && containsWords(words, s.referenceTitle)
 }
 
 func (s *seenIndex) verify(a assertion) decision {
@@ -308,9 +319,28 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 	return false
 }
 
-// After a measurement, only carry the subject across an explicit joined
-// predicate. An intervening subject might name a different item.
-var joinedPredicate = regexp.MustCompile(`(?i)^\s*,?\s*(?:and\s+(?:has|is|measures|weighs)(?:\s+an?(?:\s+\pL+\s+of)?)?|ed?\s+(?:ha|è|misura|pesa)(?:\s+un[ao]?(?:\s+\pL+\s+di)?)?)\s*$`)
+// Legacy prose has no typed subject. Accept only a bare title or an
+// explicit measurement predicate, so "the X adapter" cannot certify X.
+var measurementPredicate = regexp.MustCompile(`^(?:(?:has|is|measures|weighs)(?: an?(?: \pL+ of)?)?|(?:ha|e|è|misura|pesa)(?: un[ao]?(?: \pL+ di)?)?)$`)
+
+func measurementSubject(clause, name []string, previous bool) bool {
+	if len(clause) == 0 || len(name) == 0 {
+		return false
+	}
+	if slices.Contains([]string{"and", "ed", "e"}, clause[0]) {
+		clause = clause[1:]
+		if previous && measurementPredicate.MatchString(strings.Join(clause, " ")) {
+			return true
+		}
+	}
+	if len(clause) > 0 && clause[0] != name[0] && slices.Contains([]string{"the", "il", "lo", "la", "l"}, clause[0]) {
+		clause = clause[1:]
+	}
+	if len(clause) < len(name) || !slices.Equal(clause[:len(name)], name) {
+		return false
+	}
+	return len(clause) == len(name) || measurementPredicate.MatchString(strings.Join(clause[len(name):], " "))
+}
 
 // Bind each quantity to the subject of its own clause, including in
 // comparisons and longer lists of measurements.
@@ -322,7 +352,7 @@ func supportsSpecification(text, title, value string) bool {
 		if end := strings.LastIndexAny(clause, ".!?;\n"); end >= 0 {
 			clause, bound = clause[end+1:], false
 		}
-		bound = title == "" || containsWords(terms(clause), name) || bound && joinedPredicate.MatchString(clause)
+		bound = title == "" || measurementSubject(terms(clause), name, bound)
 		if bound && text[loc[0]:loc[1]] == value {
 			return true
 		}

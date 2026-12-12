@@ -53,6 +53,7 @@ type seenIndex struct {
 	covered, incomplete, risky bool
 	question                   []string
 	reference                  string
+	referenceTitle             []string
 	pending                    map[string]*nameEvidence
 	products                   map[string]string
 	graphProducts              map[string]string

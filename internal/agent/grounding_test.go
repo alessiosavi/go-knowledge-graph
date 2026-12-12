@@ -401,7 +401,7 @@ func TestOpenedTitleAllowsItsOwnVisibleDocumentValue(t *testing.T) {
 	for _, tc := range []struct {
 		text string
 		want bool
-	}{{"Lamp A weighs 120 g.", true}, {"Lamp B weighs 120 g.", false}, {"Lamp A weighs 120 kg.", false}, {"Lamp A weighs 1120 g.", false}, {"Lamp A weighs 40 g. Lamp B weighs 120 g.", false}} {
+	}{{"Lamp A weighs 120 g.", true}, {"Lamp B weighs 120 g.", false}, {"Lamp A weighs 120 kg.", false}, {"Lamp A weighs 1120 g.", false}, {"Lamp A weighs 40 g. Lamp B weighs 120 g.", false}, {"Lamp A weighs 40 g and the Lamp A adapter weighs 120 g.", false}} {
 		st := answerJourneyStore()
 		st.detail.Features = nil
 		st.detail.ProductMentionFields = nil
@@ -496,6 +496,9 @@ func TestSameProductMultipleMeasurements(t *testing.T) {
 		{"Lamp A weighs 120 g and has a 3:1 torque.", true},
 		{"Lamp A pesa 120 g e ha un rapporto di 3:1.", true},
 		{"Lamp A weighs 120 g and Lamp B has a 3:1 torque.", false},
+		{"Lamp A weighs 120 g and the Lamp A adapter has a 3:1 torque.", false},
+		{"The Lamp A adapter has a 3:1 torque.", false},
+		{"The Lamp A has a 3:1 torque.", true},
 		{"Lamp A weighs 120 g and the handle has a 3:1 torque.", false},
 		{"Lamp A weighs 120 g and Lamp B weighs 180 g and has a 3:1 torque.", false},
 		{"Lamp B weighs 120 g and Lamp A has a 3:1 torque.", true},
@@ -549,5 +552,72 @@ func TestDirectOpenRespectsFilteredSearch(t *testing.T) {
 		if len(r.Products) != 1 || st.chunkRead.Load() != 1 {
 			t.Errorf("concurrent=%v, reads=%d, summary=%q", concurrent, st.chunkRead.Load(), r.Summary)
 		}
+	}
+}
+
+func TestReferenceDocumentFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, snippet string
+		ids                 []string
+		want                bool
+	}{
+		{"open only", "get_product", "Lamp A weighs 120 g.", []string{lampA}, true},
+		{"search", "search", "Lamp A weighs 120 g.", []string{lampA}, true},
+		{"other record", "get_product", "Lamp B weighs 180 g.", []string{lampA}, false},
+		{"repeated title", "get_product", "Lamp A", []string{lampA}, false},
+		{"two live references", "search", "Lamp A weighs 120 g.", []string{lampA, lampB}, false},
+		{"stale reference", "search", "Lamp A weighs 120 g.", []string{"shop.example:deleted"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := answerJourneyStore()
+			st.detail.Features = nil
+			st.detail.ProductMentionFields = nil
+			st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", DocID: "doc-a", Domain: "catalog", Text: tc.snippet}}
+			args := `{"id":"a"}`
+			if tc.tool == "search" {
+				args = lampSearch
+			}
+			s, stub := newAnswerHTTPServer(t, st, 3, toolCallReply("read", tc.tool, args), contentReply(`{"evidence_sections":[{"kind":"excerpt","sources":["chunk-a"]}]}`))
+			r := performAnswerJourney(t, s, answerJSON(t, AnswerRequest{Domain: "catalog", Question: "How heavy is it?", Context: &AnswerContext{ProductIDs: tc.ids, History: []HistoryTurn{{Role: "assistant", Text: "Lamp A weighs 999 kg."}}}}))
+			stub.srv.Close()
+			if len(stub.requestBodies) != 2 || len(r.Products) != 0 || (len(r.Passages) == 1) != tc.want || strings.Contains(r.Summary, "120 g") != tc.want || strings.Contains(r.Summary, "999") || strings.Contains(r.Summary, "180 g") {
+				t.Fatal(r.Summary, len(r.Products), len(r.Passages))
+			}
+		})
+	}
+}
+
+func TestDirectEvidenceCardBudget(t *testing.T) {
+	st := answerJourneyStore()
+	st.detail.Features = nil
+	st.detail.ProductMentionFields = nil
+	s := &Server{store: st}
+	args := json.RawMessage(`{"id":"a"}`)
+	ctx := withDomain(t.Context(), "catalog")
+	plain, err := s.toolGetProduct(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.detail.Link = strings.Repeat("x", agentResultBudget-len(wire)-64)
+	st.chunks = []graph.ChunkSearchRow{{ID: "fresh", DocID: "doc-a", Domain: "catalog", Text: "Lamp A weighs 120 g."}}
+	ctx = s.evidenceContext(ctx, "Lamp A", nil)
+	fitted, err := s.toolGetProduct(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fitted.(productDetailOut)
+	wire, err = json.Marshal(out)
+	if err != nil || len(wire) > agentResultBudget || out.ProductID != lampA || !out.Incomplete || len(out.Context) != 0 || out.independent {
+		t.Fatal(err, len(wire), out.Incomplete, len(out.Context), out.independent)
+	}
+	e := evidenceFor(ctx)
+	e.visible = []visibleTool{{"get_product", out}}
+	e.commitVisible()
+	if e.seen.covered || e.seen.Chunk("fresh") || !e.seen.incomplete || len(e.seen.opened) != 1 {
+		t.Fatal("omitted supplement granted coverage or discarded the visible record")
 	}
 }
