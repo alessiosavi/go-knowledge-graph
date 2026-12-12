@@ -352,7 +352,11 @@ func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, 
 		var best []graph.EntitySearchRow
 		for {
 			batch, err := rounds.EntityVectorRound(ctx, vec, depth, scope, limit)
-			if err != nil || ctx.Err() != nil {
+			if err != nil {
+				slog.DebugContext(ctx, "search: entity ANN round failed", "depth", depth, "err", err)
+				break
+			}
+			if ctx.Err() != nil {
 				break
 			}
 			if len(batch) > len(best) {

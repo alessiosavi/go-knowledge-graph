@@ -1979,8 +1979,8 @@ matching. When the exact name lookup
 returns no matches, MCP and agent `get_entity` can use verified advisory fold
 hints. A fold hit carries `match: "fold"`. Unscoped ambiguous names return
 `candidates`, one per domain. Text filters run before ranking and the
-text engine's hit cap. Scoped vector search over-fetches 5× then post-filters,
-so it can return fewer than the requested number of hits.
+text engine's hit cap. Scoped entity vector search starts at 5× depth and widens up to
+640 candidates, filtering in each read. Sparse scopes can still yield fewer hits.
 
 Entity and traversal selectors try a live ID, then a live key, then a recorded
 merge redirect. REST, MCP and agent tool responses include `requested` with the
