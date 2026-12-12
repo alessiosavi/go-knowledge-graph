@@ -16,11 +16,12 @@ import (
 // Evidence instructions are independent of tone, caller presentation, and
 // the tool schema. The same final turn selects evidence in both modes.
 const evidencePolicy = `- Preserve competing interpretations. Search for the expression itself. Similarity and co-occurrence are leads only. Open suggested products and require independent context. Use every supporting edge for a chain.
-- For terminology, ambiguous names, technical attributes or chains, return private JSON {"evidence_sections":[{"kind":"excerpt","sources":["chunk id"]}],"clarify":false,"language":"en"}. Use kind identity with product, attribute with product, field, exact value including unit and optional variant, agreement with independent sources and identical value, or chain with ordered sources. Include only permitted details. Keep ordinary presentation rules for other answers.
+- For terminology, ambiguous names, technical attributes or chains, return private JSON {"evidence_sections":[{"kind":"excerpt","sources":["chunk id"]}],"clarify":false,"language":"en"}. Use kind identity with product, attribute with product, field, exact value including unit and optional variant, agreement with independent sources and identical value, or chain with ordered sources (reverse_second=true for edges sharing a target). Include only permitted details. Keep ordinary presentation rules for other answers.
 `
 
 type assertion struct {
 	Kind, Product, Field, Value, Variant string
+	ReverseSecond                        bool `json:"reverse_second,omitempty"`
 	Sources                              []string
 }
 type proposal struct {
@@ -149,7 +150,7 @@ func (s *seenIndex) verify(a assertion) decision {
 		if a.Kind == "agreement" && len(docs) < 2 {
 			return d
 		}
-		if a.Kind == "chain" && !s.connected(a.Sources) {
+		if a.Kind == "chain" && !s.connected(a.Sources, a.ReverseSecond) {
 			return d
 		}
 		d.text = strings.Join(quotes, "\n\n")
@@ -213,7 +214,7 @@ func (s *seenIndex) verify(a assertion) decision {
 	return d
 }
 
-func (s *seenIndex) connected(ids []string) bool {
+func (s *seenIndex) connected(ids []string, reverseSecond bool) bool {
 	if len(ids) != 2 || ids[0] == ids[1] {
 		return false
 	}
@@ -223,7 +224,10 @@ func (s *seenIndex) connected(ids []string) bool {
 	}
 	for _, a := range first.Provenance.Relations {
 		for _, b := range second.Provenance.Relations {
-			if a.Confirmed && b.Confirmed && a.Type != "" && b.Type != "" && a.To != "" && a.To == b.From && a.From != b.To {
+			if reverseSecond {
+				b.From, b.To = b.To, b.From
+			}
+			if a.From != "" && b.To != "" && a.Confirmed && b.Confirmed && a.Type != "" && b.Type != "" && a.To != "" && a.To == b.From && a.From != b.To {
 				return true
 			}
 		}

@@ -254,7 +254,7 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 	if err != nil {
 		return productLinkSnapshot{}, err
 	}
-	index.postings = titlePostings(ctx, index.searchRows, 16<<20)
+
 	if index.codeErr == nil {
 		index.code, err = buildProductMentionIndex(ctx, observations, true)
 		if err != nil {
@@ -262,8 +262,14 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 		}
 	}
 	start := time.Now()
-	index.discovery = buildNameIndexes(ctx, index.searchRows, true, 32<<20)
-	slog.DebugContext(ctx, "built product link index", "page_ambiguous", index.pageAmbiguous, "name_build", time.Since(start), "partitions", len(index.discovery), "fields_partial", index.fieldsPartial)
+	index.buildDiscovery(ctx)
+	bytes := 0
+	for _, idx := range index.discovery {
+		if idx != nil {
+			bytes += idx.estimatedBytes
+		}
+	}
+	slog.DebugContext(ctx, "built product link index", "estimated_matcher_bytes", bytes, "page_ambiguous", index.pageAmbiguous, "name_build", time.Since(start), "partitions", len(index.discovery), "fields_partial", index.fieldsPartial)
 	if index.codeErr != nil || index.urlOff || index.pageOff || index.productsOff || index.searchOff {
 		slog.WarnContext(ctx, "product link index cap reached",
 			"code", index.codeErr, "url_off", index.urlOff, "page_off", index.pageOff,

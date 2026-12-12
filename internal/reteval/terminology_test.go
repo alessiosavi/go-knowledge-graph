@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,14 +13,16 @@ import (
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/reteval/evidencefixture"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 // Offline experiment only. A matching phrase nominates passages for a live
 // read. No frequency statistic is evidence of a relationship.
 type termDocument struct {
-	domain, source, version, group string
-	rows                           []graph.ChunkSearchRow
+	domain, source, version string
+	labels                  map[string]string // normalized label to scoped entity, type or explicit reference
+	rows                    []graph.ChunkSearchRow
 }
 type occurrence struct {
 	passages []string
@@ -39,11 +39,11 @@ type snapshot struct {
 }
 type termExperiment struct{ current atomic.Pointer[snapshot] }
 
-func observedPhrases(text string, visit func(string)) {
+func observedPhrases(text string, visit func(string, []string)) {
 	words := graph.ProductSearchTokens(graph.FoldProductSearchText(text))
 	for i := range words {
 		for j := i + 2; j <= min(len(words), i+5); j++ {
-			visit(strings.Join(words[i:j], " "))
+			visit(strings.Join(words[i:j], " "), words[max(0, i-8):min(len(words), j+8)])
 		}
 	}
 }
@@ -70,7 +70,7 @@ func (x *termExperiment) publish(domain, version string, docs []termDocument) {
 					frequencies[w]++
 				}
 			}
-			observedPhrases(row.Text, func(p string) {
+			observedPhrases(row.Text, func(p string, nearby []string) {
 				if d.domain != domain {
 					other[p]++
 					return
@@ -81,10 +81,21 @@ func (x *termExperiment) publish(domain, version string, docs []termDocument) {
 					s.phrases[p] = r
 				}
 				r.documents[d.source] = true
-				o := r.contexts[d.group]
+				var contextIDs []string
+				for _, label := range nearby {
+					if id := d.labels[label]; id != "" {
+						contextIDs = append(contextIDs, id)
+					}
+				}
+				slices.Sort(contextIDs)
+				group := strings.Join(slices.Compact(contextIDs), " ")
+				if group == "" {
+					group = strings.Join(nearby, " ")
+				}
+				o := r.contexts[group]
 				if o == nil {
 					o = &occurrence{sources: map[string]bool{}}
-					r.contexts[d.group] = o
+					r.contexts[group] = o
 				}
 				o.passages = append(o.passages, row.ID)
 				o.sources[d.source] = true
@@ -105,7 +116,7 @@ func (x *termExperiment) lookup(domain, version, query string) map[string]float6
 		return nil
 	}
 	out := map[string]float64{}
-	observedPhrases(query, func(p string) {
+	observedPhrases(query, func(p string, _ []string) {
 		if r := s.phrases[p]; r != nil {
 			for _, c := range r.contexts {
 				for _, id := range c.passages {
@@ -118,10 +129,13 @@ func (x *termExperiment) lookup(domain, version, query string) map[string]float6
 }
 func TestDomainIsolationAndDocumentReplacement(t *testing.T) {
 	var x termExperiment
-	d := termDocument{"alpha", "one", "1", "group", []graph.ChunkSearchRow{{Domain: "alpha", ID: "old", Text: "first expression"}}}
+	d := termDocument{"alpha", "one", "1", map[string]string{"motor": "entity:1", "valve": "type:7", "zx52": "ref:1"}, []graph.ChunkSearchRow{{Domain: "alpha", ID: "old", Text: "first expression motor valve ZX52"}}}
 	x.publish("alpha", "1", []termDocument{d, d})
 	if len(x.lookup("alpha", "1", "first expression")) != 1 || len(x.lookup("beta", "1", "first expression")) != 0 || len(x.lookup("alpha", "2", "first expression")) != 0 {
 		t.Fatal("isolation, duplicate or freshness failure")
+	}
+	if group := x.current.Load().phrases["first expression"].contexts["entity:1 ref:1 type:7"]; group == nil || len(group.sources) != 1 || len(group.passages) != 1 {
+		t.Fatal("reference grouping or source deduplication")
 	}
 	d.version = "2"
 	d.rows = []graph.ChunkSearchRow{{Domain: "alpha", ID: "new", Text: "second expression"}}
@@ -135,12 +149,6 @@ func TestDomainIsolationAndDocumentReplacement(t *testing.T) {
 	}
 }
 
-type evidenceCase struct {
-	ID                                 int
-	Group, Lang, Domain, Query, Answer string
-	Sources                            []string
-	Gold                               []int
-}
 type sourceFixture struct {
 	gateStore
 	rows []graph.ChunkSearchRow
@@ -153,31 +161,18 @@ func (s *sourceFixture) ChunkTextSearchInWindow(ctx context.Context, _ string, _
 // Rotate three arms over identical candidate order. Score complete support
 // at the three-passage budget, separately from first-passage quality.
 func TestPairedEvidenceHoldout(t *testing.T) {
-	f, err := os.Open("../../eval/retrieval/evidence/questions.jsonl")
+	cases, err := evidencefixture.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
-	var cases []evidenceCase
 	var docs []termDocument
 	counts := map[string]int{}
 	var corpus [2]termExperiment
-	for {
-		var q evidenceCase
-		if err := dec.Decode(&q); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if q.ID != len(cases) || len(q.Gold) == 0 || q.Answer == "" {
-			t.Fatal(q.ID)
-		}
-		cases = append(cases, q)
+	for _, q := range cases {
 		counts[q.Group]++
 		for j, text := range q.Sources {
 			id := fmt.Sprintf("%d-%d", q.ID, j)
-			docs = append(docs, termDocument{q.Domain, id, "1", q.Group, []graph.ChunkSearchRow{{ID: id, DocID: id, Domain: q.Domain, Text: text}}})
+			docs = append(docs, termDocument{q.Domain, id, "1", nil, []graph.ChunkSearchRow{{ID: id, DocID: id, Domain: q.Domain, Text: text}}})
 		}
 	}
 	if len(cases) != 350 || counts["term"] != 100 || counts["ordinary"] != 100 || counts["approx"] != 100 || counts["multi"] != 50 {

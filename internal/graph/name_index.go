@@ -37,8 +37,9 @@ func nameSpans(words []string, width int) iter.Seq2[[]string, string] {
 // The deletion index is a sorted array of (prefix fingerprint, term ID).
 // Collisions only nominate a candidate. The full string must still verify.
 type nameIndex struct {
-	partial bool
-	tree    nameTrie
+	partial        bool
+	estimatedBytes int
+	tree           nameTrie
 
 	terms   []nameTerm
 	compact map[string]int
@@ -128,6 +129,7 @@ func indexNames(ctx context.Context, count int, get func(int) namedFields, trie 
 	return indexes
 }
 func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, trie bool, budget int, compact bool) (*nameIndex, int) {
+	initial := budget
 	budget -= 512
 	idx := &nameIndex{compact: map[string]int{}, seed: maphash.MakeSeed()}
 	for _, i := range ids {
@@ -210,6 +212,7 @@ func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, t
 		slices.Sort(idx.deletes)
 		idx.deletes = slices.Compact(idx.deletes)
 	}
+	idx.estimatedBytes = initial - budget
 	return idx, budget
 }
 

@@ -73,6 +73,7 @@ func (s *Store) entityNameSnapshot(ctx context.Context, domain string) (snapshot
 	c := s.entityNames.partition(domain)
 	start := time.Now()
 	if v := c.current.Load(); v != nil && time.Now().Before(v.until) {
+		slog.DebugContext(ctx, "entity name index reused", "fresh_for", time.Until(v.until), "labels", len(v.labels))
 		return v
 	}
 	if !c.building.TryLock() {
@@ -124,7 +125,11 @@ func (s *Store) entityNameSnapshot(ctx context.Context, domain string) (snapshot
 	}
 	v.until = time.Now().Add(time.Minute)
 	c.current.Store(v)
-	slog.DebugContext(ctx, "entity name index", "labels", len(v.labels), "build_duration", time.Since(start), "partial", v.indexes == nil)
+	bytes := 0
+	if idx := v.indexes[domain]; idx != nil {
+		bytes = idx.estimatedBytes
+	}
+	slog.DebugContext(ctx, "entity name index", "estimated_matcher_bytes", bytes, "labels", len(v.labels), "build_duration", time.Since(start), "partial", v.indexes == nil)
 	return v
 }
 

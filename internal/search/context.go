@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
@@ -191,7 +192,9 @@ func matchExpression(text string, q []string) (tier, coverage, center int) {
 	// a product or a relationship. Keep exact whole expressions first.
 	if len(q) >= 4 && len(q) <= 64 {
 		for i := 1; i < len(words); i++ {
-			if len(words[i-1]) < 3 || len(words[i]) < 3 {
+			// Do not infer a definition from a partial match on a
+			// model number or another identifier. Whole queries still match.
+			if len(words[i-1]) < 3 || len(words[i]) < 3 || strings.ContainsFunc(words[i-1], unicode.IsNumber) || strings.ContainsFunc(words[i], unicode.IsNumber) {
 				continue
 			}
 			for j := 1; j < len(q); j++ {

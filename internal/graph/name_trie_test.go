@@ -73,7 +73,7 @@ func TestNameIndexComparison(t *testing.T) {
 			var partial int
 			for _, q := range queries[:min(500, len(queries))] {
 				start = time.Now()
-				got, err := productIndex.discover(t.Context(), q.Query, "", 20)
+				got, err := productIndex.DiscoverProducts(t.Context(), q.Query, "", 20)
 				if err != nil {
 					t.Fatal(err)
 				}

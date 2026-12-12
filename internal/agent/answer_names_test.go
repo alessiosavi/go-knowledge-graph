@@ -64,8 +64,8 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 				// Pin the flag-off prompts so a change to the shared constants
 				// cannot move both the actual and expected bytes.
 				for _, prompt := range []struct{ name, text, sha256 string }{
-					{"system", system, "b84c3967030cf0eba9249c4d27bfc149739c2b4cef6ffb780a63e0ab6be3f404"},
-					{"final", finalText, "2fa826c3a0146671be2dfdf1789ac9f890677f648e94db6c0424cb27546c37cf"},
+					{"system", system, "5fd6edb9bc4405d79fbbd2f48a6592103c783d9a3778bc0be9432a7adf59a4d1"},
+					{"final", finalText, "6248b3238d38ae1270716272791949887c95ead5dbe737c3541bcdc100c816b3"},
 				} {
 					if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompt.text))); got != prompt.sha256 {
 						t.Errorf("flag-off %s prompt SHA-256 = %s, want %s", prompt.name, got, prompt.sha256)

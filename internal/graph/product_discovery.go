@@ -32,10 +32,38 @@ func (s *Store) DiscoverProducts(ctx context.Context, q, domain string, limit in
 	if err != nil {
 		return ProductDiscovery{}, err
 	}
-	return index.discover(ctx, q, domain, limit)
+	return index.DiscoverProducts(ctx, q, domain, limit)
 }
 
-func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, limit int) (ProductDiscovery, error) {
+// BuildCatalogueDiscovery constructs an immutable in-memory catalogue for
+// offline evaluation. Only the supplied products and codes are visible.
+func BuildCatalogueDiscovery(ctx context.Context, products []Product, codes []ProductIdentifierObservation) (*ProductLinkIndex, error) {
+	idx := &ProductLinkIndex{}
+	budget := productLinkBudget{maxRows: maxProductLinkRows}
+	for _, p := range products {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		idx.addProductSearchRow(p, &budget)
+		if idx.searchOff {
+			return nil, ErrProductLinkSearchTooLarge
+		}
+	}
+	var err error
+	idx.code, err = buildProductMentionIndex(ctx, codes, true)
+	if err != nil {
+		return nil, err
+	}
+	idx.buildDiscovery(ctx)
+	return idx, ctx.Err()
+}
+
+func (index *ProductLinkIndex) buildDiscovery(ctx context.Context) {
+	index.postings = titlePostings(ctx, index.searchRows, 16<<20)
+	index.discovery = buildNameIndexes(ctx, index.searchRows, true, 32<<20)
+}
+
+func (index *ProductLinkIndex) DiscoverProducts(ctx context.Context, q, domain string, limit int) (ProductDiscovery, error) {
 	var out ProductDiscovery
 	words := ProductSearchTokens(FoldProductSearchText(q))
 	if len(words) == 0 || limit <= 0 {

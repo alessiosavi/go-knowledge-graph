@@ -30,7 +30,7 @@ func TestProductDiscovery(t *testing.T) {
 		{"stone", "ambiguous", "separator", true},
 		{"crystol", "one", "edit", true}, {"crystel43", "", "", false}, {"kit", "", "", false},
 	} {
-		got, err := idx.discover(t.Context(), tc.q, "a", 5)
+		got, err := idx.DiscoverProducts(t.Context(), tc.q, "a", 5)
 		if err != nil || got.Partial {
 			t.Fatal(err, got)
 		}
@@ -47,19 +47,19 @@ func TestProductDiscovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		short, cancel := context.WithTimeout(t.Context(), 2*time.Millisecond)
 		defer cancel()
-		got, err := idx.discover(short, "crystel kit", "a", 5)
+		got, err := idx.DiscoverProducts(short, "crystel kit", "a", 5)
 		if err != nil || !got.Partial || len(got.Names) != 0 || len(got.Base) != 1 || got.Base[0].Match != "exact" {
 			t.Fatal("optional timeout lost exact match", got, err)
 		}
 	})
 	idx.discovery = buildNameIndexes(t.Context(), idx.searchRows, true, 1)
-	got, err := idx.discover(t.Context(), "crystel kit", "a", 5)
+	got, err := idx.DiscoverProducts(t.Context(), "crystel kit", "a", 5)
 	if err != nil || !got.Partial || len(got.Base) != 1 || got.Base[0].Match != "exact" {
 		t.Fatal(got, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := idx.discover(ctx, "crystel", "a", 5); !errors.Is(err, context.Canceled) {
+	if _, err := idx.DiscoverProducts(ctx, "crystel", "a", 5); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -125,7 +125,7 @@ func TestUnknownSpellingWithoutDictionary(t *testing.T) {
 	index.addProductSearchRow(Product{ID: "foreign", Domain: "b", Title: "Lunairs"}, &budget)
 	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 1<<20)
 	for _, q := range []string{"Lunairs", "Qopla", "Oribtal"} {
-		d, err := index.discover(t.Context(), q, "a", 3)
+		d, err := index.DiscoverProducts(t.Context(), q, "a", 3)
 		if err != nil || len(d.Names) != 1 || d.Names[0].Product.ID != "first" || !d.Names[0].Ambiguous {
 			t.Fatal(q, d, err)
 		}
@@ -138,12 +138,12 @@ func TestExactCodeAndNumericSuffixPreservation(t *testing.T) {
 	index.addProductSearchRow(p, &budget)
 	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 1<<20)
 	index.code = BuildProductMentionIndex([]ProductIdentifierObservation{{Product: p, Feature: "catalogue_code", ValueFold: new("LX12345")}})
-	d, err := index.discover(t.Context(), "LX12345", "a", 5)
+	d, err := index.DiscoverProducts(t.Context(), "LX12345", "a", 5)
 	if err != nil || len(d.Base) != 1 || d.Base[0].Match != "code" {
 		t.Fatal(d, err)
 	}
 	for _, q := range []string{"LX12354", "Lunairs 124", "Lunaris124"} {
-		d, err := index.discover(t.Context(), q, "a", 5)
+		d, err := index.DiscoverProducts(t.Context(), q, "a", 5)
 		if err != nil || len(d.Names) != 0 {
 			t.Fatal(q, d, err)
 		}

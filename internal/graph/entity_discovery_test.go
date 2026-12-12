@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -50,5 +51,25 @@ func TestScopedEntityDiscovery(t *testing.T) {
 	rows, err := st.EntityTextSearchIn(t.Context(), "heliokit", Exact("shop"), 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatal("stale alias", rows, err)
+	}
+}
+
+func TestNamePartitionsDoNotEvictSmallerDomain(t *testing.T) {
+	var c entityNameCache
+	first := c.partition("first")
+	for _, key := range []string{"second", "third", "fourth", "fifth"} {
+		c.partition(key)
+	}
+	if len(c.partitions) != 4 || c.partitions["first"] == first {
+		t.Fatal("unbounded entity cache")
+	}
+	indexes := indexNames(t.Context(), 500, func(i int) namedFields {
+		if i == 0 {
+			return namedFields{domain: "small", primary: []string{"lumora"}}
+		}
+		return namedFields{domain: "large", primary: []string{fmt.Sprintf("label%d", i)}}
+	}, true, 4096)
+	if indexes["small"] == nil || indexes["large"] != nil {
+		t.Fatal("oversized domain changed small domain eligibility")
 	}
 }

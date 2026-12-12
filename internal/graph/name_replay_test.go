@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/reteval/evidencefixture"
 )
 
 // Optional offline adapter. Use a directory of frozen JSONL exports. Never
@@ -100,7 +101,7 @@ func TestNameReplay(t *testing.T) {
 	for _, r := range queries {
 		if r.Group == "generic" {
 			generic++
-			d, err := index.discover(t.Context(), r.Query, "", 20)
+			d, err := index.DiscoverProducts(t.Context(), r.Query, "", 20)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +119,7 @@ func TestNameReplay(t *testing.T) {
 			continue
 		}
 		start := time.Now()
-		result, err := index.discover(t.Context(), r.Query, "", 20)
+		result, err := index.DiscoverProducts(t.Context(), r.Query, "", 20)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +180,7 @@ func TestNameReplay(t *testing.T) {
 		if r.Kind == "auto" {
 			k = 3
 		}
-		d, err := index.discover(t.Context(), r.Query, "", k)
+		d, err := index.DiscoverProducts(t.Context(), r.Query, "", k)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,29 +227,20 @@ func TestNameReplay(t *testing.T) {
 // Product questions are scored using only the shuffled observed records.
 // The independent answers are consulted after candidate selection.
 func TestIndependentCatalogueHoldout(t *testing.T) {
-	type trial struct {
-		ID                           int
-		Group, Query, Domain, Answer string
-		Sources                      []string
-		Gold                         []int
+	rows, err := evidencefixture.Read()
+	if err != nil {
+		t.Fatal(err)
 	}
-	rows := replayRows[trial](t, "../../eval/retrieval/evidence", "questions.jsonl")
-	var index ProductLinkIndex
-	budget := productLinkBudget{maxRows: 1000}
+	var products []Product
 	for _, q := range rows {
-		if q.Group != "ordinary" && q.Group != "approx" {
-			continue
-		}
-		for j, source := range q.Sources {
-			fields := strings.Split(source, " — ")
-			p := Product{ID: fmt.Sprintf("%d-%d", q.ID, j), Domain: q.Domain, Title: fields[0]}
-			p.Category, p.Brand, _ = strings.Cut(fields[1], " (")
-			p.Brand = strings.TrimSuffix(p.Brand, ")")
-			index.addProductSearchRow(p, &budget)
+		for _, r := range q.Products() {
+			products = append(products, Product{ID: r.ID, Domain: q.Domain, Title: r.Title, Category: r.Category, Brand: r.Brand})
 		}
 	}
-	index.postings = titlePostings(t.Context(), index.searchRows, 16<<20)
-	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 32<<20)
+	index, err := BuildCatalogueDiscovery(t.Context(), products, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	type metrics struct{ N, Base, Available, Proposed, Supported, Rejected int }
 	for _, group := range []string{"ordinary", "approx"} {
 		var m metrics
@@ -257,7 +249,7 @@ func TestIndependentCatalogueHoldout(t *testing.T) {
 				continue
 			}
 			m.N++
-			d, err := index.discover(t.Context(), q.Query, q.Domain, 20)
+			d, err := index.DiscoverProducts(t.Context(), q.Query, q.Domain, 20)
 			if err != nil || d.Partial {
 				t.Fatal(q.ID, err, d.Partial)
 			}
