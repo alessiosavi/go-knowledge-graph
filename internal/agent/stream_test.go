@@ -354,8 +354,8 @@ func TestStreamHandlerStreamFlagOff(t *testing.T) {
 		t.Fatalf("delta = %+v, err = %v, want plain answer", delta, err)
 	}
 	var resp AskResponse
-	if err := json.Unmarshal([]byte(events[3].data), &resp); err != nil {
-		t.Fatalf("done payload %q: %v", events[3].data, err)
+	if err := json.Unmarshal([]byte(events[4].data), &resp); err != nil {
+		t.Fatalf("done payload %q: %v", events[4].data, err)
 	}
 	if resp.Answer != "plain answer" {
 		t.Errorf("done answer = %q, want the non-streamed reply", resp.Answer)
