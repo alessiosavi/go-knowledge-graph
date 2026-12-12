@@ -223,11 +223,16 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 		limit = min(*args.Limit, productSearchMaxLimit)
 	}
 	args.Limit = &limit
-	out, err := s.store.FindProductsBudget(ctx, args, budget)
+	page, err := s.store.FindProductPage(ctx, args)
+	evidence := finish()
 	if errors.Is(err, graph.ErrProductReadInput) {
 		return nil, argerr.Wrap(err)
 	}
-	return featureProductsOut{out, finish(), args.Cursor != ""}, err
+	if err != nil {
+		return nil, err
+	}
+	out, err := page(budget)
+	return featureProductsOut{out, evidence, args.Cursor != ""}, err
 }
 
 func productToolDomain(scope graph.Scope, domain string) (string, error) {

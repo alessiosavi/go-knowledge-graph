@@ -159,7 +159,7 @@ type graphStore interface {
 	MatchProductNames(context.Context, string, string) (graph.ProductNameMatches, error)
 	GetProduct(context.Context, graph.ProductLookup) (graph.ProductDetail, error)
 	GetProductWithMentions(context.Context, graph.ProductLookup) (graph.ProductDetailWithMentions, graph.ProductMentionRead, error)
-	FindProductsBudget(context.Context, graph.ProductSearchRequest, int) (graph.ProductSearchResult, error)
+	FindProductPage(context.Context, graph.ProductSearchRequest) (graph.ProductSearchPage, error)
 	ListProductFeatures(context.Context) (graph.ProductFeatures, error)
 	ListProductStores(context.Context) (graph.ProductStores, error)
 	ProductCards(context.Context, string, []string, int) (graph.ProductCards, error)
