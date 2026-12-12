@@ -94,6 +94,12 @@ func TestProductTextReadMCP(t *testing.T) {
 	s := NewServer(cfg, st, nil)
 	s.SetEmbedder(graphtest.ProductTextEmbedder{})
 	session := connectServer(t, s)
+	names := callTool(t, session, "find_products", map[string]any{"name": "Ceramickit", "domain": graphtest.TextReadDomain})
+	data, nameErr := json.Marshal(names.StructuredContent)
+	var discovery search.ProductNameResult
+	if nameErr != nil || names.IsError || json.Unmarshal(data, &discovery) != nil || discovery.Mode != "name" || len(discovery.Hits) != 1 || discovery.Hits[0].Product.ID != graphtest.TextReadManyID {
+		t.Fatalf("name: %+v %s", names, data)
+	}
 	r := callTool(t, session, "find_products", map[string]any{"query": "ceramic", "domain": graphtest.TextReadDomain})
 	wire, err := json.Marshal(r.StructuredContent)
 	var query search.ProductQueryResult

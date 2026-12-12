@@ -424,10 +424,10 @@ reported total counts the available associations when either status is set.
 
 ## Text search and aliases
 
-- Entity text search is **name-only by design**: `entity_text_v2` indexes
-  `name` and `domain_tok`, and excludes `aliases`. Alias-only lookups miss
-  (pinned by `TestSearchAliasesAreNotIndexed`). Memgraph text indexes
-  (Tantivy) do not index list properties.
+- By default `entity_text_v2` indexes `name` and `domain_tok`.
+  Alias-only lookups miss (`TestSearchAliasesAreNotIndexed`).
+  [Name discovery](name-discovery.md) adds an optional bounded alias
+  snapshot with live scope and label verification.
 - Bootstrap references `text` and `name` before `domain_tok` for rollback
   compatibility with Memgraph 3.14. That version skips a text-index property
   declared after one with a higher internal ID (IDs follow the first use of

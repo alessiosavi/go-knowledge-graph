@@ -343,7 +343,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	answer := answerMode(ctx)
 	turn := s.chatRequest(ask.Generation, nil)
-	turn.Tools, turn.ToolChoice = toolDefs(), "auto"
+	turn.Tools, turn.ToolChoice = toolDefs(s.cfg.Discovery.WordLists != ""), "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt

@@ -51,7 +51,7 @@ func TestSystemPromptSchema(t *testing.T) {
 	}
 	// Every tool the strategy names must be one the model can call.
 	defined := map[string]bool{}
-	for _, d := range toolDefs() {
+	for _, d := range toolDefs(false) {
 		defined[d.Function.Name] = true
 	}
 	for _, name := range []string{"search", "get_chunks", "cypher"} {

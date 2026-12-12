@@ -38,7 +38,7 @@ func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
 				toolCallsReply(askInstructionChunkCall, second), contentReply("Desk lamps."))
 			ctx := t.Context()
 			req := s.chatRequest(nil, []chatMessage{{Role: "user", Content: "Desk lamps?"}})
-			req.Tools, req.ToolChoice = toolDefs(), "auto"
+			req.Tools, req.ToolChoice = toolDefs(false), "auto"
 			reply, err := s.runTurn(ctx, req, false)
 			if err != nil {
 				t.Fatal(err)

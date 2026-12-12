@@ -100,7 +100,11 @@ func findProductsOutputSchema() *jsonschema.Schema {
 	if err != nil {
 		panic(err)
 	}
-	return &jsonschema.Schema{Type: "object", OneOf: []*jsonschema.Schema{feature, query}}
+	names, err := jsonschema.For[search.ProductNameResult](nil)
+	if err != nil {
+		panic(err)
+	}
+	return &jsonschema.Schema{Type: "object", OneOf: []*jsonschema.Schema{feature, query, names}}
 }
 
 func (s *Server) handleFindProducts(ctx context.Context, req *mcpgo.CallToolRequest, args graph.ProductSearchRequest) (*mcpgo.CallToolResult, any, error) {
@@ -113,7 +117,9 @@ func (s *Server) handleFindProducts(ctx context.Context, req *mcpgo.CallToolRequ
 	}
 	var out any
 	var err error
-	if args.MeaningQuery() != "" {
+	if args.Name != nil {
+		out, err = search.FindProductsName(ctx, s.store, args)
+	} else if args.MeaningQuery() != "" {
 		out, err = search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
 	} else {
 		out, err = s.store.FindProducts(ctx, args)

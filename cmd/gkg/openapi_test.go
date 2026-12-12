@@ -340,8 +340,8 @@ func TestProductTextOpenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for schema, want := range map[string][]ref{
-		"ProductSearchRequest":  {{"#/components/schemas/ProductFeatureSearchRequest"}, {"#/components/schemas/ProductQuerySearchRequest"}},
-		"ProductSearchResponse": {{"#/components/schemas/ProductFeatureSearchResponse"}, {"#/components/schemas/ProductQuerySearchResponse"}},
+		"ProductSearchRequest":  {{"#/components/schemas/ProductFeatureSearchRequest"}, {"#/components/schemas/ProductQuerySearchRequest"}, {"#/components/schemas/ProductNameSearchRequest"}},
+		"ProductSearchResponse": {{"#/components/schemas/ProductFeatureSearchResponse"}, {"#/components/schemas/ProductQuerySearchResponse"}, {"#/components/schemas/ProductNameSearchResponse"}},
 	} {
 		if got := spec.Components.Schemas[schema].OneOf; !slices.Equal(got, want) {
 			t.Errorf("%s oneOf = %v, want %v", schema, got, want)

@@ -171,6 +171,9 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	args.Domain = domain
+	if args.Name != nil {
+		return nil, argerr.New("use search with kind product for catalogue names")
+	}
 	if args.MeaningQuery() != "" {
 		out, err := search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
 		if errors.Is(err, graph.ErrProductReadInput) {

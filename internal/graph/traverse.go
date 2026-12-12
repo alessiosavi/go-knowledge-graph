@@ -403,13 +403,14 @@ type EntitySearchRow struct {
 	MentionCount int
 }
 
-// EntityTextSearch runs the Tantivy entity_text_v2 index. Entity search is
-// name-only by design; aliases are excluded (docs/known-limitations.md).
+// EntityTextSearch runs the name index. Configured word lists add
+// scope-checked, live-verified alias and spelling candidates.
 func (s *Store) EntityTextSearch(ctx context.Context, q string, limit int) ([]EntitySearchRow, error) {
 	return s.EntityTextSearchIn(ctx, q, Scope{}, limit)
 }
 
 func (s *Store) EntityTextSearchIn(ctx context.Context, q string, scope Scope, limit int) ([]EntitySearchRow, error) {
+	original := q
 	call, q, err := scopedTextQuery("entity_text_v2", "name", q, scope)
 	if err != nil {
 		return nil, err
@@ -428,7 +429,11 @@ LIMIT $limit`,
 	if err != nil {
 		return nil, fmt.Errorf("graph: entity text search: %w", err)
 	}
-	return entitySearchRows(recs), nil
+	rows := entitySearchRows(recs)
+	if s.vocabulary != nil && limit > 0 {
+		rows = s.expandEntityNames(ctx, original, scope, rows, limit)
+	}
+	return rows, ctx.Err()
 }
 
 // EntitySearchRowsByID resolves entity ids in one read. Missing ids are

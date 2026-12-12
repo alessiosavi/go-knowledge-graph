@@ -2,6 +2,7 @@ package search_test
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -28,8 +29,10 @@ func TestGraphEvidencePairs(t *testing.T) {
 	})
 	type pair struct{ question, first, second string }
 	var pairs []pair
-	for range 8 {
-		a, b, c := uniqueToken(t), uniqueToken(t), uniqueToken(t)
+	for i := range 8 {
+		// Adjacent clock reads can coincide and collapse one of the hops.
+		suffix := domain + strconv.Itoa(i)
+		a, b, c := "a"+suffix, "b"+suffix, "c"+suffix
 		write := func(x, y string) string {
 			doc, err := st.UpsertDocument(ctx, graph.DocumentInput{Kind: "file", Source: uniqueSearchSource(t), Hash: "frozen", Domain: domain, DomainChosen: true})
 			if err != nil {
