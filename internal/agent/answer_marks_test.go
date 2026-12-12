@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 func checkMarks(t *testing.T, text string, seen *seenIndex, products, chunks []string, dropped int, summary string) {
@@ -248,6 +251,166 @@ func TestResponseMarksGrammar(t *testing.T) {
 	const want = "Keep [[arbitrary]], [[other text]] and [[unclosed. Pick A. Cite. Skip."
 	if got := marks.summary(input); got != want {
 		t.Errorf("summary = %q, want %q", got, want)
+	}
+}
+
+func TestResponseMarksRecoverPrefixedIDs(t *testing.T) {
+	const graphA = "0123456789abcdef0123456789abcdef"
+	const graphB = "fedcba9876543210fedcba9876543210"
+	const bareVariant = "dddddddddddddddddddddddddddddddd"
+	const fullVariant = "shop.example:variant"
+	const productB = "other.example:sku:blue"
+	const chunk = "chunk:manual:1"
+	const unknown = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	seen := newSeenIndex()
+	seen.record("get_product", productDetailOut{ProductDetail: graph.ProductDetail{
+		Product:  graph.Product{ID: graphA, ProductID: lampA, Store: "shop.example"},
+		Variants: []graph.ProductVariant{{ProductID: bareVariant}, {ProductID: fullVariant}},
+	}})
+	seen.addProduct(graphB, productB)
+	seen.products["1031"] = lampA // Legacy lookup can contain a replay alias.
+	seen.products["shop.example:member"] = lampA
+	seen.addExcerpt(responseChunkA, Excerpt{Tool: "get_chunks"})
+	seen.addExcerpt(chunk, Excerpt{Tool: "get_chunks"})
+	seen.addProduct("", "earliest:"+productB)
+	seen.addProduct("", "other.example:"+graphA)
+
+	for _, tc := range []struct {
+		name, text, summary            string
+		products, alternatives, chunks []string
+		dropped                        int
+	}{
+		{name: "store then graph ID", text: "Pick [[shop.example:" + graphA + "]].", summary: "Pick.", products: []string{lampA}},
+		{name: "unknown example store then product ID", text: "Pick [[placeholder.example:" + productB + "]].", summary: "Pick.", products: []string{productB}},
+		{name: "own store then product ID", text: "Pick [[other.example:" + productB + "]].", summary: "Pick.", products: []string{productB}},
+		{name: "passage label", text: "Read [[chunk id: " + responseChunkA + "]].", summary: "Read.", chunks: []string{responseChunkA}},
+		{name: "several prefixes and spaces", text: "Pick [[\tproduct id : candidate:  shop.example :\u2009" + graphA + " ]].", summary: "Pick.", products: []string{lampA}},
+		{name: "wrong store", text: "Pick [[shop.example:" + graphB + "]].", summary: "Pick.", dropped: 1},
+		{name: "wrong store before empty segment", text: "Pick [[shop.example::" + graphB + "]].", summary: "Pick.", dropped: 1},
+		{name: "wrong store before label", text: "Pick [[shop.example:label:" + graphB + "]].", summary: "Pick.", dropped: 1},
+		{name: "wrong store before matching store", text: "Pick [[shop.example:other.example:" + graphB + "]].", summary: "Pick.", dropped: 1},
+		{name: "wrong store after label", text: "Pick [[label:shop.example:" + graphB + "]].", summary: "Pick.", dropped: 1},
+		{name: "wrong store before product ID", text: "Pick [[shop.example:" + productB + "]].", summary: "Pick.", dropped: 1},
+		{name: "exact ID before wrong store check", text: "Pick [[other.example:" + graphA + "]].", summary: "Pick.", products: []string{"other.example:" + graphA}},
+		{name: "exact ID before suffix", text: "Pick [[earliest:" + productB + "]].", summary: "Pick.", products: []string{"earliest:" + productB}},
+		{name: "first full suffix wins", text: "Pick [[item:earliest:" + productB + "]].", summary: "Pick.", products: []string{"earliest:" + productB}},
+		{name: "bare source", text: "Pick [[item:1031]].", summary: "Pick.", dropped: 1},
+		{name: "bare variant with graph ID shape", text: "Pick [[item:" + bareVariant + "]].", summary: "Pick.", dropped: 1},
+		{name: "exact variant still resolves", text: "Pick [[" + bareVariant + "]].", summary: "Pick.", products: []string{lampA}},
+		{name: "full variant", text: "Pick [[item:" + fullVariant + "]].", summary: "Pick.", dropped: 1},
+		{name: "full replay alias", text: "Pick [[item:shop.example:member]].", summary: "Pick.", dropped: 1},
+		{name: "unknown compact", text: "Pick [[shop.example:" + unknown + "]].", summary: "Pick.", dropped: 1},
+		{name: "unknown spaced", text: "Pick [[product id: other.example:missing]].", summary: "Pick [[product id: other.example:missing]]."},
+		{name: "case-sensitive", text: "Pick [[item:" + strings.ToUpper(graphA) + "]].", summary: "Pick.", dropped: 1},
+		{name: "whole suffix required", text: "Pick [[item:" + graphA + "-more]].", summary: "Pick.", dropped: 1},
+		{name: "punctuation in chunk ID", text: "Read [[evidence:" + chunk + "]].", summary: "Read.", chunks: []string{chunk}},
+		{name: "group compact and exact", text: "Pick [[shop.example:" + graphA + ", " + productB + "]].", summary: "Pick.", products: []string{lampA, productB}},
+		{name: "group spaced and exact", text: "Pick [[product id: " + lampA + ", " + productB + "]].", summary: "Pick.", products: []string{lampA, productB}},
+		{name: "partly known group", text: "Pick [[" + lampA + ", " + unknown + ", " + chunk + "]].", summary: "Pick.", products: []string{lampA}, chunks: []string{chunk}, dropped: 1},
+		{name: "partly known group with recovery", text: "Pick [[product id: " + lampA + ", " + unknown + ", " + chunk + "]].", summary: "Pick.", products: []string{lampA}, chunks: []string{chunk}, dropped: 1},
+		{name: "group with prose", text: "Pick [[product id: " + lampA + ", keep this text]].", summary: "Pick [[product id: " + lampA + ", keep this text]]."},
+		{name: "legacy spaces separate tokens", text: "Pick [[" + lampA + " " + productB + "]].", summary: "Pick.", products: []string{lampA, productB}},
+		{name: "code span with bracketed prose", text: "Keep `[[chunk id: unknown]]`.", summary: "Keep `[[chunk id: unknown]]`."},
+		{name: "unterminated marker", text: "Keep [[item:" + lampA + " on the same line.", summary: "Keep [[item:" + lampA + " on the same line."},
+		{name: "deduplication and alternative promotion", text: "Try [[!alt: product id: " + lampA + ", " + productB + "]]. Pick [[shop.example:" + graphA + ", " + lampA + "]].", summary: "Try. Pick.", products: []string{lampA}, alternatives: []string{productB}},
+		{name: "JSON value only", text: `{"[[shop.example:` + graphA + `]]":"Pick [[shop.example:` + graphA + `]].","number":[[12345678901234567890123456789012]]}`, summary: `{"[[shop.example:` + graphA + `]]":"Pick .","number":[[12345678901234567890123456789012]]}`, products: []string{lampA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marks := resolveResponseMarks(tc.text, seen, config.MaxAnswerProducts)
+			if !slices.Equal(marks.Products, tc.products) || !slices.Equal(marks.Alternatives, tc.alternatives) ||
+				!slices.Equal(marks.Chunks, tc.chunks) || marks.NotReturned != tc.dropped {
+				t.Errorf("marks = %+v, want products %v, alternatives %v, chunks %v, dropped %d",
+					marks, tc.products, tc.alternatives, tc.chunks, tc.dropped)
+			}
+			if got := marks.summary(tc.text); got != tc.summary {
+				t.Errorf("summary = %q, want %q", got, tc.summary)
+			}
+		})
+	}
+}
+
+func TestResponseMarksDoNotRecoverHiddenVariant(t *testing.T) {
+	const hidden = "shop.example:hidden-variant"
+	out := productDetailOut{
+		ProductDetailWithMentions: graph.ProductDetailWithMentions{
+			ProductDetail: graph.ProductDetail{Product: graph.Product{ProductID: lampA, Store: "shop.example"}},
+		},
+		selectedVariant: hidden,
+	}
+	wire, err := json.Marshal(out)
+	if err != nil || strings.Contains(string(wire), hidden) {
+		t.Fatalf("tool payload includes the hidden variant or failed to marshal: %s (%v)", wire, err)
+	}
+	seen := newSeenIndex()
+	seen.record("get_product", out)
+	exact := resolveResponseMarks("[["+hidden+"]]", seen, 1)
+	if !slices.Equal(exact.Products, []string{lampA}) || exact.NotReturned != 0 {
+		t.Errorf("exact variant = %+v, want the canonical product", exact)
+	}
+	prefixed := resolveResponseMarks("[[item:"+hidden+"]]", seen, 1)
+	if len(prefixed.Products) != 0 || prefixed.NotReturned != 1 {
+		t.Errorf("prefixed variant = %+v, want one drop", prefixed)
+	}
+}
+
+func TestResponseMarksRecoveryLimits(t *testing.T) {
+	seen := newSeenIndex()
+	seen.addProduct("", lampA)
+	const label = "item:"
+	const padding = 512 - len(label) - len(lampA) - 1
+	atByteLimit := label + strings.Repeat("é", padding/2) + strings.Repeat("x", padding%2) + ":" + lampA
+	longExactID := "shop.example:" + strings.Repeat("x", 512)
+	seen.addProduct("", longExactID)
+	for _, tc := range []struct {
+		name, id, product string
+		dropped           int
+	}{
+		{name: "512 bytes", id: atByteLimit, product: lampA},
+		{name: "513 bytes", id: "x" + atByteLimit, dropped: 1},
+		{name: "four cuts", id: label + strings.Repeat(":", 3) + lampA, product: lampA},
+		{name: "five cuts", id: label + strings.Repeat(":", 4) + lampA, dropped: 1},
+		{name: "colon-heavy", id: label + strings.Repeat(":", 4096) + lampA},
+		{name: "long exact ID", id: longExactID, product: longExactID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marks := resolveResponseMarks("[["+tc.id+"]]", seen, 1)
+			var want []string
+			if tc.product != "" {
+				want = []string{tc.product}
+			}
+			if !slices.Equal(marks.Products, want) || marks.NotReturned != tc.dropped {
+				t.Errorf("marks = %+v, want products %v and %d drops", marks, want, tc.dropped)
+			}
+		})
+	}
+}
+
+func TestResponseMarksRecoveredProductsUseProductCap(t *testing.T) {
+	seen := newSeenIndex()
+	seen.addProduct("", lampA)
+	seen.addProduct("", lampB)
+	seen.addExcerpt(responseChunkA, Excerpt{Tool: "get_chunks"})
+	text := "Pick [[label:" + lampA + ", " + lampB + "]]. Read [[chunk id: " + responseChunkA + "]]."
+	marks := resolveResponseMarks(text, seen, 1)
+	if !slices.Equal(marks.Products, []string{lampA}) || !slices.Equal(marks.Chunks, []string{responseChunkA}) ||
+		marks.NotReturned != 0 || marks.summary(text) != "Pick. Read." {
+		t.Fatalf("marks = %+v and summary = %q, want first product and passage with no drops", marks, marks.summary(text))
+	}
+}
+
+func TestResponseMarksRecoveryUsesRetainedEvidence(t *testing.T) {
+	const graphA = "0123456789abcdef0123456789abcdef"
+	const graphB = "fedcba9876543210fedcba9876543210"
+	seen := newSeenIndex()
+	seen.addProduct(graphA, lampA)
+	seen.addProduct(graphB, "other.example:blue")
+	retainCompactionEvidence(seen, &conversation.Checkpoint{
+		Evidence: conversation.Evidence{Products: []conversation.ProductRef{{ID: lampA}}},
+	})
+	text := "Pick [[other.example:" + graphA + "]]. Ignore [[label:" + graphB + "]]."
+	marks := resolveResponseMarks(text, seen, config.MaxAnswerProducts)
+	if !slices.Equal(marks.Products, []string{lampA}) || marks.NotReturned != 1 || marks.summary(text) != "Pick. Ignore." {
+		t.Fatalf("marks = %+v, want the retained product and one drop", marks)
 	}
 }
 

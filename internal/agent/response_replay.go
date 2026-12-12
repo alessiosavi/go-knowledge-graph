@@ -118,7 +118,9 @@ func (s *Server) loadReplayProducts(ctx context.Context, answer *answerLoopState
 		for _, alias := range ledger.aliases[id] {
 			if cards.Resolved[alias] == id {
 				product.requestedAliases = append(product.requestedAliases, alias)
-				answer.Seen.addProduct(alias, id)
+				if alias != "" {
+					answer.Seen.products[alias] = id
+				}
 			}
 		}
 		ref.products = append(ref.products, product)
