@@ -25,6 +25,9 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		return base, false
 	}
 	mode := st.EvidenceMode()
+	if opt.contextual && mode == "" {
+		mode = "graph_two_hop"
+	}
 	for _, arm := range []string{"graph_one_hop", "graph_two_hop", "graph_ppr"} {
 		if on, set := opt.legOverrides[arm]; set {
 			if on {
@@ -48,7 +51,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 	for _, h := range topHits(slices.Clone(entities), len(entities)) {
 		name := phrase(h.Title)
 		if len(name) > 4 && strings.Contains(query, name) && opt.scope.Contains(h.Domain) {
-			if query == name {
+			if query == name && !opt.contextual {
 				return base, false
 			}
 			if len(request.Entities) < 3 {
@@ -57,10 +60,12 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		}
 	}
 	for _, h := range base[:min(len(base), 5)] {
-		request.Passages = append(request.Passages, h.ID)
+		if !opt.contextual || h.Direct {
+			request.Passages = append(request.Passages, h.ID)
+		}
 	}
 	// Avoid unrelated graph drift for general queries without an anchor.
-	if len(request.Entities) == 0 {
+	if len(request.Entities) == 0 && (!opt.contextual || len(request.Passages) == 0) {
 		return base, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
@@ -79,7 +84,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		opt.recordLeg(mode, 0)
 		return base, false
 	}
-	ordered := rankEvidence(edges, request.Entities, mode == "graph_ppr")
+	ordered := rankEvidence(edges, request.Entities, mode == "graph_ppr" && len(request.Entities) > 0)
 	opt.recordLeg(mode, len(ordered))
 	if len(ordered) == 0 {
 		return base, false
@@ -87,6 +92,39 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 	rows := map[string]graph.ChunkSearchRow{}
 	for _, e := range edges {
 		rows[e.Passage.ID] = e.Passage
+	}
+	if opt.contextual {
+		// Keep direct phrases first. Expansion supplies additional contexts,
+		// never an independent vote for an existing passage.
+		out := slices.Clone(base)
+		seen := map[string]bool{}
+		for _, h := range base {
+			seen[h.ID] = true
+		}
+		for _, id := range ordered {
+			if seen[id] || len(out) >= limit {
+				continue
+			}
+			row := rows[id]
+			hits := contextualHits([]Hit{{Kind: "chunk", ID: id, Domain: row.Domain, DocID: row.DocID, Title: row.Title, DocumentDate: row.DocumentDate, DocumentDateSource: row.DocumentDateSource}}, rows, q, 1)
+			if len(hits) > 0 {
+				hits[0].Direct = false
+				out = append(out, hits[0])
+			}
+		}
+		for i, h := range out {
+			for _, edge := range edges {
+				if h.ID != edge.Passage.ID {
+					continue
+				}
+				if out[i].Provenance == nil {
+					out[i].Provenance = &Provenance{}
+				}
+				p := out[i].Provenance
+				p.Relations = append(p.Relations, Relation{edge.From, edge.To, edge.Type, edge.Confirmed})
+			}
+		}
+		return out, true
 	}
 	direct := make([]string, 0, len(base))
 	byID := map[string]Hit{}

@@ -261,3 +261,30 @@ func TestOrdinaryWordAndProductInterpretation(t *testing.T) {
 		t.Fatal(answer)
 	}
 }
+
+type chainStore struct {
+	*answerHTTPStore
+	broken bool
+}
+
+func (*chainStore) EvidenceMode() string { return "" }
+func (s *chainStore) SearchEvidence(ctx context.Context, r graph.EvidenceRequest) ([]graph.EvidenceEdge, error) {
+	if len(r.Passages) != 1 || r.Passages[0] != "chunk-a" || r.Scope.Root != "catalog" {
+		return nil, errors.New("missing direct anchor")
+	}
+	return []graph.EvidenceEdge{
+		{From: "a", To: "b", Type: "SUPPLIES", Confirmed: true, Hop: 1, Passage: s.chunks[0]},
+		{From: "b", To: "c", Type: "POWERS", Confirmed: !s.broken, Hop: 2, Passage: graph.ChunkSearchRow{ID: "chunk-b", Domain: "catalog", DocID: "doc-b", Text: "The converter powers the display."}},
+	}, nil
+}
+func TestMultiHopClaimRequiresEveryEdge(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		st := &chainStore{answerJourneyStore(), broken}
+		st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "The power unit supplies the converter."}}
+		s, _ := newAnswerHTTPServer(t, st, 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"chain","sources":["chunk-a","chunk-b"]}]}`))
+		r := performAnswerJourney(t, s, `{"question":"power unit","domain":"catalog"}`)
+		if strings.Contains(r.Summary, "display") == broken || len(r.Passages) != map[bool]int{true: 1, false: 2}[broken] {
+			t.Fatal(broken, r.Summary, len(r.Passages))
+		}
+	}
+}
