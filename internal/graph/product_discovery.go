@@ -15,6 +15,7 @@ type ProductSuggestion struct {
 	Match     string  `json:"match"`
 	Span      string  `json:"span,omitempty"`
 	strength  int
+	competes  bool
 	Ambiguous bool `json:"ambiguous,omitempty"`
 }
 
@@ -66,6 +67,36 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		}
 		out.Base = append(out.Base, ProductSuggestion{Product: p, Match: match})
 	}
+	// The legacy title ranker intentionally ignores a one-word title
+	// inside a sentence. Append a unique whole title from the authorized
+	// postings only after preserving the existing title and code results.
+	if len(words) > 1 {
+		for _, w := range words {
+			if len(out.Base) >= limit {
+				break
+			}
+			bucket := index.postings[w]
+			if utf8.RuneCountInString(w) < 5 || len(bucket) > 30 {
+				continue
+			}
+			var owner *Product
+			for _, i := range bucket {
+				row := &index.searchRows[i]
+				if len(row.title) != 1 || domain != "" && row.product.Domain != domain {
+					continue
+				}
+				if owner != nil {
+					owner = nil
+					break
+				}
+				owner = &row.product
+			}
+			if owner != nil && !seen[owner.ID] {
+				seen[owner.ID] = true
+				out.Base = append(out.Base, ProductSuggestion{Product: *owner, Match: "exact", Span: w})
+			}
+		}
+	}
 	out.Partial = index.fieldsPartial || index.codeErr != nil || index.discovery == nil
 	// Keep completed title and code hits when spelling work runs out of
 	// time. Leave the caller room to merge and return those results.
@@ -106,7 +137,10 @@ func (index *ProductLinkIndex) discover(ctx context.Context, q, domain string, l
 		if numericConflict(words, h.span, row) || h.reason != "separator" && conflictsWithSuffix(words, h.span, row.title) {
 			continue
 		}
-		out.Names = append(out.Names, ProductSuggestion{Product: row.product, Match: h.reason, Span: h.span, strength: h.rank, Ambiguous: h.ambiguous})
+		// Retain edit candidates even when they compete with an exact
+		// observed name. Require another matching word to suggest one.
+		_, competes := index.discovery[row.product.Domain].compact[strings.ReplaceAll(h.span, " ", "")]
+		out.Names = append(out.Names, ProductSuggestion{Product: row.product, Match: h.reason, Span: h.span, strength: h.rank, competes: h.reason == "edit" && competes, Ambiguous: h.ambiguous})
 		if len(out.Names) == min(5, limit) {
 			break
 		}
@@ -134,10 +168,10 @@ func conflictsWithSuffix(query []string, span string, title []string) bool {
 		return false
 	}
 	suffix := query[len(query)-1]
-	if utf8.RuneCountInString(suffix) > 2 || IsProductSearchStopword(suffix) {
+	if utf8.RuneCountInString(suffix) > 2 {
 		return false
 	}
-	if !strings.Contains(productSearchPhrase(query), " "+span+" ") {
+	if !strings.HasSuffix(productSearchPhrase(query), " "+span+" "+suffix+" ") {
 		return false
 	}
 	return !slices.ContainsFunc(title, func(w string) bool {
@@ -218,7 +252,7 @@ func AdditionalName(q string, names []ProductSuggestion, ordinary []string) (Pro
 				covered++
 			}
 		}
-		if covered > 0 && covered*2 >= len(words) {
+		if covered > 0 && covered*2 >= len(words) && (!h.competes || covered > len(strings.Fields(h.Span))) {
 			h.Ambiguous = true
 			return h, true
 		}

@@ -39,7 +39,7 @@ func nameSpans(words []string, width int) iter.Seq2[[]string, string] {
 type nameIndex struct {
 	partial bool
 	tree    nameTrie
-	vocab   map[string]bool
+
 	terms   []nameTerm
 	compact map[string]int
 
@@ -129,19 +129,13 @@ func indexNames(ctx context.Context, count int, get func(int) namedFields, trie 
 }
 func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, trie bool, budget int, compact bool) (*nameIndex, int) {
 	budget -= 512
-	idx := &nameIndex{vocab: map[string]bool{}, compact: map[string]int{}, seed: maphash.MakeSeed()}
+	idx := &nameIndex{compact: map[string]int{}, seed: maphash.MakeSeed()}
 	for _, i := range ids {
 		row := get(i)
 		if ctx.Err() != nil || budget < 0 {
 			return nil, 0
 		}
 		for field, words := range append([][]string{row.primary, row.secondary}, row.aliases...) {
-			for _, w := range words {
-				if !idx.vocab[w] {
-					budget -= 72
-					idx.vocab[w] = true
-				}
-			}
 			width := 4
 			if field == 1 {
 				width = 2
@@ -265,7 +259,7 @@ func (idx *nameIndex) match(ctx context.Context, words []string, hits map[int]na
 		if id, ok := idx.compact[key]; ok {
 			add(idx.terms[id], "separator", 3)
 		}
-		if n < 5 || len(span) > 2 || !slices.ContainsFunc(span, func(w string) bool { return !idx.vocab[w] }) {
+		if n < 5 || len(span) > 2 {
 			continue
 		}
 		distance := 1

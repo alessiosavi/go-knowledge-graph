@@ -64,6 +64,9 @@ func TestNameIndexComparison(t *testing.T) {
 			elapsed := time.Since(start)
 			var bytes int
 			for _, idx := range productIndex.discovery {
+				if idx == nil {
+					continue
+				}
 				bytes += cap(idx.tree)*16 + cap(idx.deletes)*8
 			}
 			var times []time.Duration
