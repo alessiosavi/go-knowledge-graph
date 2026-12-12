@@ -44,7 +44,7 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	asserted := got["asserted"].(map[string]any)
 	assertSettingsKeys(t, asserted, "judge", "facts", "ingest", "agent")
 	assertSettingsKeys(t, asserted["judge"].(map[string]any), "mode", "store_inputs", "verify_floor", "sample_pct")
-	assertSettingsKeys(t, asserted["facts"].(map[string]any), "require_confirmation", "allow_unverified_reads")
+	assertSettingsKeys(t, asserted["facts"].(map[string]any), "require_confirmation", "allow_unverified_reads", "evidence_mode")
 	assertSettingsKeys(t, asserted["ingest"].(map[string]any), "store_floor", "assert_floor")
 	assertSettingsKeys(t, asserted["agent"].(map[string]any), "enabled")
 	if proj["judge"].(map[string]any)["base_url"] != baseURL {
@@ -121,7 +121,7 @@ func TestEvalSettingsHashIgnoresOverridesAndAsserted(t *testing.T) {
 	}
 	for key, value := range map[string]string{
 		"GKG_JUDGE_MODE": "sample", "GKG_JUDGE_STORE_INPUTS": "true", "GKG_JUDGE_VERIFY_FLOOR": "0.71",
-		"GKG_JUDGE_SAMPLE_PCT": "25", "GKG_FACTS_REQUIRE_CONFIRMATION": "false", "GKG_FACTS_ALLOW_UNVERIFIED_READS": "true",
+		"GKG_JUDGE_SAMPLE_PCT": "25", "GKG_FACTS_REQUIRE_CONFIRMATION": "false", "GKG_FACTS_ALLOW_UNVERIFIED_READS": "true", "GKG_FACTS_EVIDENCE_MODE": "graph_ppr",
 		"GKG_INGEST_STORE_FLOOR": "0.61", "GKG_INGEST_ASSERT_FLOOR": "0.91", "GKG_AGENT_ENABLED": "true",
 	} {
 		t.Setenv(key, value)
@@ -129,7 +129,7 @@ func TestEvalSettingsHashIgnoresOverridesAndAsserted(t *testing.T) {
 	third, _ := readEvalSettings(t)
 	wantAsserted := map[string]any{
 		"judge":  map[string]any{"mode": "sample", "store_inputs": true, "verify_floor": .71, "sample_pct": float64(25)},
-		"facts":  map[string]any{"require_confirmation": false, "allow_unverified_reads": true},
+		"facts":  map[string]any{"require_confirmation": false, "allow_unverified_reads": true, "evidence_mode": "graph_ppr"},
 		"ingest": map[string]any{"store_floor": .61, "assert_floor": .91},
 		"agent":  map[string]any{"enabled": true},
 	}

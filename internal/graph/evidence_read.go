@@ -102,9 +102,14 @@ func (s *Store) SearchEvidence(ctx context.Context, r EvidenceRequest) ([]Eviden
  WHERE e.id IN $ids AND start.domain=e.domain AND start.doc_id=sourceDoc.id AND sourceDoc.domain=e.domain AND sourceDoc.status='done'`+sourceDates+`
  WITH e,sourceDoc,ref.id AS lookup_id`+resolveProductID+`
  WHERE p.domain=e.domain
- WITH e,sourceDoc,p
- MATCH (other:ProductRef {id:p.id})<-[:REFS]-(d:Document)-[:HAS_CHUNK]->(c:Chunk)
- WHERE d.id<>sourceDoc.id AND d.domain=e.domain`, `e.id AS source,'product:'+p.id AS target,false AS confirmed`, share/8, false); err != nil {
+ WITH DISTINCT e,sourceDoc,p AS product
+ CALL {
+  WITH product
+  WITH product.id AS owner_id`+productOwnerRefs+`
+  RETURN a AS relatedRef
+ }
+ MATCH (relatedRef)<-[:REFS]-(d:Document)-[:HAS_CHUNK]->(c:Chunk)
+ WHERE d.id<>sourceDoc.id AND d.domain=e.domain`, `e.id AS source,'product:'+product.id AS target,false AS confirmed`, share/8, false); err != nil {
 						return err
 					}
 				}

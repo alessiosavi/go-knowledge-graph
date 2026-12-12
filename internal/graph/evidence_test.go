@@ -26,15 +26,19 @@ func TestEvidenceNeighborhood(t *testing.T) {
  (a)-[:USES {doc_id:'d',chunk_id:'second',low_confidence:true}]->(c),
  (a)-[:USES {doc_id:'d',chunk_id:'second',judge:'confirmed'}]->(other),
  (a)-[:USES {doc_id:'old',chunk_id:'outside',judge:'confirmed'}]->(c),
- (d)-[:REFS]->(ref:ProductRef {id:'owner'}),(d2)-[:REFS]->(ref),
- (:Product {id:'owner',domain:'shop'})`, nil)
+ (d)-[:REFS]->(:ProductRef {id:'variant-a'}),(d2)-[:REFS]->(:ProductRef {id:'variant-b'}),
+ (owner:Product {id:'owner',domain:'shop'})-[:HAS_VARIANT]->(:ProductVariant {id:'variant-a'}),
+ (owner)-[:HAS_VARIANT]->(:ProductVariant {id:'variant-b'})`, nil)
 	w, err := ParseDateWindow("2026-01-01", "2026-05-01")
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := EvidenceRequest{Entities: []string{"a"}, Passages: []string{"first"}, Window: w, Scope: Exact("shop"), Limit: 200, Hops: 2}
-	for _, confirmed := range []bool{false, true} {
-		s.confirmFacts = confirmed
+	for _, tc := range []struct{ confirmedOnly, wantUnjudged bool }{
+		{confirmedOnly: false, wantUnjudged: true},
+		{confirmedOnly: true, wantUnjudged: false},
+	} {
+		s.confirmFacts = tc.confirmedOnly
 		edges, err := s.SearchEvidence(t.Context(), r)
 		if err != nil {
 			t.Fatal(err)
@@ -46,8 +50,8 @@ func TestEvidenceNeighborhood(t *testing.T) {
 			}
 			ids = append(ids, e.Passage.ID)
 		}
-		if !slices.Contains(ids, "first") || !slices.Contains(ids, "product") || slices.Contains(ids, "second") == confirmed {
-			t.Fatalf("confirmed=%v ids=%v", confirmed, ids)
+		if !slices.Contains(ids, "first") || !slices.Contains(ids, "product") || slices.Contains(ids, "second") != tc.wantUnjudged {
+			t.Fatalf("confirmedOnly=%v wantUnjudged=%v ids=%v", tc.confirmedOnly, tc.wantUnjudged, ids)
 		}
 	}
 }
