@@ -241,6 +241,13 @@ func TestResponsePromptsBilingualSearchFitsFixedCap(t *testing.T) {
 				!strings.Contains(system, tc.want) || strings.Contains(system, tc.exclude) {
 				t.Errorf("bilingual search at L=%d must say %q and omit %q", tc.limit, tc.want, tc.exclude)
 			}
+			// v2 words and places the bilingual search like v1: inside the read rule, not as a standalone turn rule.
+			if strings.Contains(system, "Search Italian and English keywords") {
+				t.Errorf("bilingual search at L=%d must not be a standalone turn rule", tc.limit)
+			}
+			if tc.limit > 1 && strings.Count(system, promptCiteProductAndPassage+"; within the caller's format, report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial). "+promptSearchAndReadPassages) != 1 {
+				t.Errorf("read rule at L=%d must carry v1's search wording once", tc.limit)
+			}
 		})
 	}
 }
