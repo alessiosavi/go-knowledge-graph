@@ -24,7 +24,17 @@ func evalLegFlags(fs *flag.FlagSet, legs *map[string]bool) {
 		if !ok || err != nil || name == "" || strings.ContainsAny(name, " \t\r\n") {
 			return errors.New("expected a leg name and boolean")
 		}
-		if name != "chunk_dense" {
+		switch name {
+		case "chunk_dense":
+		case "graph_one_hop", "graph_two_hop", "graph_ppr":
+			if enabled {
+				for other, on := range *legs {
+					if on && other != name && strings.HasPrefix(other, "graph_") {
+						return errors.New("enable only one graph retrieval mode")
+					}
+				}
+			}
+		default:
 			return fmt.Errorf("unsupported retrieval leg %q", name)
 		}
 		if _, exists := (*legs)[name]; exists {

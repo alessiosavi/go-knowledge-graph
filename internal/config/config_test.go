@@ -1144,3 +1144,28 @@ func TestAgentStateConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestEvidenceModeConfig(t *testing.T) {
+	const key = "GKG_FACTS_EVIDENCE_MODE"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte("facts:\n  evidence_mode: graph_two_hop\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p)
+	if err != nil || cfg.Facts.EvidenceMode != "graph_two_hop" {
+		t.Fatal(cfg.Facts, err)
+	}
+	t.Setenv(key, "graph_ppr")
+	cfg, err = config.Load(p)
+	if err != nil || cfg.Facts.EvidenceMode != "graph_ppr" {
+		t.Fatal(cfg.Facts, err)
+	}
+	t.Setenv(key, "unknown")
+	if _, err := config.Load(p); err == nil {
+		t.Fatal("invalid mode enabled")
+	}
+}

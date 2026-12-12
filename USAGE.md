@@ -2121,7 +2121,7 @@ fixed-depth experiment, pass
 `--candidate-depth N` with N at least as large as the largest K. The run then
 searches once at N and scores each K from that list. Reports include anchor
 recall, ranks and the hit counts for index reads that ran at each K. The
-legs are `entity_text`, `entity_vector`, `chunk_bm25` and `chunk_dense`.
+legs include `entity_text`, `entity_vector`, `chunk_bm25` and `chunk_dense`.
 An attempted leg with zero hits has a count of zero. Multi-hop `evidence_recall` is one
 when every gold anchor is retrieved by K and zero otherwise.
 
@@ -2130,6 +2130,26 @@ reads for the eval against a ready snapshot while regular reads stay in
 `backfill`. The eval opens the index read-only, checks the embedding space and
 applies the same scope, date and admission rules. Set
 `--leg chunk_dense=false` for the lexical passage baseline.
+
+For multi-hop questions with `kind=auto` compare the same manifest at fixed
+depth with one of `--leg graph_one_hop=true`, `--leg graph_two_hop=true` or
+`--leg graph_ppr=true`. The last applies personalized PageRank to the
+two-hop neighbourhood. Set `GKG_FACTS_EVIDENCE_MODE` to one of these mode
+names to enable it for serving. Unset the variable to disable it. The default
+adds no graph reads. A false override disables the corresponding configured
+mode. Use the same dense settings across arms.
+
+Expansion requires a whole entity name inside a longer question. Direct
+entity lookups, unanchored searches and single-kind searches bypass it. Up
+to three entities and five direct passages seed a bounded read of mentions,
+visible typed facts and explicit product references. It admits up to 200
+edges, verifies scope, dates and completed source documents, and keeps the
+leading direct passage. The graph ranking combines with the passage ranking
+by reciprocal rank fusion, preferring distinct documents. Only passages
+enter answer evidence. On failure or expiry of the 350 ms read budget the
+original ranking survives. Graph counts in evaluation logs are unique
+passages before fusion. The synthetic chain check is
+`TestGraphEvidencePairs`. Use the independent comparison below before rollout.
 
 Comparison reports treatment-minus-baseline recall deltas and paired
 percentile 95% confidence intervals by slice, kind, query variant and K.
