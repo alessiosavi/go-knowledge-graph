@@ -1,0 +1,292 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+)
+
+// Evidence instructions are independent of tone, caller presentation, and
+// the tool schema. The same final turn selects evidence in both modes.
+const evidencePolicy = `- Preserve competing interpretations. Search for the expression itself. Similarity and co-occurrence are leads only. Open suggested products and require independent context. Use every supporting edge for a chain.
+- For terminology, ambiguous names, technical attributes or chains, return private JSON {"evidence_sections":[{"kind":"excerpt","sources":["chunk id"]}],"clarify":false,"language":"en"}. Use kind identity with product, attribute with product, field, exact value including unit and optional variant, agreement with independent sources and identical value, or chain with ordered sources. Include only permitted details. Keep ordinary presentation rules for other answers.
+`
+
+type assertion struct {
+	Kind, Product, Field, Value, Variant string
+	Sources                              []string
+}
+type proposal struct {
+	Sections []assertion `json:"evidence_sections"`
+	Clarify  bool
+	Language string
+}
+type supportState string
+
+const (
+	candidate    supportState = "candidate"
+	supported    supportState = "supported"
+	corroborated supportState = "corroborated"
+	conflicting  supportState = "conflicting"
+	unresolved   supportState = "unresolved"
+)
+
+type interpretation struct {
+	subject  string
+	passages []string
+	product  string
+	state    supportState
+}
+type decision struct {
+	text string
+	interpretation
+}
+
+type visibleTool struct {
+	name   string
+	result any
+}
+
+// A response budget can remove complete rounds after tools have finished.
+// Defer all indexing until the final visible prefix is known.
+func (e *requestEvidence) commitVisible() {
+	for _, item := range e.visible {
+		if item.result != nil {
+			e.seen.record(item.name, item.result)
+		}
+	}
+	e.visible = nil
+}
+func (e *requestEvidence) retain(messages []chatMessage) {
+	n := 0
+	for _, m := range messages {
+		if m.Role == "tool" {
+			n++
+		}
+	}
+	e.visible = e.visible[:min(n, len(e.visible))]
+}
+func terms(s string) []string { return graph.ProductSearchTokens(graph.FoldProductSearchText(s)) }
+func containsWords(text, query []string) bool {
+	if len(query) == 0 || len(query) > len(text) {
+		return false
+	}
+	for i := 0; i+len(query) <= len(text); i++ {
+		if slices.Equal(text[i:i+len(query)], query) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *seenIndex) evidenceHit(h searchHitOut) {
+	switch h.Kind {
+	case "product":
+		if h.ProductID == "" {
+			return
+		}
+		if h.Match == "name" || h.Match == "meaning" {
+			s.risky = true
+		}
+		if h.Match == "code" && h.NameSpan != "" && containsWords(s.question, terms(h.NameSpan)) {
+			s.exact[h.ProductID] = true
+		}
+		if h.Title != "" && containsWords(s.question, terms(h.Title)) && h.Match != "name" {
+			s.exact[h.ProductID] = true
+		}
+	case "chunk":
+		if h.Snippet == nil || h.DocumentID == "" {
+			return
+		}
+		s.sources[h.ID] = h
+		if containsWords(terms(*h.Snippet), s.question) && len(terms(*h.Snippet)) > len(s.question) && !slices.Contains(s.direct, h.ID) {
+			s.direct = append(s.direct, h.ID)
+		}
+	}
+}
+
+func (s *seenIndex) verify(a assertion) decision {
+	d := decision{interpretation: interpretation{subject: a.Field, passages: a.Sources, state: unresolved}}
+	switch a.Kind {
+	case "excerpt", "agreement", "chain":
+		if len(a.Sources) == 0 || len(a.Sources) > maxAnswerCitations {
+			return d
+		}
+		var quotes []string
+		docs := map[string]bool{}
+		for _, id := range a.Sources {
+			h, ok := s.sources[id]
+			if !ok || h.Snippet == nil || h.DocumentID == "" {
+				return d
+			}
+			if a.Kind == "excerpt" && !slices.Contains(s.direct, id) {
+				return d
+			}
+			if a.Kind == "agreement" && (a.Value == "" || *h.Snippet != a.Value || !slices.Contains(s.direct, id)) {
+				return d
+			}
+			docs[h.DocumentID] = true
+			quotes = append(quotes, *h.Snippet)
+		}
+		if a.Kind == "agreement" && len(docs) < 2 {
+			return d
+		}
+		if a.Kind == "chain" && !s.connected(a.Sources) {
+			return d
+		}
+		d.text = strings.Join(quotes, "\n\n")
+		d.state = supported
+		if a.Kind == "agreement" {
+			d.state = corroborated
+		}
+	case "attribute", "identity":
+		id, ok := s.Product(a.Product)
+		if !ok || !s.covered || s.incomplete {
+			return d
+		}
+		p, opened := s.opened[id]
+		if !opened || p.Title == "" {
+			return d
+		}
+		identified := s.exact[id] || containsWords(s.question, terms(p.Title)) || s.confirmedNames[id]
+		if !identified {
+			return d
+		}
+		d.product = id
+		d.subject = p.Title
+		if a.Kind == "identity" {
+			d.text = p.Title
+			d.state = supported
+			return d
+		}
+		if a.Field == "" || a.Value == "" || !containsWords(s.question, terms(a.Field)) || p.SelectedVariant != a.Variant {
+			return d
+		}
+		if a.Variant != "" && !slices.ContainsFunc(p.Variants, func(v graph.ProductVariant) bool {
+			return v.ProductID == a.Variant && (containsWords(s.question, terms(v.SKU)) || containsWords(s.question, terms(v.Title)))
+		}) {
+			return d
+		}
+		found := false
+		for _, f := range p.Features {
+			if !slices.Contains([]string{f.Feature.ID, f.Feature.Name, f.Feature.Key}, a.Field) {
+				continue
+			}
+			if f.Conflict || f.ReleaseID == "" || f.Raw != a.Value {
+				d.state = conflicting
+				return d
+			}
+			found = true
+		}
+		if found {
+			d.text = p.Title + " — " + a.Field + " " + a.Value + " (catalogue only)"
+			d.state = supported
+		}
+	}
+	return d
+}
+
+func (s *seenIndex) connected(ids []string) bool {
+	if len(ids) != 2 || ids[0] == ids[1] {
+		return false
+	}
+	first, second := s.sources[ids[0]], s.sources[ids[1]]
+	if first.Provenance == nil || second.Provenance == nil || first.Domain == nil || second.Domain == nil || *first.Domain != *second.Domain {
+		return false
+	}
+	for _, a := range first.Provenance.Relations {
+		for _, b := range second.Provenance.Relations {
+			if a.Confirmed && b.Confirmed && a.Type != "" && b.Type != "" && a.To != "" && a.To == b.From && a.From != b.To {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Escape marker delimiters in untrusted source data before adding references
+// ourselves. Never allow a quoted passage to mint its own card.
+func literal(s string) string { return strings.NewReplacer("[", "［", "]", "］").Replace(s) }
+func (e *requestEvidence) validate(ctx context.Context, draft string, structured bool) string {
+	e.commitVisible()
+	s := e.seen
+	var p proposal
+	private := json.Unmarshal([]byte(draft), &p) == nil && p.Sections != nil
+	malformed := strings.Contains(draft, `"evidence_sections"`) && !private
+	// Ordinary answers retain the established marker and caller formatting path.
+	// Ambiguous retrieval must not fall through to unverified free-form prose.
+	if !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && len(s.direct) == 0 && !(e.clipped && strings.Contains(draft, "[[")) {
+		return draft
+	}
+	var lines []string
+	cited := map[string]bool{}
+	rejected := 0
+	add := func(a assertion) {
+		d := s.verify(a)
+		if d.state != supported && d.state != corroborated {
+			rejected++
+			slog.DebugContext(ctx, "unsupported claim", "reason", d.state)
+			return
+		}
+		line := literal(d.text)
+		if structured && d.product != "" {
+			line += " [[" + d.product + "]]"
+		}
+		for _, id := range d.passages {
+			cited[id] = true
+			if structured {
+				line += " [[" + id + "]]"
+			} else if title := s.sources[id].Title; title != "" {
+				line += " (" + literal(title) + ")"
+			}
+		}
+		lines = append(lines, line)
+	}
+	if private {
+		for _, a := range p.Sections {
+			add(a)
+		}
+	}
+	if len(lines) == 0 || len(s.direct) > 1 {
+		for _, id := range s.direct[:min(3, len(s.direct))] {
+			if !cited[id] {
+				add(assertion{Kind: "excerpt", Sources: []string{id}})
+			}
+		}
+	}
+	clarify := len(lines) == 0 || p.Clarify || len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
+	if clarify {
+		question := "Which item or context do you mean?"
+		if len(lines) == 0 {
+			question = "I couldn’t verify that. " + question
+		}
+		if strings.EqualFold(p.Language, "it") || italianExcerpt(lines) {
+			question = "A quale strumento o contesto ti riferisci?"
+		}
+		lines = append(lines, question)
+	}
+	slog.DebugContext(ctx, "answer evidence", "proposed", len(p.Sections), "rejected", rejected, "direct", len(s.direct), "clarification", clarify)
+	result := strings.Join(lines, "\n\n")
+	if !private && json.Valid([]byte(draft)) {
+		b, _ := json.Marshal(map[string]string{"answer": result})
+		return string(b)
+	}
+	return result
+}
+
+// Presentation only. Language never selects a search channel or a product.
+func italianExcerpt(lines []string) bool {
+	for _, line := range lines {
+		for _, w := range strings.FieldsFunc(strings.ToLower(line), func(r rune) bool { return !unicode.IsLetter(r) }) {
+			if w == "della" || w == "del" || w == "sul" || w == "il" || w == "nel" {
+				return true
+			}
+		}
+	}
+	return false
+}

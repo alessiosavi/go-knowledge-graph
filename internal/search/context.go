@@ -134,8 +134,15 @@ func (c *Coordinator) collect(k readKey, opts []Option) Evidence {
 	return out
 }
 
+type Relation struct {
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Type      string `json:"type"`
+	Confirmed bool   `json:"confirmed"`
+}
 type Provenance struct {
-	Origins []Origin `json:"origins,omitempty"`
+	Relations []Relation `json:"relations,omitempty"`
+	Origins   []Origin   `json:"origins,omitempty"`
 }
 type Origin struct {
 	ID       string `json:"id"`

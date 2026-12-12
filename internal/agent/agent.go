@@ -80,7 +80,7 @@ const promptReadAndGroundProduct = promptBeforeMeaningSearch + promptAfterMeanin
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening + plainRetrievalRules
 
-const plainRetrievalRules = "- " + plainCitationRule + "\n" +
+const plainRetrievalRules = evidencePolicy + "- " + plainCitationRule + "\n" +
 	promptBeforeProductExample + askProductExample + promptReadAndGroundProduct + " Cite the passages you used by document title.\n" + promptDocumentDateRule +
 	`- When the question names a period, pass since/until to search, get_entity, traverse or list_documents.
 

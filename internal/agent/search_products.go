@@ -58,6 +58,8 @@ func productSuggestionHit(h graph.ProductSuggestion) searchHitOut {
 	hit := searchHitOut{Kind: "product", ID: p.ID, Domain: &p.Domain, Store: p.Store, ProductID: p.ProductID,
 		Title: truncateSearchRunes(p.Title, 200), Brand: truncateSearchRunes(p.Brand, 80), Match: h.Match}
 	switch h.Match {
+	case "code":
+		hit.NameSpan = h.Span
 	case "separator", "edit", "phonetic":
 		hit.Match = "name"
 		hit.NameReason = h.Match

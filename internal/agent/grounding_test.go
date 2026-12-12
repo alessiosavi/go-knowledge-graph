@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,5 +160,83 @@ func TestOptionalRetrievalTimeoutPreservesExactResults(t *testing.T) {
 				t.Fatal(v, err)
 			}
 		})
+	}
+}
+
+func TestSupportedAttributeWithoutDocument(t *testing.T) {
+	for _, tc := range []struct {
+		value             string
+		conflict, allowed bool
+	}{{"120 g", false, true}, {"120 kg", false, false}, {"120 g", true, false}} {
+		st := answerJourneyStore()
+		st.detail.Features[0].Conflict = tc.conflict
+		p := proposal{Sections: []assertion{{Kind: "attribute", Product: lampA, Field: "weight", Value: tc.value}}}
+		raw, _ := json.Marshal(p)
+		s, _ := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply(string(raw)))
+		r := performAnswerJourney(t, s, `{"question":"Lamp A weight","domain":"catalog"}`)
+		if (len(r.Products) == 1) != tc.allowed || strings.Contains(r.Summary, tc.value) != tc.allowed || tc.allowed && !strings.Contains(r.Summary, "catalogue only") {
+			t.Errorf("%+v => %s, %d", tc, r.Summary, len(r.Products))
+		}
+	}
+}
+func TestProductMeaningDoesNotConfirmExpression(t *testing.T) {
+	st := terminologyStore()
+	st.detail.Features = []graph.ProductEvidence{answerEvidence("colour", "rosso")}
+	s, _ := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"},{"kind":"attribute","product":"a","field":"colour","value":"rosso"}]}`))
+	r := performAnswerJourney(t, s, `{"question":"Anello rosso","domain":"catalog"}`)
+	if len(r.Products) > 0 || len(r.Passages) != 2 || strings.Contains(r.Summary, "Lamp") {
+		t.Fatal(r.Summary)
+	}
+}
+func TestAmbiguousTerminologyWithoutProductEvidence(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, terminologyStore(), 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"excerpt","sources":["missing"]}]}`))
+	r := performAnswerJourney(t, s, `{"question":"Anello rosso","domain":"catalog"}`)
+	if len(r.Products) != 0 || len(r.Passages) != 2 || !strings.Contains(r.Summary, "?") {
+		t.Fatal(r.Summary)
+	}
+}
+func TestEvidenceVisibilityAfterTranscriptTrimming(t *testing.T) {
+	s := &Server{store: terminologyStore()}
+	ctx := s.evidenceContext(withDomain(t.Context(), "catalog"), "Anello rosso", nil)
+	e := evidenceFor(ctx)
+	r, err := s.toolSearch(ctx, json.RawMessage(lampSearch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.visible = []visibleTool{{"search", r}, {"get_product", productDetailOut{ProductDetailWithMentions: answerJourneyStore().detail}}}
+	e.retain([]chatMessage{{Role: "tool"}})
+	e.commitVisible()
+	if len(e.seen.opened) != 0 || !e.seen.Chunk("chunk-a") {
+		t.Fatal("ledger retained a removed record or lost a visible passage")
+	}
+}
+func TestNoAdditionalVerificationModelTurn(t *testing.T) {
+	s, stub := newAnswerHTTPServer(t, terminologyStore(), 1, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"}]}`))
+	r, err := s.Ask(t.Context(), AskRequest{Question: "Anello rosso", Domain: "catalog"})
+	stub.srv.Close()
+	if err != nil || len(stub.requestBodies) != 2 || !strings.Contains(r.Answer, "mandrino") {
+		t.Fatal(err, r.Answer, len(stub.requestBodies))
+	}
+}
+func TestCallerFormatAndStreamingCompatibility(t *testing.T) {
+	// Exercise the real negotiated and deprecated stream handlers with a
+	// provider that returns an unverified claim in its last delta.
+	for _, route := range []string{"/v1/agent/ask", "/v1/agent/ask/stream"} {
+		s, stub := newAnswerHTTPServer(t, terminologyStore(), 3, toolCallReply("find", "search", lampSearch), contentReply("1:5 ISO 25 NiTi"))
+		s.cfg.Agent.Stream = true
+		stub.withStream(sseTool(0, "find", "search", lampSearch), sseFinish("tool_calls"), sseDone).withStream(sseContent("1:5 ISO 25 NiTi"), sseFinish("stop"), sseDone)
+		req := httptest.NewRequest("POST", route, strings.NewReader(`{"question":"Anello rosso","domain":"catalog","instructions":"Use short paragraphs."}`))
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h := s.AskHandler()
+		if route != "/v1/agent/ask" {
+			h = s.StreamHandler()
+		}
+		h.ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != 200 || strings.Contains(body, "NiTi") || !strings.Contains(body, "mandrino") || strings.Index(body, "event: tool") >= strings.Index(body, "event: delta") {
+			t.Errorf("%s %d %.500s", route, w.Code, body)
+		}
 	}
 }

@@ -15,6 +15,8 @@ import (
 
 type evidenceKey struct{}
 type requestEvidence struct {
+	visible     []visibleTool
+	clipped     bool
 	question    string
 	seen        *seenIndex
 	coordinator *search.Coordinator

@@ -46,20 +46,26 @@ type nameDetail struct {
 }
 
 type seenIndex struct {
-	question         []string
-	pending          map[string]*nameEvidence
-	products         map[string]string
-	graphProducts    map[string]string
-	productStores    map[string]struct{}
-	texts            map[string][]answerCardText
-	excerpts         map[string][]Excerpt
-	links            map[string][]Link
-	observedProducts map[string]struct{}
-	observedChunks   map[string]string
+	sources                    map[string]searchHitOut
+	direct                     []string
+	opened                     map[string]productDetailOut
+	exact, confirmedNames      map[string]bool
+	covered, incomplete, risky bool
+	question                   []string
+	pending                    map[string]*nameEvidence
+	products                   map[string]string
+	graphProducts              map[string]string
+	productStores              map[string]struct{}
+	texts                      map[string][]answerCardText
+	excerpts                   map[string][]Excerpt
+	links                      map[string][]Link
+	observedProducts           map[string]struct{}
+	observedChunks             map[string]string
 }
 
 func newSeenIndex() *seenIndex {
 	return &seenIndex{
+		sources: map[string]searchHitOut{}, opened: map[string]productDetailOut{}, exact: map[string]bool{}, confirmedNames: map[string]bool{},
 		pending:       make(map[string]*nameEvidence),
 		products:      make(map[string]string),
 		graphProducts: make(map[string]string),
@@ -100,6 +106,7 @@ func (s *seenIndex) addProduct(id, productID string) {
 			return
 		}
 		delete(s.pending, productID)
+		s.confirmedNames[productID] = true
 		for _, d := range p.opened {
 			s.recordProductDetail(d.tool, d.out)
 		}
@@ -179,7 +186,10 @@ func (s *seenIndex) addLink(chunkID string, link Link) {
 func (s *seenIndex) record(tool string, result any) {
 	switch out := result.(type) {
 	case searchOut:
+		s.covered = s.covered || out.independent
+		s.incomplete = s.incomplete || out.Incomplete
 		for _, hit := range slices.Concat(out.Hits, out.Catalogue, out.Context) {
+			s.evidenceHit(hit)
 			switch hit.Kind {
 			case "product":
 				if hit.Match == "name" {
@@ -261,6 +271,7 @@ func (s *seenIndex) record(tool string, result any) {
 		s.recordProductDetail(tool, out)
 	case chunkread.Result:
 		for _, chunk := range out.Chunks {
+			s.evidenceHit(searchHitOut{ID: chunk.ID, Kind: "chunk", DocumentID: chunk.DocID, Snippet: &chunk.Text, Title: chunk.DocumentTitle, DocumentDate: chunk.DocumentDate})
 			s.recordExcerpt(chunk.ID, chunk.DocID, Excerpt{Tool: tool, Text: chunk.Text, Truncated: chunk.Truncated})
 			if chunk.Products == nil {
 				continue
@@ -292,6 +303,7 @@ func (s *seenIndex) supportsName(span string, p graph.Product) bool {
 }
 
 func (s *seenIndex) recordProductDetail(tool string, out productDetailOut) {
+	s.opened[out.ProductID] = out
 	s.registerProduct(out.ID, out.ProductID)
 	addVariant := func(id string) {
 		if id != "" {
