@@ -313,7 +313,7 @@ func TestEvalRetrievalNamesCLI(t *testing.T) {
 		code   int
 		expect string
 	}{
-		{[]string{path}, `{"snapshot":"s","id":"a","kind":"entity","slice":"x","gold":["e"],"baseline":[],"candidate":["e"]}`, 0, `"hit_1":1`},
+		{[]string{path}, `{"snapshot":"s","id":"a","kind":"entity","slice":"x","gold":["e"],"baseline":[],"candidate":["e"]}`, 0, ""},
 		{[]string{path}, "{", 1, ""},
 		{[]string{path + ".missing"}, "", 1, ""},
 		{nil, "", 2, "usage"},
@@ -324,7 +324,15 @@ func TestEvalRetrievalNamesCLI(t *testing.T) {
 		}
 		var out, stderr bytes.Buffer
 		code := runEvalRetrieval(append([]string{"names"}, tc.args...), &out, &stderr)
-		if code != tc.code || !strings.Contains(out.String()+stderr.String(), tc.expect) || (out.Len() != 0 && !strings.Contains(out.String(), `"schema":1`)) {
+		if code != tc.code {
+			t.Fatalf("exit %d want %d: %s", code, tc.code, stderr.String())
+		}
+		if tc.data != "" && tc.code == 0 {
+			var report reteval.NameReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Schema != 1 || report.Groups["entity/x"] == nil || report.Groups["entity/x"].Candidate.Hit1 != 1 || stderr.Len() != 0 {
+				t.Fatalf("report %s stderr %s err %v", out.String(), stderr.String(), err)
+			}
+		} else if out.Len() != 0 || stderr.Len() == 0 || !strings.Contains(stderr.String(), tc.expect) {
 			t.Fatalf("code %d out %s err %s", code, out.String(), stderr.String())
 		}
 	}
