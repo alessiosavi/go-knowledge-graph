@@ -251,6 +251,8 @@ the completed snapshot returned by that command to
 the repository and Docker build context. The command fails if Memgraph fails
 to return a completed snapshot or free backup disk is less than twice the
 snapshot's size.
+If `box-snapshot` reports `snapshot command failed` or `snapshot archive failed`
+during heavy periodic snapshotting, retry the backup before maintenance.
 Copy successful backups to the approved private backup destination before
 host maintenance; these archives are separate from DLM snapshots.
 

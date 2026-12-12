@@ -2,8 +2,10 @@ package deploy_test
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -796,15 +798,21 @@ func (h *awsHarness) read(name string) string {
 func (h *awsHarness) mode(s string) { h.env = append(h.env, "STUB_MODE="+s) }
 func (h *awsHarness) run(script string, args ...string) (string, int) {
 	h.t.Helper()
+	var output bytes.Buffer
+	code := h.runWithOutput(&output, &output, script, args...)
+	return output.String(), code
+}
+func (h *awsHarness) runWithOutput(stdout, stderr *bytes.Buffer, script string, args ...string) int {
+	h.t.Helper()
 	if _, err := os.Stat(filepath.Join(h.root, "deploy/aws", script)); err != nil {
 		h.t.Fatalf("%s missing", script)
 	}
 	c := exec.Command("/bin/bash", append([]string{filepath.Join(h.root, "deploy/aws", script)}, args...)...)
 	c.Dir = h.root
 	c.Env = h.env
-	b, e := c.CombinedOutput()
+	c.Stdout, c.Stderr = stdout, stderr
 	code := 0
-	if e != nil {
+	if e := c.Run(); e != nil {
 		if ee, ok := e.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		} else {
@@ -814,10 +822,10 @@ func (h *awsHarness) run(script string, args ...string) (string, int) {
 	if h.read("unexpected") != "" {
 		h.t.Fatalf("unexpected subprocess: %s", h.read("unexpected"))
 	}
-	if strings.Contains(string(b), awsMarker) || strings.Contains(h.read("calls"), awsMarker) || strings.Contains(h.read("payload"), awsMarker) {
+	if bytes.Contains(stdout.Bytes(), []byte(awsMarker)) || bytes.Contains(stderr.Bytes(), []byte(awsMarker)) || strings.Contains(h.read("calls"), awsMarker) || strings.Contains(h.read("payload"), awsMarker) {
 		h.t.Fatal("secret exposed in output, argv or SSM payload")
 	}
-	return string(b), code
+	return code
 }
 func (h *awsHarness) ok(script string, args ...string) string {
 	h.t.Helper()
@@ -2484,7 +2492,7 @@ func TestAWSTeardownOptionalParameters(t *testing.T) {
 }
 
 func TestAWSSnapshot(t *testing.T) {
-	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete", "snapshot-disk-full"} {
+	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete", "snapshot-disk-full", "snapshot-pruned"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newAWS(t)
 			h.mode(mode)
@@ -2499,7 +2507,16 @@ func TestAWSSnapshot(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				os.Symlink(path, filepath.Join(containerBin, name))
+				target := filepath.Join(containerBin, name)
+				if name == "tar" && mode == "snapshot-pruned" {
+					// Simulate retention after validation and before tar opens the file.
+					wrapper := fmt.Sprintf("#!/bin/sh\nrm \"$STUB_DIR/snapshots/requested\" || exit 1\nexec %q \"$@\"\n", path)
+					if err := os.WriteFile(target, []byte(wrapper), 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Symlink(path, target); err != nil {
+					t.Fatal(err)
+				}
 			}
 			console := `#!/bin/sh
 [ "$1" = --username ] && [ "$2" = "$MEMGRAPH_USER" ] && [ "$3" = --password ] && [ "$4" = "$MEMGRAPH_PASSWORD" ] || exit 71
@@ -2541,9 +2558,23 @@ fi
 				stub, _ := os.ReadFile(filepath.Join(h.bin, "aws"))
 				os.WriteFile(filepath.Join(h.bin, name), stub, 0700)
 			}
-			out, code := h.run("box/snapshot.sh")
+			var stdout, stderr bytes.Buffer
+			code := h.runWithOutput(&stdout, &stderr, "box/snapshot.sh")
+			if mode == "snapshot-pruned" {
+				if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "snapshot archive failed") {
+					t.Fatalf("pruned snapshot: exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+				}
+				if _, err := os.Stat(filepath.Join(h.dir, "snapshots/requested")); !os.IsNotExist(err) {
+					t.Fatalf("expected the requested snapshot to be pruned, stat error: %v", err)
+				}
+				entries, err := os.ReadDir(filepath.Join(h.dir, "backups"))
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("expected an empty backup directory after pruning: entries=%v, err=%v", entries, err)
+				}
+				return
+			}
 			if (code == 0) != (mode == "") {
-				t.Fatalf("snapshot mode=%s exit=%d: %s", mode, code, out)
+				t.Fatalf("snapshot mode=%s exit=%d, stdout=%q, stderr=%q", mode, code, stdout.String(), stderr.String())
 			}
 			archives, _ := filepath.Glob(filepath.Join(h.dir, "backups/*.tar"))
 			if mode != "" {
@@ -2552,8 +2583,8 @@ fi
 				}
 				switch mode {
 				case "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete":
-					if !strings.Contains(out, "no completed snapshot found") {
-						t.Fatalf("missing snapshot diagnostic: %s", out)
+					if !strings.Contains(stderr.String(), "no completed snapshot found") {
+						t.Fatalf("missing snapshot diagnostic: %s", stderr.String())
 					}
 				}
 				return
@@ -2561,7 +2592,7 @@ fi
 			if len(archives) != 1 || h.count("/var/backups/gkg") == 0 {
 				t.Fatal("snapshot archive must be outside the repo under /var/backups/gkg")
 			}
-			if want := "/var/backups/gkg/" + filepath.Base(archives[0]) + "\n"; out != want {
+			if out, want := stdout.String(), "/var/backups/gkg/"+filepath.Base(archives[0])+"\n"; out != want {
 				t.Fatalf("snapshot output = %q, want %q", out, want)
 			}
 			if !regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z\.tar$`).MatchString(filepath.Base(archives[0])) {
@@ -2576,9 +2607,13 @@ fi
 				t.Fatal(err)
 			}
 			defer f.Close()
-			header, err := tar.NewReader(f).Next()
+			reader := tar.NewReader(f)
+			header, err := reader.Next()
 			if err != nil || header.Name != "requested" || header.Size != 1024 {
 				t.Fatalf("archive did not contain the snapshot returned by CREATE SNAPSHOT: header=%+v err=%v", header, err)
+			}
+			if header, err := reader.Next(); err != io.EOF {
+				t.Fatalf("expected EOF after the requested snapshot: header=%+v err=%v", header, err)
 			}
 			if h.count(`--username "$MEMGRAPH_USER"`) != 1 || h.count(`--password "$MEMGRAPH_PASSWORD"`) != 1 {
 				t.Fatal("credentials must expand inside the container shell")

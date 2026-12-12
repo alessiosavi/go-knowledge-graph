@@ -383,11 +383,14 @@ options:
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
 
-  In Memgraph 3.15, text search through `POST /v1/cypher` or the MCP `cypher`
-  tool rejects unquoted `/.../` terms. Quote them as `"/.../"`. Single-term
-  phrase prefixes such as `data.name:"quillon"*` also cause errors. Named-field
-  phrase prefix and slop modifiers and large `cardinality` aggregations may
-  return different results. See the [Memgraph 3.15 release notes](https://memgraph.com/docs/release-notes).
+  In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
+  `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
+  such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify
+  their matches after upgrading.
+  See the [Memgraph text search docs](https://memgraph.com/docs/querying/text-search).
+  Single-term phrase prefixes such as `data.name:"quillon"*` also cause errors.
+  Named-field phrase prefix and slop modifiers and large `cardinality`
+  aggregations may return different results. See the [Memgraph 3.15 release notes](https://memgraph.com/docs/release-notes).
 
   By default, entity and traversal reads show typed facts that meet the assert
   floor or that the judge confirmed. Set `include_low_confidence` or check
