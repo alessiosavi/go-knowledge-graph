@@ -16,7 +16,10 @@ when the question and retrieved evidence cannot distinguish them.
 Supply 1–500 trimmed characters and only an optional exact domain and a limit
 of 1–20 (default 10). The result has `mode: name` and `hits` with a product,
 a match reason and, for suggestions, the matched query span. A lookup can
-return no hits. `partial` signals a capped candidate source. Spelling checks
+return no hits. If the base title index exceeds 200,000 searchable rows or
+its estimated 64 MiB budget, REST returns HTTP 503 with `index_too_large`.
+When the base index is available, `partial` signals an incomplete optional
+source such as the code or spelling index. Spelling checks
 get up to 50 ms, reserving 5 ms before the caller deadline. When that budget
 expires, completed code and title hits remain available as partial results. The existing
 feature cursor, semantic query, identifiers, canonical keys, folds and

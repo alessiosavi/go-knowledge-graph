@@ -921,6 +921,9 @@ paths:
       summary: Find products by catalogue name, code, attribute meaning, feature value, or numeric bounds
       description: |
         Supply name with optional domain and limit for catalogue discovery.
+        Name mode returns HTTP 503 with index_too_large when the base title index
+        exceeds its budget. An incomplete optional name or code index returns
+        HTTP 200 with partial set to true.
         Verify spelling suggestions before citing. An ambiguous hit needs independent
         support from the question or an exact code in a returned passage.
 
@@ -979,7 +982,12 @@ paths:
                 $ref: "#/components/schemas/Error"
               example: { error: meaning_unavailable, detail: product meaning search failed }
         "503":
-          $ref: "#/components/responses/Unavailable"
+          description: The graph or name search is unavailable, or the base title index exceeds its budget.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example: { error: index_too_large, detail: product link search index too large }
         "504":
           $ref: "#/components/responses/GatewayTimeout"
   /v1/features:

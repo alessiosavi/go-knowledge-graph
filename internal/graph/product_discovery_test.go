@@ -3,6 +3,9 @@ package graph
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -80,5 +83,62 @@ func TestDiscoveryCatalogueRefresh(t *testing.T) {
 	d, err = f.store.DiscoverProducts(t.Context(), "Lunairs", "", 5)
 	if err != nil || len(d.Names) != 0 {
 		t.Fatal(d, err)
+	}
+}
+
+func TestMergeProductNames(t *testing.T) {
+	ordinary := ProductSuggestion{Product: Product{ID: "ordinary"}, Match: "meaning"}
+	possibility := ProductSuggestion{Product: Product{ID: "candidate"}, Match: "separator", Ambiguous: true, strength: 3}
+	names := []ProductSuggestion{possibility}
+	if got := MergeProductNames([]ProductSuggestion{ordinary}, names, 1); len(got) != 1 || got[0].Product.ID != "ordinary" {
+		t.Fatal("ambiguous candidate displaced the ordinary interpretation", got)
+	}
+	alsoMeaning := ProductSuggestion{Product: possibility.Product, Match: "meaning"}
+	got := MergeProductNames([]ProductSuggestion{alsoMeaning, ordinary}, names, 3)
+	if len(got) != 2 || !got[0].Ambiguous || got[0].Match != "separator" || got[1].Product.ID != "ordinary" {
+		t.Fatal("duplicate lost its warning or displaced a result", got)
+	}
+	ordinary.Match = "code"
+	names[0].Ambiguous = false
+	if got := MergeProductNames([]ProductSuggestion{ordinary}, names, 1); len(got) != 1 || got[0].Match != "code" {
+		t.Fatal("explicit code displaced", got)
+	}
+}
+
+func TestNameModelSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		query, title string
+		conflict     bool
+	}{
+		{"crystle 22", "crystel 21", true},
+		{"crystle 22", "crystel 22", false},
+		{"crystle x", "crystel xx", false},
+		{"crystle x", "crystel zz", true},
+	} {
+		if got := conflictsWithSuffix(ProductSearchTokens(tc.query), "crystle", ProductSearchTokens(tc.title)); got != tc.conflict {
+			t.Errorf("%q vs %q: conflict %t", tc.query, tc.title, got)
+		}
+	}
+}
+
+func TestNameWordLists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "words")
+	if _, err := loadNameVocabulary(path, "it"); !os.IsNotExist(err) {
+		t.Fatalf("missing dictionary: %v", err)
+	}
+	for _, input := range []string{" \n", "ordinary\n" + strings.Repeat("x", 1<<16)} {
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := loadNameVocabulary(path, "it"); err == nil || v != nil {
+			t.Fatal("empty or incomplete dictionary accepted")
+		}
+	}
+	if err := os.WriteFile(path, []byte("Caffè 1024\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := loadNameVocabulary(path, "it")
+	if err != nil || !v.italian || !v.ordinary("caffe") || v.ordinary("1024") {
+		t.Fatal(v, err)
 	}
 }

@@ -89,13 +89,27 @@ func (e productTextQueryEmbedder) EmbedQuery(ctx context.Context, q string) ([]f
 	return e.embed(ctx, q)
 }
 
+type oversizedNameStore struct{ graphStore }
+
+func (oversizedNameStore) DiscoverProducts(context.Context, string, string, int) (graph.ProductDiscovery, error) {
+	return graph.ProductDiscovery{}, graph.ErrProductLinkSearchTooLarge
+}
+
 func TestProductNameUnavailable(t *testing.T) {
-	s := NewServer(config.Config{}, nil, nil)
-	s.store = productTextReadStore{}
-	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/products/search", strings.NewReader(`{"name":"Orbelux"}`)))
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"unavailable"`) {
-		t.Errorf("HTTP %d %s", w.Code, w.Body)
+	for _, tc := range []struct {
+		store graphStore
+		code  string
+	}{
+		{productTextReadStore{}, "unavailable"},
+		{oversizedNameStore{}, "index_too_large"},
+	} {
+		s := NewServer(config.Config{}, nil, nil)
+		s.store = tc.store
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/products/search", strings.NewReader(`{"name":"Orbelux"}`)))
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"`+tc.code+`"`) {
+			t.Errorf("%s: HTTP %d %s", tc.code, w.Code, w.Body)
+		}
 	}
 }
 

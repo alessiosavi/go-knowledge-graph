@@ -126,6 +126,8 @@ func (s *Server) handleProductFeatures(w http.ResponseWriter, r *http.Request) {
 
 func writeProductReadError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, graph.ErrProductLinkSearchTooLarge):
+		writeError(w, http.StatusServiceUnavailable, "index_too_large", graph.ErrProductLinkSearchTooLarge.Error())
 	case errors.Is(err, search.ErrProductNameUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", search.ErrProductNameUnavailable.Error())
 	case errors.Is(err, search.ErrProductMeaningUnavailable):
