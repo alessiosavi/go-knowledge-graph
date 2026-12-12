@@ -52,7 +52,9 @@ deployment option is required.
   excerpts keep origin metadata while it fits. A removed round, oversized
   tool result or code outside the returned text cannot supply a new card.
 - Entity, document and catalogue snapshots retain their existing canonical
-  identifiers. Expansion rechecks domain, document eligibility and date.
+  identifiers. The default empty `GKG_FACTS_EVIDENCE_MODE` disables graph
+  reads across agent and standalone search. The chain fixtures use
+  `graph_two_hop` explicitly. Expansion rechecks domain, eligibility and date.
   It explores up to three anchors, five seed chunks, 200 edges and two hops.
   A verified chain cites both confirmed directed edges. A shared target
   requires an explicitly reversed second traversal. Co-mentions provide leads.

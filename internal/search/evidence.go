@@ -25,9 +25,6 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		return base, false
 	}
 	mode := st.EvidenceMode()
-	if opt.contextual && mode == "" {
-		mode = "graph_two_hop"
-	}
 	for _, arm := range []string{"graph_one_hop", "graph_two_hop", "graph_ppr"} {
 		if on, set := opt.legOverrides[arm]; set {
 			if on {

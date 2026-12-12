@@ -26,7 +26,7 @@ func (s *evidenceTrialStore) GetProductWithMentions(ctx context.Context, lookup 
 	}
 	return graph.ProductDetailWithMentions{ProductDetail: p}, graph.ProductMentionRead{}, ctx.Err()
 }
-func (*evidenceTrialStore) EvidenceMode() string { return "" }
+func (*evidenceTrialStore) EvidenceMode() string { return "graph_two_hop" }
 func (s *evidenceTrialStore) SearchEvidence(ctx context.Context, r graph.EvidenceRequest) ([]graph.EvidenceEdge, error) {
 	if len(r.Passages) == 0 {
 		return nil, nil

@@ -265,10 +265,13 @@ func TestOrdinaryWordAndProductInterpretation(t *testing.T) {
 type chainStore struct {
 	*answerHTTPStore
 	broken bool
+	mode   string
+	reads  atomic.Int32
 }
 
-func (*chainStore) EvidenceMode() string { return "" }
+func (s *chainStore) EvidenceMode() string { return s.mode }
 func (s *chainStore) SearchEvidence(ctx context.Context, r graph.EvidenceRequest) ([]graph.EvidenceEdge, error) {
+	s.reads.Add(1)
 	if len(r.Passages) != 1 || r.Passages[0] != "chunk-a" || r.Scope.Root != "catalog" {
 		return nil, errors.New("missing direct anchor")
 	}
@@ -277,9 +280,44 @@ func (s *chainStore) SearchEvidence(ctx context.Context, r graph.EvidenceRequest
 		{From: "b", To: "c", Type: "POWERS", Confirmed: !s.broken, Hop: 2, Passage: graph.ChunkSearchRow{ID: "chunk-b", Domain: "catalog", DocID: "doc-b", Text: "The converter powers the display."}},
 	}, nil
 }
+func TestAgentEvidenceMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode      string
+		reads     int32
+		secondHop bool
+	}{
+		{"", 0, false},
+		{"graph_one_hop", 1, false},
+		{"graph_two_hop", 1, true},
+	} {
+		for _, structured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("mode=%q/structured=%t", tc.mode, structured), func(t *testing.T) {
+				st := &chainStore{answerHTTPStore: answerJourneyStore(), mode: tc.mode}
+				st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "The power unit supplies the converter."}}
+				s, stub := newAnswerHTTPServer(t, st.answerHTTPStore, 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"chain","sources":["chunk-a","chunk-b"]}]}`))
+				s.store = st
+				var text string
+				if structured {
+					text = performAnswerJourney(t, s, `{"question":"power unit","domain":"catalog"}`).Summary
+				} else {
+					r, err := s.Ask(t.Context(), AskRequest{Question: "power unit", Domain: "catalog"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					text = r.Answer
+				}
+				stub.srv.Close()
+				if st.reads.Load() != tc.reads || !strings.Contains(text, "converter") || strings.Contains(text, "display") != tc.secondHop {
+					t.Fatalf("graph reads=%d, answer=%q", st.reads.Load(), text)
+				}
+			})
+		}
+	}
+}
+
 func TestMultiHopClaimRequiresEveryEdge(t *testing.T) {
 	for _, broken := range []bool{false, true} {
-		st := &chainStore{answerJourneyStore(), broken}
+		st := &chainStore{answerHTTPStore: answerJourneyStore(), broken: broken, mode: "graph_two_hop"}
 		st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "The power unit supplies the converter."}}
 		for i := range 19 {
 			id := fmt.Sprintf("partial-%d", i)
