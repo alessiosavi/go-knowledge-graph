@@ -114,6 +114,7 @@ func (s *Server) loadReplayProducts(ctx context.Context, answer *answerLoopState
 			continue
 		}
 		answer.Seen.addProduct(card.ID, id)
+		answer.references = append([]string{truncateSearchRunes(card.Title, 120)}, answer.references...)
 		product := responsePromptProduct{productID: id, graphID: card.ID, title: card.Title}
 		for _, alias := range ledger.aliases[id] {
 			if cards.Resolved[alias] == id {

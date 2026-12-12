@@ -45,7 +45,11 @@ type Hit struct {
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
 
-	mentions int
+	mentions       int
+	Direct         bool        `json:"-"`
+	Provenance     *Provenance `json:"-"`
+	tier, coverage int
+	repeated       bool
 }
 
 const rrfK = 60
@@ -79,6 +83,7 @@ type options struct {
 	window         graph.DateWindow
 	observeLeg     func(string, int)
 	legOverrides   map[string]bool
+	contextual     bool
 	reservePassage bool
 	observePassage func(Hit)
 }
@@ -444,6 +449,9 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
 			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
+	}
+	if opt.contextual {
+		return contextualHits(topHits(hits, len(hits)), byID, q, limit), len(semantic) > 0
 	}
 	hits = topHits(hits, limit)
 	words := snippetQuery(q)

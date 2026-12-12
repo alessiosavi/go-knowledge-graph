@@ -179,7 +179,7 @@ func (s *seenIndex) addLink(chunkID string, link Link) {
 func (s *seenIndex) record(tool string, result any) {
 	switch out := result.(type) {
 	case searchOut:
-		for _, hit := range out.Hits {
+		for _, hit := range slices.Concat(out.Hits, out.Catalogue, out.Context) {
 			switch hit.Kind {
 			case "product":
 				if hit.Match == "name" {

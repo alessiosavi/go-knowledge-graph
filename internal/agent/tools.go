@@ -21,16 +21,18 @@ import (
 // Result shapes mirror the REST/MCP wire vocabulary so the model, the
 // evidence array and the UI share one language.
 type searchHitOut struct {
-	Domain     *string  `json:"domain,omitempty"`
-	Kind       string   `json:"kind"`
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Score      *float64 `json:"score,omitempty"`
-	Snippet    *string  `json:"snippet,omitempty"`
-	DocumentID string   `json:"document_id,omitempty"`
-	Store      string   `json:"store,omitempty"`
-	ProductID  string   `json:"product_id,omitempty"`
-	Brand      string   `json:"brand,omitempty"`
+	Direct     bool               `json:"direct,omitempty"`
+	Provenance *search.Provenance `json:"provenance,omitempty"`
+	Domain     *string            `json:"domain,omitempty"`
+	Kind       string             `json:"kind"`
+	ID         string             `json:"id"`
+	Title      string             `json:"title"`
+	Score      *float64           `json:"score,omitempty"`
+	Snippet    *string            `json:"snippet,omitempty"`
+	DocumentID string             `json:"document_id,omitempty"`
+	Store      string             `json:"store,omitempty"`
+	ProductID  string             `json:"product_id,omitempty"`
+	Brand      string             `json:"brand,omitempty"`
 
 	NameReason    string  `json:"name_reason,omitempty"`
 	NameSpan      string  `json:"name_span,omitempty"`
@@ -47,6 +49,11 @@ type searchHitOut struct {
 }
 
 type searchOut struct {
+	independent      bool
+	Context          []searchHitOut `json:"context,omitempty"`
+	Entities         []searchHitOut `json:"entities,omitempty"`
+	Catalogue        []searchHitOut `json:"catalogue,omitempty"`
+	Incomplete       bool           `json:"incomplete,omitempty"`
 	NameGuidance     string         `json:"name_guidance,omitempty"`
 	NamesPartial     bool           `json:"names_partial,omitempty"`
 	Hits             []searchHitOut `json:"hits"`
@@ -463,6 +470,9 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		productLimit = min(s.cfg.Agent.SearchProductSlots(), limit/2)
 	}
 
+	if e := evidenceFor(ctx); e != nil {
+		return s.coordinatedSearch(ctx, e, args.Query, kind, limit, productLimit, window)
+	}
 	emb := s.emb
 	var future *search.QueryEmbedding
 	var availability string

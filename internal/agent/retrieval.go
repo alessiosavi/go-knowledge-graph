@@ -1,0 +1,212 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
+)
+
+type evidenceKey struct{}
+type requestEvidence struct {
+	question    string
+	seen        *seenIndex
+	coordinator *search.Coordinator
+	products    sync.Map
+	resolved    func() string
+}
+
+func evidenceFor(ctx context.Context) *requestEvidence {
+	e, _ := ctx.Value(evidenceKey{}).(*requestEvidence)
+	return e
+}
+
+func (s *Server) evidenceContext(ctx context.Context, question string, answer *answerLoopState) context.Context {
+	scope := requestScope(ctx)
+	e := &requestEvidence{question: question, seen: newSeenIndex(), coordinator: search.NewCoordinator(ctx, s.store, s.emb, scope)}
+	if answer != nil {
+		e.seen = answer.Seen
+	}
+	e.seen.question = graph.ProductSearchTokens(graph.FoldProductSearchText(question))
+	e.resolved = sync.OnceValue(func() string {
+		if answer == nil {
+			return question
+		}
+		var titles []string
+		if a := answer.conversation; a != nil && len(a.ProductIDs) > 0 {
+			cards, err := s.store.ProductCards(ctx, scope.Root, a.ProductIDs, 0)
+			if err == nil {
+				for _, id := range a.ProductIDs {
+					card, ok := cards.Cards[id]
+					if ok && card.Domain == scope.Root && slices.Contains(answer.stores, card.Store) && card.Title != "" {
+						titles = append(titles, truncateSearchRunes(card.Title, 120))
+					}
+				}
+			}
+		} else {
+			titles = answer.references
+		}
+		if len(titles) == 0 {
+			return question
+		}
+		return strings.Join(titles[:min(len(titles), 3)], " ") + " " + question
+	})
+	return context.WithValue(ctx, evidenceKey{}, e)
+}
+
+func contextHit(h search.Hit) searchHitOut {
+	return searchHitOut{Kind: h.Kind, ID: h.ID, Title: truncateSearchRunes(h.Title, 120), Score: &h.Score, Snippet: &h.Snippet,
+		DocumentID: h.DocID, Domain: &h.Domain, DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource, Direct: h.Direct, Provenance: h.Provenance}
+}
+
+// Context is accounted for in the serialized frame before fitting any
+// products. Do not truncate a JSON string or expose an omitted source.
+func (out *searchOut) addContext(hits []search.Hit) {
+	remaining := 4096 - 2
+	for _, h := range hits {
+		if len(out.Context) == 3 {
+			break
+		}
+		hit := contextHit(h)
+		size, _ := searchHitSize(hit)
+		if size > remaining || size > 1364 {
+			hit.Title = ""
+			hit.Provenance = nil
+			snippet := truncateSearchRunes(h.Snippet, 144)
+			hit.Snippet = &snippet
+			size, _ = searchHitSize(hit)
+		}
+		if size > remaining {
+			continue
+		}
+		out.Context = append(out.Context, hit)
+		remaining -= size
+	}
+}
+
+func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, kind string, limit, slots int, w graph.DateWindow) (any, error) {
+	if strings.TrimSpace(q) == "" {
+		return nil, argerr.New("search: empty query")
+	}
+	original := e.resolved()
+	entityQ := original
+	if kind == "entity" {
+		entityQ = q
+	}
+	independent := e.coordinator.Start(original, entityQ, w, evalSearchOptions(ctx, nil)...)
+	if slots == 0 && kind != "auto" {
+		slots = s.cfg.Agent.SearchProductSlots()
+	}
+	type productKey struct {
+		Query, Kind string
+		Limit       int
+	}
+	key := productKey{q, kind, slots}
+	lookup := sync.OnceValues(func() (searchOut, error) {
+		var future *search.QueryEmbedding
+		enabled := s.cfg.ProductText.Search && slots > 0 && len(graph.TextQueryWords(q)) > 0
+		availability := search.ProductMeaningAvailability(enabled, s.emb)
+		if enabled && availability == "" {
+			future = e.coordinator.Embedding(q)
+		}
+		return s.productResults(ctx, q, requestScope(ctx).Root, kind, slots, enabled, availability, future, searchOut{Hits: []searchHitOut{}})
+	})
+	shared, reused := e.products.LoadOrStore(key, lookup)
+	out, err := shared.(func() (searchOut, error))()
+	if err != nil {
+		return nil, err
+	}
+	out.Hits = slices.Clone(out.Hits)
+	main := independent()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out.Incomplete = main.Incomplete || out.ProductsError != ""
+	out.independent = true
+	if kind == "chunk" || kind == "entity" {
+		out.Catalogue = out.Hits
+		out.Hits = []searchHitOut{}
+	}
+	var regular []search.Hit
+	switch {
+	case kind == "product":
+	case limit > 20 || (q != original && kind != "entity"):
+		var emb search.QueryEmbedder
+		if f := e.coordinator.Embedding(q); f != nil {
+			emb = f
+		}
+		opts := []search.Option{search.InScope(requestScope(ctx)), search.InDateWindow(w), search.ReservePassage(nil)}
+		regular, err = search.Query(ctx, s.store, emb, q, kind, limit, evalSearchOptions(ctx, opts)...)
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		out.Incomplete = out.Incomplete || err != nil
+	case kind == "chunk":
+		regular = main.Passages
+	case kind == "entity":
+		regular = main.Entities
+	default:
+		for i := range max(len(main.Entities), len(main.Passages)) {
+			if i < len(main.Passages) {
+				regular = append(regular, main.Passages[i])
+			}
+			if i < len(main.Entities) {
+				regular = append(regular, main.Entities[i])
+			}
+		}
+	}
+	for _, h := range regular {
+		if len(out.Hits) >= limit {
+			break
+		}
+		hit := contextHit(h)
+		hit.Title = h.Title
+		out.Hits = append(out.Hits, hit)
+	}
+	if kind == "product" || kind == "chunk" {
+		for _, h := range main.Entities[:min(10, len(main.Entities))] {
+			if len(h.Snippet) > 256 {
+				h.Snippet = truncateSearchRunes(h.Snippet, 60)
+			}
+			out.Entities = append(out.Entities, contextHit(h))
+		}
+	}
+	var reserve []search.Hit
+	for _, h := range main.Passages {
+		i := slices.IndexFunc(out.Hits, func(v searchHitOut) bool { return v.Kind == "chunk" && v.ID == h.ID })
+		if i < 0 {
+			reserve = append(reserve, h)
+			continue
+		}
+		if h.Direct {
+			out.Hits[i] = contextHit(h)
+		}
+	}
+	out.addContext(reserve)
+	slog.DebugContext(ctx, "retrieval catalogue", "reused", reused, "hits", len(out.Hits), "contexts", len(out.Context), "incomplete", out.Incomplete)
+	// Bound optional metadata, including unusually long source identifiers.
+	for {
+		frame := out
+		frame.Hits = nil
+		raw, _ := json.Marshal(frame)
+		if len(raw) < toolResultCap/2 {
+			break
+		}
+		if n := len(out.Entities); n > 0 {
+			out.Entities = out.Entities[:n-1]
+			continue
+		}
+		if n := len(out.Catalogue); n > 0 {
+			out.Catalogue = out.Catalogue[:n-1]
+			continue
+		}
+		break
+	}
+	return fitSearchHits(out)
+}
