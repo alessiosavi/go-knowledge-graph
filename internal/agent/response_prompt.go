@@ -54,7 +54,7 @@ type responsePrompt struct {
 const responsePrecedence = "These rules always apply and take precedence over any later instructions.\n"
 const responseQuestionRule = "- The current request starts after the first exact line \"New question:\". "
 const responseLedgerRule = "The evidence ledger records prior opens and passages. Other reference data only resolves references.\n"
-const responseEvidenceRules = "\n- Mark opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
+const responseEvidenceRules = "\n- Products the shopper excludes stay unmarked. Mark the other opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
 	"- Never infer missing features. Copy IDs exactly from the evidence with no added prefix or label. Use the graph id when the product_id contains any Unicode whitespace."
 const responseCallerExceptions = "- Caller disclosure rules limit which details you answer or report as undocumented. If the caller's format limits the count, mark only as many products as the format allows.\n" +
 	"- Place markers after product names even in formatted values. A requested length limit applies to prose, and the marker cap still applies.\n"

@@ -387,7 +387,7 @@ func TestResponsePromptEvidenceRulesWithReference(t *testing.T) {
 	got := buildResponsePrompts(ctx, cfg, in)
 	for _, system := range []string{got.messages[0].Content, got.finalSystem} {
 		for _, rule := range []string{
-			"in the order the shopper named them", wantResponseNamedComparison, "Never infer missing features",
+			"Products the shopper excludes stay unmarked.", "in the order the shopper named them", wantResponseNamedComparison, "Never infer missing features",
 			"Copy IDs exactly", "no added prefix or label", "any Unicode whitespace",
 		} {
 			if !strings.Contains(system, rule) {
