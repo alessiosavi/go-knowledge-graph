@@ -22,8 +22,6 @@ map "$request_method:$uri" $edge_route {
     "~^POST:/v1/(search|traverse)$" @edge_default;
     "~^POST:/v1/ingest$" @edge_ingest;
     "~^POST:/v1/agent/ask$" @edge_ask;
-    "~^POST:/v1/agent/ask/stream$" @edge_stream;
-    "~^POST:/v1/agent/answer$" @edge_ask;
     "~^(POST|DELETE):/v1/agent/responses$" @edge_ask;
     "~^(GET|HEAD|DELETE):/v1/agent/responses/ask_[0-9a-f]{24}$" @edge_ask;
     # Remove this entry to close access for external AI clients.
@@ -143,18 +141,6 @@ ${EDGE_MAINTENANCE_SERVER}    if ($edge_encoded_path) { return 400; }
     }
     location @edge_ask {
         proxy_read_timeout ${EDGE_ASK_TIMEOUT_S}s;
-        proxy_pass $gkg_upstream;
-    }
-    location @edge_stream {
-        proxy_read_timeout ${EDGE_ASK_TIMEOUT_S}s;
-        proxy_buffering off;
-        # Repeat server headers: nginx add_header inheritance stops here.
-        add_header Strict-Transport-Security "max-age=${EDGE_HSTS_MAX_AGE}" always;
-        add_header X-Content-Type-Options nosniff always;
-        add_header Referrer-Policy no-referrer always;
-        add_header X-Frame-Options DENY always;
-        add_header Content-Security-Policy "frame-ancestors 'none'" always;
-        add_header X-Accel-Buffering no always;
         proxy_pass $gkg_upstream;
     }
     location @edge_mcp {

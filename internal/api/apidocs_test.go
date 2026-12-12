@@ -306,12 +306,12 @@ func TestOpenAPIAgentAnswerSourcesParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas := spec.Components.Schemas
-	answer := schemas["AgentStructuredAnswer"]
+	answer := schemas["AgentResponse"]
 	sources := answer.Properties["sources"]
 	if sources.Type != "array" || sources.Nullable || sources.Description == "" ||
-		!slices.Contains(answer.Required, "sources") || sources.Items == nil ||
+		slices.Contains(answer.Required, "sources") || sources.Items == nil ||
 		sources.Items.Ref != "#/components/schemas/AgentAnswerSource" {
-		t.Errorf("AgentStructuredAnswer must require a sources array of AgentAnswerSource, got %+v", sources)
+		t.Errorf("AgentResponse must describe an optional sources array of AgentAnswerSource, got %+v", sources)
 	}
 	passage := schemas["AgentPassage"]
 	part := passage.Properties["part"]

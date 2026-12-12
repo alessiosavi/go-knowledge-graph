@@ -176,7 +176,7 @@ func (s *Server) AskHandler() http.Handler {
 		}
 		return writeJSON(w, http.StatusOK, resp)
 	})
-	streamHandler := s.streamHandler(obs.AgentRouteAsk, true)
+	streamHandler := s.streamHandler()
 	reject := s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, _ *http.Request) error {
 		writeError(w, http.StatusNotAcceptable, "not_acceptable", "supported response types are application/json and text/event-stream")
 		return errAskRejected
@@ -210,18 +210,13 @@ func writeAskError(w http.ResponseWriter, err error) {
 // calls streamed: the agent must be enabled, streaming on, and streaming
 // not memoized unsupported for this process.
 func (s *Server) StatusHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		unsupported, _ := s.llm.streamState()
-		routes, err := s.deprecatedRoutes.status(r.Context())
 		body := map[string]any{
-			"enabled":           s.cfg.Agent.Enabled,
-			"answer":            s.answerEnabled(),
-			"generation":        s.generationCapabilities(),
-			"stream":            s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
-			"deprecated_routes": routes,
-		}
-		if err != nil {
-			body["deprecated_routes_error"] = "unavailable"
+			"enabled":    s.cfg.Agent.Enabled,
+			"answer":     s.answerEnabled(),
+			"generation": s.generationCapabilities(),
+			"stream":     s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
 		}
 		writeJSON(w, http.StatusOK, body)
 	})

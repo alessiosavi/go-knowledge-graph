@@ -110,7 +110,7 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 		reference: responsePromptReference{context: answer.conversation},
 	}
 	if s.cfg.Agent.AnswerNamedProducts {
-		in.reference.catalogue, _ = s.answerNamedProducts(ctx, question)
+		in.reference.catalogue = s.answerNamedProducts(ctx, question)
 	}
 	base, err := responseAnswerPrompts(ctx, s.cfg, in)
 	if err != nil {

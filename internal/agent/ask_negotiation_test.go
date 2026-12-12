@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
 
 func TestAskNegotiatedRepresentations(t *testing.T) {
@@ -111,20 +109,4 @@ func TestNegotiatedAskSSEWire(t *testing.T) {
 		t.Fatalf("opening SSE comment was not flushed separately (status %d, flushes %v)", rr.Code, rr.flushOffsets)
 	}
 	checkAskWireGolden(t, "ask-stream.golden.txt", []byte(rest))
-}
-
-func TestDeprecatedStreamSuccessorHeader(t *testing.T) {
-	s := NewServer(config.Config{}, nil, nil)
-	rr := postStream(t, s.StreamHandler(), "Q")
-	if rr.Code != http.StatusNotImplemented || rr.Header().Get("Deprecation") != "true" || rr.Header().Get("Link") != `</v1/agent/ask>; rel="successor-version"` {
-		t.Errorf("legacy stream response = %d, %v", rr.Code, rr.Header())
-	}
-}
-
-func TestAgentStatusEmptyDeprecatedRoutes(t *testing.T) {
-	s := NewServer(config.Config{}, nil, nil)
-	rr := doReq(t, s.StatusHandler(), http.MethodGet, "/v1/agent/status", "", nil)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"deprecated_routes":{}`) {
-		t.Errorf("status = %d, body = %s", rr.Code, rr.Body)
-	}
 }

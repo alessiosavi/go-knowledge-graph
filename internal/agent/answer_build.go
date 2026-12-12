@@ -15,21 +15,20 @@ const (
 	maxComparisonRows = 12
 )
 
-// AnswerResponse is the domain-scoped gkg-answer/1 response.
-type AnswerResponse struct {
-	Contract     string            `json:"contract"`
-	Domain       string            `json:"domain"`
-	Summary      string            `json:"summary"`
-	Products     []answerCardData  `json:"products"`
-	Alternatives []answerCardData  `json:"alternatives"`
-	Comparison   *answerComparison `json:"comparison"`
-	Passages     []answerPassage   `json:"passages"`
-	Sources      []answerSource    `json:"sources"`
-	Complete     bool              `json:"complete"`
-	Warnings     []string          `json:"warnings"`
-	Dropped      answerDropped     `json:"dropped"`
-	AsOf         answerAsOf        `json:"as_of"`
-	Trace        answerTrace       `json:"trace"`
+// answerData holds the domain-scoped result before response projection.
+type answerData struct {
+	Domain       string
+	Summary      string
+	Products     []answerCardData
+	Alternatives []answerCardData
+	Comparison   *answerComparison
+	Passages     []answerPassage
+	Sources      []answerSource
+	Complete     bool
+	Warnings     []string
+	Dropped      answerDropped
+	AsOf         answerAsOf
+	Trace        answerTrace
 }
 
 type answerCardData struct {
@@ -100,9 +99,8 @@ type answerTrace struct {
 	MS    int64    `json:"ms"`
 }
 
-func buildMarkedAnswer(run answerRun, marks markResult, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) AnswerResponse {
-	out := AnswerResponse{
-		Contract: "gkg-answer/1",
+func buildMarkedAnswer(run answerRun, marks markResult, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) answerData {
+	out := answerData{
 		Domain:   domain,
 		Summary:  marks.summary(run.Text),
 		Passages: make([]answerPassage, 0, len(marks.Chunks)),

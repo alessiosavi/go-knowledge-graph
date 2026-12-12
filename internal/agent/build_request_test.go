@@ -21,7 +21,7 @@ func TestBuildRequestFailureHidesEndpoint(t *testing.T) {
 		s := NewServer(cfg, nil, nil)
 		s.llm.backoff = []time.Duration{time.Hour}
 		start := time.Now()
-		rr := postStream(t, s.StreamHandler(), "anything")
+		rr := postStream(t, negotiatedAskStream(s), "anything")
 		if elapsed := time.Since(start); elapsed > 10*time.Second {
 			t.Errorf("stream=%v: an unbuildable request was retried (%v)", stream, elapsed)
 		}

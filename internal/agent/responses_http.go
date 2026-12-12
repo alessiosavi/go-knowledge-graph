@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 type responseHTTPRequest struct {
@@ -39,20 +41,53 @@ type responseHTTPRequest struct {
 	userKey    string
 }
 
-// These defined types use the strict decoder without the v1 unmarshaling methods.
+// Decode generation settings with the strict decoder without custom unmarshaling.
 type responseGeneration GenerationSettings
-type responseHTTPHistory answerHTTPHistory
+type responseHTTPHistory []struct {
+	Role string  `json:"role"`
+	Text *string `json:"text"` // An explicitly empty string is a valid turn.
+}
 
 type responseHTTPContext struct {
 	ProductIDs []string            `json:"product_ids"`
 	History    responseHTTPHistory `json:"history"`
 }
 
-func (c *responseHTTPContext) answerContext() *answerHTTPContext {
+func (c *responseHTTPContext) validate(stores []string) (*AnswerContext, error) {
 	if c == nil {
-		return nil
+		return nil, nil
 	}
-	return &answerHTTPContext{ProductIDs: c.ProductIDs, History: answerHTTPHistory(c.History)}
+	if len(c.ProductIDs) > 10 {
+		return nil, errors.New("context accepts at most 10 product IDs")
+	}
+	for _, id := range c.ProductIDs {
+		store, err := productobs.ImportIdentityPrefix(id)
+		if err != nil || len(id) > productobs.MaxImportIdentityBytes || !slices.Contains(stores, store) {
+			return nil, errors.New("context product IDs must have a valid store prefix bound to the domain and be at most 1 KiB")
+		}
+	}
+	if len(c.History) > 6 {
+		return nil, errors.New("context history accepts at most 6 turns")
+	}
+	conversation := &AnswerContext{ProductIDs: c.ProductIDs, History: make([]HistoryTurn, 0, len(c.History))}
+	total := 0
+	for _, turn := range c.History {
+		if turn.Role != "user" && turn.Role != "assistant" {
+			return nil, errors.New("context history roles must be user or assistant")
+		}
+		if turn.Text == nil {
+			return nil, errors.New("context history text is required")
+		}
+		if utf8.RuneCountInString(*turn.Text) > 1000 {
+			return nil, errors.New("context history text must be at most 1000 characters per turn")
+		}
+		total += len(*turn.Text)
+		conversation.History = append(conversation.History, HistoryTurn{Role: turn.Role, Text: *turn.Text})
+	}
+	if total > 4<<10 {
+		return nil, errors.New("context history text must be at most 4 KiB in total")
+	}
+	return conversation, nil
 }
 
 var responseUserKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -138,9 +173,9 @@ func (s *Server) ResponsesHandler() http.Handler {
 		if saving || includes["tool_calls"] {
 			state.calls = []EvidenceItem{}
 		}
-		result, err := s.executeHTTPAnswer(w, ctx, AnswerRequest{
+		result, err := s.executeHTTPAnswer(w, ctx, answerRequest{
 			Question: req.Input, Domain: req.Domain, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
-		}, req.Context.answerContext(), &state, started)
+		}, req.Context, &state, started)
 		if err != nil {
 			return err
 		}

@@ -11,13 +11,13 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
-// AnswerRequest is an in-process question scoped to one domain.
-type AnswerRequest struct {
-	Question    string              `json:"question"`
-	Domain      string              `json:"domain"`
-	Context     *AnswerContext      `json:"context,omitempty"`
-	Generation  *GenerationSettings `json:"generation,omitempty"`
-	MaxProducts int                 `json:"max_products,omitempty"`
+// answerRequest is an in-process question scoped to one domain.
+type answerRequest struct {
+	Question    string
+	Domain      string
+	Context     *AnswerContext
+	Generation  *GenerationSettings
+	MaxProducts int
 }
 
 // AnswerContext carries the caller's conversation from the same shop.
@@ -62,14 +62,7 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
-// runAnswer runs an in-process answer within its own deadline.
-func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	return s.runStructuredAnswer(ctx, req, stores, nil)
-}
-
-func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState) (answerRun, error) {
+func (s *Server) runStructuredAnswer(ctx context.Context, req answerRequest, stores []string, responses *responseRunState) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) {
 		return answerRun{}, errors.New("a valid domain is required")
 	}
@@ -77,9 +70,7 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 	if err != nil {
 		return answerRun{}, err
 	}
-	if responses != nil {
-		ask.Question = req.Question
-	}
+	ask.Question = req.Question
 	// A non-nil empty list restricts chunk links even when the domain has no stores.
 	if stores == nil {
 		stores = []string{}

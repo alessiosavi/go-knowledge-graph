@@ -23,14 +23,10 @@ and measuring extraction quality with the built-in eval harness.
   disabled by default) answers natural-language questions by running the
   read-only graph tools and returning the raw evidence it used. Text answers
   can stream progress on `POST /v1/agent/ask` with `Accept: text/event-stream`
-  and receive the full evidence in the final payload. This succeeds
-  `POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1).
-  The legacy route will be removed after seven consecutive days without
-  recorded calls on every gkg box. When enabled, the web UI offers domain-scoped
-  structured answers through `POST /v1/agent/responses`, with a caller system
-  prompt and per-request product and tool limits. Its predecessor,
-  `POST /v1/agent/answer`, is deprecated since 2026-12-11. E4 will remove it
-  after seven consecutive days without a recorded call on any gkg box.
+  and receive the full evidence in the final payload. When enabled, the web UI
+  offers domain-scoped structured answers through `POST /v1/agent/responses`,
+  with a caller system prompt and per-request product and tool limits.
+  E4 removed `POST /v1/agent/answer` and `POST /v1/agent/ask/stream`.
   See the [agent limits](USAGE.md#structured-answers).
 - **Quality**: optional online judge (`off | low-confidence | sample | all`)
   removes refuted facts with a `:RejectedFact` audit; `gkg eval` prints

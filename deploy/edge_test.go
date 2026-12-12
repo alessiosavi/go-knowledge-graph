@@ -41,10 +41,8 @@ func TestEdgeAllowlist(t *testing.T) {
 		"^POST:/v1/(search|traverse)$":                             "@edge_default",
 		"^POST:/v1/ingest$":                                        "@edge_ingest",
 		"^POST:/v1/agent/ask$":                                     "@edge_ask",
-		"^POST:/v1/agent/ask/stream$":                              "@edge_stream",
 		"^(POST|DELETE):/v1/agent/responses$":                      "@edge_ask",
 		"^(GET|HEAD|DELETE):/v1/agent/responses/ask_[0-9a-f]{24}$": "@edge_ask",
-		"^POST:/v1/agent/answer$":                                  "@edge_ask",
 		"^(GET|POST|DELETE):/mcp$":                                 "@edge_mcp",
 		"^(GET|HEAD):/$":                                           "@edge_root",
 	}
@@ -87,8 +85,8 @@ func TestEdgeAllowlist(t *testing.T) {
 	}
 
 	// No unlisted location is permitted to introduce an upstream.
-	if strings.Count(template, "proxy_pass ") != 5 {
-		t.Error("expected exactly five named proxy groups")
+	if strings.Count(template, "proxy_pass ") != 4 {
+		t.Error("expected exactly four named proxy groups")
 	}
 	if strings.Contains(template, "/v1/admin") || strings.Contains(template, "/v1/cypher") || strings.Contains(template, "/metrics") || strings.Contains(template, "/readyz") {
 		t.Error("operator routes must not be in template")
@@ -147,19 +145,18 @@ func TestEdgePolicy(t *testing.T) {
 			t.Errorf("edge policy missing %s", directive)
 		}
 	}
-	for _, name := range []string{"stream", "mcp"} {
-		body := regexp.MustCompile(`(?s)location @edge_` + name + ` \{(.*?)\n    \}`).FindString(template)
-		for _, directive := range []string{"proxy_buffering off;", "X-Accel-Buffering no always;", "X-Frame-Options DENY always;"} {
-			if !strings.Contains(body, directive) {
-				t.Errorf("%s missing %s", name, directive)
-			}
+	mcpLocation := regexp.MustCompile(`(?s)location @edge_mcp \{(.*?)
+    \}`).FindString(template)
+	for _, directive := range []string{"proxy_buffering off;", "X-Accel-Buffering no always;", "X-Frame-Options DENY always;"} {
+		if !strings.Contains(mcpLocation, directive) {
+			t.Errorf("MCP location missing %s", directive)
 		}
 	}
 	if strings.Count(template, `proxy_set_header Authorization "Bearer ${GKG_API_KEY}";`) != 1 {
 		t.Error("all proxies must inherit one server-level bearer replacement")
 	}
-	if strings.Count(template, "proxy_buffering off;") != 2 || strings.Count(template, "X-Accel-Buffering no always;") != 2 {
-		t.Error("ask stream and MCP must disable buffering")
+	if strings.Count(template, "proxy_buffering off;") != 1 || strings.Count(template, "X-Accel-Buffering no always;") != 1 {
+		t.Error("only MCP uses unconditional buffering overrides")
 	}
 	if strings.Contains(template, "modsecurity on;") {
 		t.Error("image already enables ModSecurity at http scope")
@@ -361,7 +358,7 @@ func TestEdgeMaintenanceMode(t *testing.T) {
 				rendered = strings.ReplaceAll(rendered, "${"+key+"}", values[i])
 			}
 			if flag != "1" {
-				const baseline = "057c5386d21ff372d9f43d0f1b2d8f94b9e8060fe3addcfcd201cd08dade8fe7"
+				const baseline = "b3626865404fb0f3e8777252bdc90b58f70a260b9a7ca3ff057c04381b9f5319"
 				if got := fmt.Sprintf("%x", sha256.Sum256([]byte(rendered))); got != baseline {
 					t.Errorf("default edge config SHA-256 = %s, want %s", got, baseline)
 				}
@@ -436,8 +433,7 @@ func TestEdgeExclusionScopeGuard(t *testing.T) {
 	}
 }
 
-var answerFreeTextFields = []string{
-	"json.question",
+var responseHistoryTextFields = []string{
 	"json.context.history.array_0.text",
 	"json.context.history.array_1.text",
 	"json.context.history.array_2.text",
@@ -457,17 +453,12 @@ func scopedExclusions(text string) bool {
 	block := regexp.MustCompile(`(?m)^SecRule REQUEST_METHOD "@streq POST" "id:[0-9]+,phase:1,pass,nolog,chain"\s+SecRule REQUEST_FILENAME "@streq (/[^" ]+)" "(` + action + `(?:,` + action + `)*)"`)
 	allowed := map[string]map[string]bool{
 		"/v1/ingest": {"json.text": true}, "/v1/search": {"json.query": true},
-		"/v1/agent/ask":        {"json.question": true, "json.instructions": true},
-		"/v1/agent/ask/stream": {"json.question": true, "json.instructions": true},
-		"/mcp":                 {"json.params.arguments.text": true, "json.params.arguments.query": true},
-		"/v1/agent/answer":     {},
-		"/v1/agent/responses":  {"json.input": true, "json.instructions": true},
+		"/v1/agent/ask":       {"json.question": true, "json.instructions": true},
+		"/mcp":                {"json.params.arguments.text": true, "json.params.arguments.query": true},
+		"/v1/agent/responses": {"json.input": true, "json.instructions": true},
 	}
-	for _, field := range answerFreeTextFields {
-		allowed["/v1/agent/answer"][field] = true
-		if field != "json.question" {
-			allowed["/v1/agent/responses"][field] = true
-		}
+	for _, field := range responseHistoryTextFields {
+		allowed["/v1/agent/responses"][field] = true
 	}
 	for _, match := range block.FindAllStringSubmatch(text, -1) {
 		for _, removal := range strings.Split(match[2], ",") {
@@ -508,10 +499,8 @@ func TestEdgeAgentExclusionTargets(t *testing.T) {
 		"attack-injection-php", "attack-injection-generic", "attack-fixation", "attack-protocol",
 	}
 	for path, fields := range map[string][]string{
-		"/v1/agent/ask":        {"json.question", "json.instructions"},
-		"/v1/agent/ask/stream": {"json.question", "json.instructions"},
-		"/v1/agent/answer":     answerFreeTextFields,
-		"/v1/agent/responses":  append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
+		"/v1/agent/ask":       {"json.question", "json.instructions"},
+		"/v1/agent/responses": append([]string{"json.input", "json.instructions"}, responseHistoryTextFields...),
 	} {
 		want := map[string]bool{}
 		for _, tag := range tags {
@@ -585,7 +574,7 @@ func TestEdgeBodyScopeGuard(t *testing.T) {
 		if !scopedExclusions(valid) {
 			t.Errorf("guard rejected approved Java body exclusion on %s", path)
 		}
-		for _, route := range []string{"/v1/search", "/v1/agent/ask", "/v1/agent/ask/stream", "/ui/", "/mcp/", "/v1/ingest/", "/other"} {
+		for _, route := range []string{"/v1/search", "/v1/agent/ask", "/ui/", "/mcp/", "/v1/ingest/", "/other"} {
 			if scopedExclusions(strings.ReplaceAll(valid, path, route)) {
 				t.Errorf("guard accepted REQUEST_BODY removal on %s", route)
 			}
@@ -770,8 +759,8 @@ done`, "sh", validator, renderer)
 	if err != nil {
 		t.Fatalf("entrypoint: %v\n%s", err, out)
 	}
-	if strings.Count(string(out), "proxy_read_timeout 130s;") != 2 || strings.Contains(string(out), "${EDGE_ASK_TIMEOUT_S}") {
-		t.Fatalf("derived timeout missing from ask/stream locations:\n%s", out)
+	if strings.Count(string(out), "proxy_read_timeout 130s;") != 1 || strings.Contains(string(out), "${EDGE_ASK_TIMEOUT_S}") {
+		t.Fatalf("derived timeout missing from agent location:\n%s", out)
 	}
 	if strings.Count(string(out), "proxy_read_timeout 1987s;") != 1 || strings.Contains(string(out), "${EDGE_INGEST_TIMEOUT_S}") {
 		t.Fatalf("derived ingest timeout missing from the ingest location:\n%s", out)

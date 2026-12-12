@@ -433,10 +433,6 @@ cards. The request's optional `max_products` can lower that limit. The web
 UI's **Answer settings** also accepts a system prompt and a per-request tool
 call limit. See [Ask the graph](../USAGE.md#4-ask-the-graph-in-ui-agent).
 
-`POST /v1/agent/answer` is deprecated since 2026-12-11. Use
-`POST /v1/agent/responses`. E4 will remove `/v1/agent/answer` after seven
-consecutive days without a recorded call on any gkg box.
-
 ### Deferred judging of typed edges
 
 Set `GKG_JUDGE_STORE_INPUTS=true` on the service to enable deferred judging
@@ -708,9 +704,7 @@ their own licenses — see the table in the [README](../README.md#license).
 Use the search/ask domain pickers in `/ui/` (default: all), or pass a `domain`
 slug in the JSON body of `/v1/search` or `/v1/agent/ask`. Ask returns JSON
 by default. Use `POST /v1/agent/ask` with `Accept: text/event-stream` for live
-progress. The legacy `POST /v1/agent/ask/stream` route has been deprecated since
-2026-12-11 (gkg E1) and will be removed after seven consecutive days without
-recorded calls on every gkg box.
+progress.
 `GET /v1/domains` lists `{id, name, documents, products, products_bound}` with done-document and product counts.
 `GET /v1/documents?domain=zorbo` filters documents before the page limit.
 Search hits, document list/detail responses, entity views, related entity

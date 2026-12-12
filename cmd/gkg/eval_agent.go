@@ -101,9 +101,8 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|responses] [--snapshot ID] [--provider-arm DS|GM]")
 		fmt.Fprintln(stderr, "The default route is ask. The structured responses route requires --snapshot.")
-		fmt.Fprintln(stderr, "The structured arm runs POST /v1/agent/responses, the successor to POST /v1/agent/answer, deprecated since 2026-12-11.")
-		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask, the successor to /v1/agent/ask/stream.")
-		fmt.Fprintln(stderr, "/v1/agent/ask/stream has been deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive days without recorded calls on every gkg box.")
+		fmt.Fprintln(stderr, "The structured arm runs POST /v1/agent/responses.")
+		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask.")
 		fs.PrintDefaults()
 	}
 	var opt evalAgentOptions
@@ -130,11 +129,11 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if opt.route == "answer" {
-		fmt.Fprintln(stderr, "gkg eval-agent: --route answer was retired; use --route responses")
+	if opt.route != evalAskRoute && opt.route != evalResponsesRoute {
+		fmt.Fprintln(stderr, "gkg eval-agent: --route must be ask or responses")
 		return 2
 	}
-	if fs.NArg() != 0 || opt.questions == "" || opt.out == "" || opt.arm == "" || opt.route == "" ||
+	if fs.NArg() != 0 || opt.questions == "" || opt.out == "" || opt.arm == "" ||
 		opt.manifest == "" || opt.ledger == "" || opt.genesis == "" || opt.runID == "" || opt.allotment == "" {
 		fs.Usage()
 		return 2

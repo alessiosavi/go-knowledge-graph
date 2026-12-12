@@ -87,7 +87,7 @@ type responseResult struct {
 	Complete     *bool              `json:"complete,omitempty"`
 }
 
-func responseStatus(answer AnswerResponse) string {
+func responseStatus(answer answerData) string {
 	if answer.Complete {
 		return "completed"
 	}
@@ -97,7 +97,7 @@ func responseStatus(answer AnswerResponse) string {
 	return "failed"
 }
 
-func projectResponse(answer AnswerResponse, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
+func projectResponse(answer answerData, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
 	out := responseResult{
 		Contract: "gkg-answer/2", ID: id, Object: "agent.response", CreatedAt: createdAt,
 		Status: responseStatus(answer), Domain: answer.Domain, ConversationID: conversationID, OutputText: answer.Summary,

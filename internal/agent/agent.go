@@ -75,7 +75,6 @@ const promptDocumentDateRule = "- document_date_source 'caller' is the source's 
 const promptBeforeProductExample = "- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + promptProductIDBeforeExample
 const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidateRule + "\n" +
 	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
-const promptAfterProductExample = promptReadAndGroundProduct + promptPassageIDs + "\n" + promptDocumentDateRule
 
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening + plainRetrievalRules
@@ -104,14 +103,10 @@ func EffectiveSystemPrompt(cfg config.Config) string {
 }
 
 func productSearchPrompt(prompt string, enabled bool) string {
-	return withProductSearchRule(prompt, enabled, "the user's message")
-}
-
-func withProductSearchRule(prompt string, enabled bool, querySource string) string {
 	if !enabled {
 		return prompt
 	}
-	rule := fmt.Sprintf(describedProductRule, querySource)
+	rule := fmt.Sprintf(describedProductRule, "the user's message")
 	return strings.Replace(prompt, meaningCandidateRule+"\n", meaningCandidateRule+"\n"+rule+"\n", 1)
 }
 
@@ -168,15 +163,14 @@ type graphStore interface {
 
 // Server owns the ask loop and its HTTP surface.
 type Server struct {
-	cfg              config.Config
-	store            graphStore
-	emb              search.QueryEmbedder
-	llm              *client
-	maxSteps         int
-	timeout          time.Duration
-	metrics          *obs.Metrics
-	conversations    conversation.ConversationStore
-	deprecatedRoutes *deprecatedRouteRecorder
+	cfg           config.Config
+	store         graphStore
+	emb           search.QueryEmbedder
+	llm           *client
+	maxSteps      int
+	timeout       time.Duration
+	metrics       *obs.Metrics
+	conversations conversation.ConversationStore
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search
@@ -358,9 +352,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	} else {
 		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
 		response = answer.responses
-		if response == nil {
-			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
-		} else if turn, finalPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
+		if turn, finalPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
 			return AskResponse{}, err
 		}
 	}

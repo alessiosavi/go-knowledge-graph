@@ -22,7 +22,7 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-const validAnswerQuestion = `{"question":"Find lamps","domain":"catalog"}`
+const fullResponseInput = `{"input":"Find lamps","domain":"catalog","store":false,"include":["all"]}`
 
 type answerHTTPStore struct {
 	*answerTestStore
@@ -99,34 +99,6 @@ func newAnswerHTTPServer(t *testing.T, store *answerHTTPStore, steps int, replie
 	return s, stub
 }
 
-func postAnswer(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	return doReq(t, s.AnswerHandler(), http.MethodPost, "/v1/agent/answer", body, map[string]string{"Content-Type": "application/json"})
-}
-
-func TestAnswerHTTPDeprecation(t *testing.T) {
-	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("A lamp."))
-	for _, tc := range []struct {
-		name, body string
-		status     int
-	}{
-		{"success", validAnswerQuestion, http.StatusOK},
-		{"invalid request", "{}", http.StatusBadRequest},
-		{"body cap", strings.Repeat(" ", 1<<20) + validAnswerQuestion, http.StatusRequestEntityTooLarge},
-		{"disabled", validAnswerQuestion, http.StatusNotImplemented},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s.cfg.Agent.AnswerEnabled = tc.status != http.StatusNotImplemented
-			w := postAnswer(t, s, tc.body)
-			expectAnswerHTTP(t, w, tc.status, "", "")
-			if w.Result().Header.Get("Deprecation") != "true" ||
-				w.Result().Header.Get("Link") != `</v1/agent/responses>; rel="successor-version"` {
-				t.Fatalf("headers = %v", w.Result().Header)
-			}
-		})
-	}
-}
-
 func expectAnswerHTTP(t *testing.T, rr *httptest.ResponseRecorder, status int, kind, detail string) {
 	t.Helper()
 	if rr.Code != status {
@@ -201,11 +173,11 @@ func TestAnswerHTTPCardTextsFromModelVisibleTools(t *testing.T) {
 		scriptedCall{"search", "search", `{"query":"lamp intensity","kind":"product","limit":3}`},
 		scriptedCall{"find", "find_products", `{"query":"lamp intensity"}`},
 		scriptedCall{"repeat", "get_product", `{"id":"a","with_texts":true}`},
-	), contentReply("Lamps [[a]], [[c]], [[d]], and [[e]]."))
+	), contentReply("Lamps [["+lampA+"]], [["+lampC+"]], [["+cutCard.ProductID+"]], and [["+fullCard.ProductID+"]]."))
 	s.cfg.Agent.AnswerEnabled = true
 	s.cfg.ProductText.Search = true
 	s.emb = graphtest.ProductTextEmbedder{}
-	rr := postAnswer(t, s, validAnswerQuestion)
+	rr := postResponse(s, fullResponseInput)
 	stub.srv.Close()
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 
@@ -310,27 +282,27 @@ func TestAnswerHTTPAlternatives(t *testing.T) {
 			scriptedCall{"detail", "get_product", `{"id":"a"}`},
 		),
 		contentReply("Compare Lamp B [["+lampB+"]] and Lamp C [["+lampC+"]]. Lamp D is excluded. "+
-			"Try Lamp A [[!alt:"+lampA+"]] [[chunk-a]]. Another option is a lamp [[!ALT: "+foreign.ProductID+"]]."),
+			"Try Lamp A [[!alt:"+lampA+"]] [["+journeyChunkA+"]]. Another option is a lamp [[!ALT: "+foreign.ProductID+"]]."),
 	)
-	got := performAnswerJourney(t, s, `{"question":"Compare Lamp B and Lamp C, excluding Lamp D. What else is close?","domain":"catalog"}`)
-	assertAnswerHydration(t, store, []string{lampB, lampC, lampA, foreign.ProductID}, []string{"chunk-a"})
-	if got.Summary != "Compare Lamp B  and Lamp C. Lamp D is excluded. Try Lamp A. Another option is a lamp." {
-		t.Errorf("summary = %q", got.Summary)
+	got := performAnswerJourney(t, s, `{"input":"Compare Lamp B and Lamp C, excluding Lamp D. What else is close?","domain":"catalog"}`)
+	assertAnswerHydration(t, store, []string{lampB, lampC, lampA, foreign.ProductID}, []string{journeyChunkA})
+	if got.OutputText != "Compare Lamp B  and Lamp C. Lamp D is excluded. Try Lamp A. Another option is a lamp." {
+		t.Errorf("summary = %q", got.OutputText)
 	}
-	if got.Dropped != (answerDropped{NotFound: 1}) {
+	if got.Dropped == nil || *got.Dropped != (answerDropped{NotFound: 1}) {
 		t.Errorf("dropped = %+v", got.Dropped)
 	}
 	if len(got.Alternatives) != 1 || got.Alternatives[0].ProductID != lampA ||
-		!slices.Equal(got.Alternatives[0].PassageIDs, []string{"chunk-a"}) {
+		!slices.Equal(got.Alternatives[0].PassageIDs, []string{journeyChunkA}) {
 		t.Errorf("alternatives = %+v", got.Alternatives)
 	}
 	if len(got.Passages) != 1 || len(got.Passages[0].Links) != 1 ||
 		got.Passages[0].Links[0].ProductID != lampA || got.Passages[0].Links[0].Kind != "mention" {
 		t.Errorf("passages = %+v", got.Passages)
 	}
-	if !slices.Equal(answerCardGraphIDs(got.Products), []string{"b", "c"}) ||
-		got.Comparison == nil || !slices.Equal(got.Comparison.ProductIDs, []string{lampB, lampC}) ||
-		len(got.Comparison.Rows) != 0 {
+	if len(got.Products) != 2 || got.Products[0].ID != "b" || got.Products[1].ID != "c" ||
+		got.Comparison == nil || !slices.Equal((*got.Comparison).ProductIDs, []string{lampB, lampC}) ||
+		len((*got.Comparison).Rows) != 0 {
 		t.Errorf("products = %+v, comparison = %+v", got.Products, got.Comparison)
 	}
 }
@@ -373,7 +345,7 @@ func TestAnswerHTTPAlternativesCarryCardTexts(t *testing.T) {
 		scriptedCall{"alternative", "get_product", `{"id":"b","with_texts":true}`},
 	), contentReply("Choose Lamp A [["+lampA+"]]. Another option is Lamp B [[!alt: "+lampB+"]]."))
 	s.cfg.Agent.AnswerEnabled = true
-	rr := postAnswer(t, s, validAnswerQuestion)
+	rr := postResponse(s, fullResponseInput)
 	stub.srv.Close() // Wait for the stub to record the model-visible tool results.
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 
@@ -430,10 +402,10 @@ func TestAnswerHTTPAlternativesOnly(t *testing.T) {
 		toolCallReply("find", "search", lampSearch),
 		contentReply("[[!alt:"+lampA+"]]"),
 	)
-	got := performAnswerJourney(t, s, validAnswerQuestion)
+	got := performAnswerJourney(t, s, validResponseInput)
 	assertAnswerHydration(t, store, []string{lampA}, nil)
 	if got.Products == nil || len(got.Products) != 0 || !slices.Equal(answerCardGraphIDs(got.Alternatives), []string{"a"}) ||
-		got.Summary != "" || got.Comparison != nil || len(got.Warnings) != 0 || got.Dropped != (answerDropped{}) {
+		got.OutputText != "" || got.Comparison != nil || len(got.Warnings) != 0 || got.Dropped == nil || *got.Dropped != (answerDropped{}) {
 		t.Fatalf("alternatives-only response = %+v", got)
 	}
 }
@@ -446,14 +418,18 @@ func TestAnswerHTTPRejectsInvalidMaxProducts(t *testing.T) {
 				return false, nil, nil
 			}}
 			s, _ := newAnswerHTTPServer(t, store, 2)
-			body := strings.TrimSuffix(validAnswerQuestion, "}") + `,"max_products":` + value + "}"
-			expectAnswerHTTP(t, postAnswer(t, s, body), http.StatusBadRequest, "invalid_request", "max_products must be an integer between 1 and 10")
+			body := strings.TrimSuffix(fullResponseInput, "}") + `,"max_products":` + value + "}"
+			detail := "max_products must be an integer between 1 and 10"
+			if value == "null" {
+				detail = "/max_products must not be null"
+			}
+			expectAnswerHTTP(t, postResponse(s, body), http.StatusBadRequest, "invalid_request", detail)
 		})
 	}
 }
 
 func TestAnswerReview2ReadsEntireBoundedJSONBody(t *testing.T) {
-	padding := strings.Repeat(" ", (1<<20)-len(validAnswerQuestion))
+	padding := strings.Repeat(" ", (1<<20)-len(fullResponseInput))
 	for _, tc := range []struct {
 		name, suffix string
 		chunked      bool
@@ -464,19 +440,19 @@ func TestAnswerReview2ReadsEntireBoundedJSONBody(t *testing.T) {
 		{"over limit", padding + " ", false, http.StatusRequestEntityTooLarge, "body_too_large"},
 		{"over limit chunked", padding + " ", true, http.StatusRequestEntityTooLarge, "body_too_large"},
 		{"over limit with invalid suffix", "x" + padding, true, http.StatusRequestEntityTooLarge, "body_too_large"},
-		{"trailing JSON object", "\n{}", false, http.StatusBadRequest, "invalid_json"},
-		{"trailing non-JSON", "\nx", false, http.StatusBadRequest, "invalid_json"},
+		{"trailing JSON object", "\n{}", false, http.StatusBadRequest, "invalid_request"},
+		{"trailing non-JSON", "\nx", false, http.StatusBadRequest, "invalid_request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-			r := httptest.NewRequest(http.MethodPost, "/v1/agent/answer", strings.NewReader(validAnswerQuestion+tc.suffix))
+			r := httptest.NewRequest(http.MethodPost, responseTestPath, strings.NewReader(fullResponseInput+tc.suffix))
 			r.Header.Set("Content-Type", "application/json")
 			if tc.chunked {
 				r.ContentLength = -1
 				r.TransferEncoding = []string{"chunked"}
 			}
 			rr := httptest.NewRecorder()
-			s.AnswerHandler().ServeHTTP(rr, r)
+			s.ResponsesHandler().ServeHTTP(rr, r)
 			expectAnswerHTTP(t, rr, tc.status, tc.kind, "")
 		})
 	}
@@ -493,34 +469,25 @@ func (b unreadAnswerBody) Read([]byte) (int, error) {
 
 func TestAnswerReview2_4RejectsOversizedContentLengthBeforeReading(t *testing.T) {
 	s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2)
-	r := httptest.NewRequest(http.MethodPost, "/v1/agent/answer", unreadAnswerBody{t: t})
+	r := httptest.NewRequest(http.MethodPost, responseTestPath, unreadAnswerBody{t: t})
 	r.Header.Set("Content-Type", "application/json")
 	r.ContentLength = responseBodyCap + 1
 	rr := httptest.NewRecorder()
-	s.AnswerHandler().ServeHTTP(rr, r)
+	s.ResponsesHandler().ServeHTTP(rr, r)
 	expectAnswerHTTP(t, rr, http.StatusRequestEntityTooLarge, "body_too_large", "")
-}
-
-func TestAnswerDisabled501(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		cfg := config.Config{}
-		cfg.Agent.Enabled = enabled
-		s := NewServer(cfg, nil, nil)
-		expectAnswerHTTP(t, postAnswer(t, s, "broken json"), 501, "agent_disabled", "")
-	}
 }
 
 func TestAnswerDomainValidation(t *testing.T) {
 	store := &answerHTTPStore{}
 	s, stub := newAnswerHTTPServer(t, store, 2)
 	for _, tc := range []struct{ body, detail string }{
-		{`{"question":"Find lamps"}`, "domain_required"},
-		{`{"question":"Find lamps","domain":"NOT VALID"}`, "invalid_domain"},
-		{`{"question":"Find lamps","domain":"missing"}`, "unknown_domain"},
+		{`{"input":"Find lamps"}`, "domain_required"},
+		{`{"input":"Find lamps","domain":"NOT VALID"}`, "invalid_domain"},
+		{`{"input":"Find lamps","domain":"missing"}`, "unknown_domain"},
 	} {
-		expectAnswerHTTP(t, postAnswer(t, s, tc.body), 400, "invalid_request", tc.detail)
+		expectAnswerHTTP(t, postResponse(s, tc.body), 400, "invalid_request", tc.detail)
 	}
-	expectAnswerHTTP(t, postAnswer(t, s, `{"question":"  ","domain":"catalog"}`), 400, "invalid_request", "question is required")
+	expectAnswerHTTP(t, postResponse(s, `{"input":"  ","domain":"catalog"}`), 400, "invalid_request", "input must be a nonblank string of at most 8000 characters")
 	stub.srv.Close()
 	if store.scopeReads != 0 || len(stub.requests) != 0 {
 		t.Fatalf("invalid requests made %d scope lookups and %d provider calls", store.scopeReads, len(stub.requests))
@@ -539,8 +506,8 @@ func TestAnswerContextValidation(t *testing.T) {
 		{"shop.example", 400, "invalid_context"},
 		{"SHOP.example:1", 400, "invalid_context"},
 	} {
-		body := answerJSON(t, AnswerRequest{Question: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{ProductIDs: []string{tc.id}}})
-		expectAnswerHTTP(t, postAnswer(t, s, body), tc.status, tc.kind, "")
+		body := answerJSON(t, responseFixtureRequest{Input: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{ProductIDs: []string{tc.id}}})
+		expectAnswerHTTP(t, postResponse(s, body), tc.status, tc.kind, "")
 	}
 	stub.srv.Close()
 	if len(stub.requests) != 1 {
@@ -560,7 +527,7 @@ func TestAnswerHydrationError502(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newAnswerHTTPServer(t, tc.store, 2, contentReply("A lamp"))
-			expectAnswerHTTP(t, postAnswer(t, s, validAnswerQuestion), 502, "hydration_error", "")
+			expectAnswerHTTP(t, postResponse(s, fullResponseInput), 502, "hydration_error", "")
 		})
 	}
 }
@@ -617,12 +584,12 @@ func TestAnswerHistoryBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-			body := answerJSON(t, AnswerRequest{Question: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{History: tc.history}})
+			body := answerJSON(t, responseFixtureRequest{Input: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{History: tc.history}})
 			kind, calls := "", 1
 			if tc.status == 400 {
 				kind, calls = "invalid_context", 0
 			}
-			expectAnswerHTTP(t, postAnswer(t, s, body), tc.status, kind, "")
+			expectAnswerHTTP(t, postResponse(s, body), tc.status, kind, "")
 			stub.srv.Close()
 			if len(stub.requests) != calls {
 				t.Errorf("provider got %d requests, want %d", len(stub.requests), calls)
@@ -638,28 +605,14 @@ func TestAnswerReview4HistoryTurnRequiresTextAndRole(t *testing.T) {
 		kind       string
 	}{
 		{"missing text", `{"role":"user"}`, http.StatusBadRequest, "invalid_context"},
-		{"null text", `{"role":"user","text":null}`, http.StatusBadRequest, "invalid_context"},
+		{"null text", `{"role":"user","text":null}`, http.StatusBadRequest, "invalid_request"},
 		{"missing role", `{"text":"A lamp"}`, http.StatusBadRequest, "invalid_context"},
 		{"explicit empty text", `{"role":"user","text":""}`, http.StatusOK, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-			body := `{"question":"Find lamps","domain":"catalog","context":{"history":[` + tc.turn + `]}}`
-			expectAnswerHTTP(t, postAnswer(t, s, body), tc.status, tc.kind, "")
-		})
-	}
-}
-
-func TestAnswerReview2_3RepeatedHistoryDecodesFreshTurns(t *testing.T) {
-	for _, tc := range []struct{ name, turn, detail string }{
-		{"missing text", `{"role":"assistant"}`, "context history text is required"},
-		{"missing role", `{"text":"A lamp"}`, "context history roles must be user or assistant"},
-		{"null turn", `null`, "context history roles must be user or assistant"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-			body := `{"question":"Find lamps","domain":"catalog","context":{"history":[{"role":"user","text":"Find a lamp"}],"history":[` + tc.turn + `]}}`
-			expectAnswerHTTP(t, postAnswer(t, s, body), http.StatusBadRequest, "invalid_context", tc.detail)
+			body := `{"input":"Find lamps","domain":"catalog","context":{"history":[` + tc.turn + `]}}`
+			expectAnswerHTTP(t, postResponse(s, body), tc.status, tc.kind, "")
 		})
 	}
 }
@@ -668,7 +621,7 @@ func TestAnswerDisabledCombos(t *testing.T) {
 	for _, flags := range [][2]bool{{false, true}, {true, false}} {
 		cfg := config.Config{}
 		cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = flags[0], flags[1]
-		expectAnswerHTTP(t, postAnswer(t, NewServer(cfg, nil, nil), validAnswerQuestion), 501, "agent_disabled", "")
+		expectAnswerHTTP(t, postResponse(NewServer(cfg, nil, nil), fullResponseInput), 501, "agent_disabled", "")
 	}
 }
 
@@ -688,8 +641,8 @@ func TestAnswerContextIDBounds(t *testing.T) {
 		{[]string{"shop.example:" + strings.Repeat("x", 1025-len("shop.example:"))}, 400, "invalid_context"},
 	} {
 		s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-		body := answerJSON(t, AnswerRequest{Question: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{ProductIDs: tc.ids}})
-		expectAnswerHTTP(t, postAnswer(t, s, body), tc.status, tc.kind, "")
+		body := answerJSON(t, responseFixtureRequest{Input: "Find lamps", Domain: answerTestDomain, Context: &AnswerContext{ProductIDs: tc.ids}})
+		expectAnswerHTTP(t, postResponse(s, body), tc.status, tc.kind, "")
 	}
 }
 
@@ -700,10 +653,10 @@ func TestAnswerGenerationRejected400BeforeProvider(t *testing.T) {
 	}}
 	s, stub := newAnswerHTTPServer(t, store, 2)
 	for _, body := range []string{
-		`{"question":"Find lamps","domain":"catalog","generation":{"temperature":3}}`,
-		`{"question":"Find lamps","domain":"catalog","generation":{"top_k":1}}`,
+		`{"input":"Find lamps","domain":"catalog","generation":{"temperature":3}}`,
+		`{"input":"Find lamps","domain":"catalog","generation":{"top_k":1}}`,
 	} {
-		expectAnswerHTTP(t, postAnswer(t, s, body), 400, "invalid_request", "")
+		expectAnswerHTTP(t, postResponse(s, body), 400, "invalid_request", "")
 	}
 	stub.srv.Close()
 	if len(stub.requests) != 0 {
@@ -727,7 +680,7 @@ func TestAnswerDeadlineDuringDomainLookup504(t *testing.T) {
 	}}
 	s, stub := newAnswerHTTPServer(t, store, 2)
 	s.timeout = 25 * time.Millisecond
-	expectAnswerHTTP(t, postAnswer(t, s, validAnswerQuestion), 504, "agent_timeout", "")
+	expectAnswerHTTP(t, postResponse(s, fullResponseInput), 504, "agent_timeout", "")
 	stub.srv.Close()
 	if len(stub.requests) != 0 {
 		t.Error("expired domain lookup reached the provider")
@@ -768,7 +721,7 @@ func TestAnswerDeadlineDuringHydration504(t *testing.T) {
 			}
 			s, _ := newAnswerHTTPServer(t, store, 2, contentReply("A lamp"))
 			s.timeout = 200 * time.Millisecond
-			expectAnswerHTTP(t, postAnswer(t, s, validAnswerQuestion), 504, "agent_timeout", "")
+			expectAnswerHTTP(t, postResponse(s, fullResponseInput), 504, "agent_timeout", "")
 			if store.cardReads != 1 || (read == "documents" && store.documentReads != 1) {
 				t.Errorf("hydration reads: cards=%d, documents=%d", store.cardReads, store.documentReads)
 			}

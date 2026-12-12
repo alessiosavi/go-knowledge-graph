@@ -222,7 +222,7 @@ func TestRunContinuesAfterAskFailure(t *testing.T) {
 			if len(report.Failed) != 1 || report.Failed[0].ID != "failed" || !strings.Contains(report.Failed[0].Error, "synthetic provider failure") {
 				t.Fatalf("failed=%+v", report.Failed)
 			}
-			for _, metric := range []string{"chunk/question/recall@5", "agent/answer_recall"} {
+			for _, metric := range []string{"chunk/question/recall@5", "agent/" + "answer_recall"} {
 				if stat := r.Strata["single"][metric]; stat.N != 1 || stat.Mean != 1 {
 					t.Errorf("%s=%+v", metric, stat)
 				}

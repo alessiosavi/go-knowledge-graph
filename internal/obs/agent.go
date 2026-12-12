@@ -25,8 +25,6 @@ var ErrAgentClientWrite = errors.New("agent client write failed")
 
 const (
 	AgentRouteAsk       = "ask"
-	AgentRouteAskStream = "ask_stream"
-	AgentRouteAnswer    = "answer"
 	AgentRouteResponses = "responses"
 	AgentRouteMCPAsk    = "mcp_ask"
 
