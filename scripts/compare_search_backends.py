@@ -54,7 +54,7 @@ def ready(conn, path):
         try:
             request(conn, path)
             return
-        except (OSError, RuntimeError, http.client.HTTPException):
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
             conn.close()
             time.sleep(1)
     raise RuntimeError("local service did not start")
@@ -100,6 +100,9 @@ def neo4j(products):
         run("UNWIND $rows AS row CREATE (p:Product) SET p=row", rows=products)
         run("CREATE FULLTEXT INDEX catalogue FOR (p:Product) ON EACH [p.title,p.brand]")
         run("CALL db.awaitIndexes(60)")
+        # Verify the setup writes from a fresh auto-commit query before timing.
+        if run("MATCH (p:Product) RETURN count(p)") != [[len(products)]]:
+            raise RuntimeError("incomplete graph import")
 
         def search(query):
             tokens = re.findall(r"[^\W_]+", query.lower())

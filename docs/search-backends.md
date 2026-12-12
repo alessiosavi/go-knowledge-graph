@@ -22,8 +22,8 @@ memcap 4G -- python3 scripts/compare_search_backends.py catalogue.jsonl testset.
 Catalogue rows require `id`, `title` and `brand`. Test rows use `query`, `gold`
 (an array of acceptable IDs), `split` (dev or test) and `gen_matched`. The
 probe excludes generated matches and all test rows sharing gold IDs with dev.
-It warms the first ten queries then measures sequential HTTP requests over a
-persistent connection. Each backend can return up to 20 IDs per query.
+It warms the first ten queries then measures the entire set, including those
+ten, as sequential HTTP requests over a persistent connection. Each backend can return up to 20 IDs per query.
 
 ## Results
 
@@ -37,7 +37,22 @@ counts measure any acceptable ID. Timings are microseconds.
 
 Typesense used [typo correction and token splitting](https://typesense.org/docs/29.0/api/search.html)
 on title and brand with prefixes off. Neo4j used [full-text search](https://neo4j.com/docs/cypher-manual/current/indexes/semantic-indexes/full-text-indexes/)
-with one edit at five characters and two at eight, accessed via its query API.
+with one edit at five characters and two at eight. The pinned Neo4j image
+accepted data and schema writes via `POST /db/neo4j/query/v2` in the replay
+(exit 0). The [Query API reference](https://neo4j.com/docs/query-api/current/query/)
+documents write and schema query types. The probe checks the count in a
+separate request and waits for indexes before timing.
+
+For a reproducible check without the private export, use a temporary directory
+to supply a single test row. Expect one hit at each cutoff.
+
+```sh
+probe=$(mktemp -d)
+printf '%s\n' '{"id":"1","title":"Lunaris Kit","brand":"Orbelux"}' > "$probe/catalogue.jsonl"
+printf '%s\n' '{"query":"Lunaris","gold":["1"],"split":"test"}' > "$probe/testset.jsonl"
+memcap 4G -- python3 scripts/compare_search_backends.py "$probe/catalogue.jsonl" "$probe/testset.jsonl" --backend neo4j
+```
+
 Both probes test lexical retrieval. Neither includes vectors, application policy,
 multi-hop retrieval, account isolation, ingestion lag or concurrent writes.
 
