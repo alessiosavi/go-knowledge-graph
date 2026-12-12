@@ -851,6 +851,10 @@ to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 `max_tool_calls` can lower the total executed-tool cap
 (`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
 
+Responses shares the structured answer prompt with `/v1/agent/answer`. It adds
+reference rules when caller context or stored conversation data is present and
+caller-instruction rules when `instructions` is nonempty.
+
 `instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
 (the default), gkg adds caller instructions after its prose defaults. With
 `"replace"`, the caller instructions take the place of those defaults, which
@@ -946,6 +950,11 @@ known. The input ceiling then also accounts for 1,024 tokens of headroom and
 output limit on answer and final turns. A window of 0 uses the compaction
 ceiling alone. The YAML keys are `agent.compact_tokens` and
 `agent.context_window_tokens`.
+
+A small input ceiling leaves less room for retrieval. In the catalogue test
+with replace instructions, the first request (prompt, catalogue rows and tool
+definitions) is 17,288 bytes, or about 5,763 tokens at the cold estimate. After
+opening one product, the request is 18,024 bytes, or about 6,008 tokens.
 
 If a model turn would exceed the ceiling, the agent stops tool execution and
 tries a final answer with the conversation and the tool rounds that fit.

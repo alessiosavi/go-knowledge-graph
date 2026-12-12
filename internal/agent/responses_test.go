@@ -76,6 +76,7 @@ func TestResponsesValidation(t *testing.T) {
 			}
 		})
 	}
+	checkResponse(t, postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("é", 16<<10)+`"`)))
 	w := postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("a", responseBodyCap)+`"`))
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
 }
@@ -167,8 +168,13 @@ func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
 			if len(stub.requests) != len(replies) || !strings.Contains(requestMessages(t, stub.requests[0])[1]["content"].(string), lampA) {
 				t.Fatal("expected catalogue candidate in the first user message")
 			}
-			if tc.call != nil && stub.requests[1]["tools"] != nil {
-				t.Error("budget-final turn received tools")
+			if tc.call != nil {
+				messages := requestMessages(t, stub.requests[1])
+				system, user := messages[0]["content"].(string), messages[1]["content"].(string)
+				if stub.requests[1]["tools"] != nil || strings.Contains(user, answerNamedProductsGuidance) ||
+					!strings.Contains(user, lampA) || !strings.Contains(system, answerNamedProductsSystemRule) {
+					t.Error("budget-final turn must carry guarded catalogue rows with no retrieval directive or tools")
+				}
 			}
 			if got := strings.Contains(string(out["products"]), lampA); got != tc.wantProduct {
 				t.Errorf("products = %s, want candidate on card = %t", out["products"], tc.wantProduct)
@@ -209,18 +215,18 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					}
 				}
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Mark at most 1 distinct products", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers", "Domain scope: catalog.", "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
 				}
-				if got := strings.Contains(prompt, "Write the answer in GitHub-flavoured Markdown"); got != (mode == "append") {
+				if got := strings.Contains(prompt, "GitHub-flavoured Markdown"); got != (mode == "append") {
 					t.Errorf("turn %d default style present = %v", idx, got)
 				}
-				const wantUser = "Conversation so far (reference only)\n\nNew question:\nFind lamps"
+				const wantUser = "Find lamps"
 				if len(msgs) < 2 || msgs[1]["role"] != "user" || msgs[1]["content"] != wantUser ||
 					slices.ContainsFunc(msgs[2:], func(msg map[string]any) bool { return msg["role"] == "user" }) {
-					t.Errorf("turn %d must carry the same single framed user message: %v", idx, msgs)
+					t.Errorf("turn %d must carry the same single user message: %v", idx, msgs)
 				}
 			}
 			if results := answerToolResults(t, stub, 1); len(results) != 2 || !strings.Contains(results["search-1"], lampA) ||

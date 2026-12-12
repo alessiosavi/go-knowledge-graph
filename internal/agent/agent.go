@@ -73,9 +73,9 @@ const promptPassageIDs = ` Cite the chunk ids of the passages you used.`
 const promptDocumentDateRule = "- document_date_source 'caller' is the source's own date; 'ingest' is only when gkg received it and does not show how recent the content is. For a current-state question with conflicting comparable evidence, prefer the newest caller-dated source, cite its date, and mention any undated conflicting source.\n"
 
 const promptBeforeProductExample = "- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + promptProductIDBeforeExample
-const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidateRule + "\n" +
-	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
-const promptAfterProductExample = promptReadAndGroundProduct + promptPassageIDs + "\n" + promptDocumentDateRule
+const promptBeforeMeaningSearch = promptProductIDAfterExample + meaningCandidateRule + "\n"
+const promptAfterMeaningSearch = promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
+const promptReadAndGroundProduct = promptBeforeMeaningSearch + promptAfterMeaningSearch
 
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening + plainRetrievalRules
@@ -130,7 +130,9 @@ find_products takes a nonblank query string for query mode over stored attribute
 get_product takes id, or both store and the full source product_id, plus optional with_mentions (boolean, default true) and mentions_limit (1–20, default 5, used only when with_mentions is true). Set with_texts (boolean, default false) to read up to eight stored texts. Supply text_keys (optional array of exact source keys) to filter them.
 get_chunks takes ids and optional with_products (boolean, default true) and products_limit (1–50, default 10, used only when with_products is true).`
 
-const finalPromptOpening = `Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. `
+const finalPromptAnswerNow = "Using only the tool results above, answer the question now"
+const finalPromptNoTools = ". Do not request more tools. "
+const finalPromptOpening = finalPromptAnswerNow + " in GitHub-flavoured Markdown, without raw HTML" + finalPromptNoTools
 
 const planFinalPrompt = finalPromptOpening + plainCitationRule
 
@@ -346,6 +348,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt
 	var response *responseRunState
+	var responsesPrompt responsePrompt
 	if answer == nil {
 		plain = buildPlainAskPrompts(ctx, s.cfg, ask)
 		turn.Messages = []chatMessage{
@@ -360,7 +363,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		response = answer.responses
 		if response == nil {
 			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
-		} else if turn, finalPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
+		} else if turn, responsesPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
 			return AskResponse{}, err
 		}
 	}
@@ -392,20 +395,20 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			break
 		}
 	}
+	if response != nil {
+		final := s.trimResponseFinal(ctx, responsesPrompt.finalRequest(turn), transcript.roundStarts)
+		return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
+	}
 	if plain.finalSystem != "" {
 		turn.Messages[0].Content = plain.finalSystem
 		finalPrompt = ""
 	}
-	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
+	final := finalAnswerRequest(turn, finalPrompt)
 	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 }
 
-func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt string, roundStarts []int, responses bool) chatRequest {
+func finalAnswerRequest(req chatRequest, prompt string) chatRequest {
 	req.Tools, req.ToolChoice = nil, ""
-	if responses {
-		req.Messages[0].Content = prompt
-		return s.trimResponseFinal(ctx, req, roundStarts)
-	}
 	for i := range req.Messages {
 		req.Messages[i].ReasoningContent = ""
 	}

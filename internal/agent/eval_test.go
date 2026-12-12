@@ -4,12 +4,37 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
 )
+
+func TestEvalResponsePromptsDeterministicCallerVariants(t *testing.T) {
+	var cfg config.Config
+	cfg.Agent.AnswerNamedProducts = true
+	got := EvalResponsePrompts(cfg)
+	if !maps.Equal(got, EvalResponsePrompts(cfg)) || len(got) != 3 {
+		t.Fatal("eval must bind stable default, append and replace prompt variants")
+	}
+	for _, mode := range []string{"default", "append", "replace"} {
+		prompt := got[mode]
+		for _, system := range []string{prompt.System, prompt.FinalSystem} {
+			if strings.Contains(system, `<caller_instructions nonce="`) != (mode != "default") ||
+				strings.Contains(system, "GitHub-flavoured Markdown") != (mode != "replace") ||
+				strings.Contains(system, answerLanguageRule) != (mode != "replace") {
+				t.Errorf("unexpected eval caller layer for %s", mode)
+			}
+		}
+		if !strings.Contains(prompt.User, answerNamedProductsHeading) || !strings.Contains(prompt.FinalUser, answerNamedProductsHeading) {
+			t.Errorf("missing eval catalogue fixture for %s", mode)
+		}
+	}
+}
 
 func TestEvalServerMissingGraph(t *testing.T) {
 	cfg := enabledCfg("http://unused.invalid")

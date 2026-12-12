@@ -49,7 +49,7 @@ func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
 			if err := s.appendToolRound(ctx, &req, reply, &transcript, nil, false); err != nil {
 				t.Fatal(err)
 			}
-			final := s.finalAnswerRequest(ctx, req, "", nil, false)
+			final := finalAnswerRequest(req, "")
 			if _, err := s.budgetFinalAnswer(ctx, final, transcript.evidence, 1, false); err != nil {
 				t.Fatal(err)
 			}
