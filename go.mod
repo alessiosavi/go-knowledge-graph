@@ -11,7 +11,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/neo4j/neo4j-go-driver/v6 v6.4.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/yuin/goldmark/v2 v2.1.17
+	github.com/yuin/goldmark/v2 v2.1.16
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
@@ -51,7 +51,7 @@ require (
 	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/gc/v3 v3.2.1 // indirect
-	modernc.org/libc v1.83.2 // indirect
+	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.13.2 // indirect
+	modernc.org/memory v1.12.1 // indirect
 )

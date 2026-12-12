@@ -24,6 +24,7 @@ func TestDeriveTitle(t *testing.T) {
 		{"line twenty after front matter", longFrontMatter + nineteenLines + "# Fixture Heading\n", "", "Fixture Heading", "h1"},
 		{"line twenty-one after front matter", longFrontMatter + nineteenLines + "More prose.\n# Too Late\n", "fixture-slug.md", "fixture slug", "slug"},
 		{"ATX first H1", "## Section\n\n# Fixture Topic ###\n\n# Later\n", "other.md", "Fixture Topic", "h1"},
+		{"ATX after closing tag", "</pre>\n# Product guide\nThe main body.\n\nLast paragraph.", "docs/catalogue.md", "Product guide", "h1"},
 		{"setext before ATX", "Fixture **Heading**\n===\n\n# Later\n", "", "Fixture Heading", "h1"},
 		{"setext distinguishes H2", "Fixture Section\n---\n\n# Fixture Heading\n", "", "Fixture Heading", "h1"},
 		{"multiline setext", "Fixture\nHeading\n===\n", "", "Fixture Heading", "h1"},
