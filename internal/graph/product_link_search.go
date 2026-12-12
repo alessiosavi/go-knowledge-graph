@@ -132,11 +132,23 @@ func (index *ProductLinkIndex) searchProducts(ctx context.Context, words []strin
 	}
 	used := make(map[string]int)
 	best := make([]productSearchMatch, 0, min(limit, len(index.searchRows)))
-	for i := range index.searchRows {
+	ids, err := index.titleCandidates(ctx, counts)
+	if err != nil {
+		return nil, err
+	}
+	n := len(ids)
+	if ids == nil {
+		n = len(index.searchRows)
+	}
+	for i := range n {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		row := &index.searchRows[i]
+		j := i
+		if ids != nil {
+			j = ids[i]
+		}
+		row := &index.searchRows[j]
 		if domain != "" && row.product.Domain != domain {
 			continue
 		}
@@ -199,4 +211,50 @@ func compareProductSearchMatches(a, b productSearchMatch) int {
 		cmp.Compare(a.row.product.Store, b.row.product.Store),
 		cmp.Compare(a.row.product.ProductID, b.row.product.ProductID),
 	)
+}
+
+// A title must share at least one token with every accepted query, including
+// the brand-coverage tier. A capped accelerator falls back to the full scan.
+func titlePostings(ctx context.Context, rows []searchableProduct, budget int) map[string][]int {
+	posts := make(map[string][]int)
+	for i, row := range rows {
+		if ctx.Err() != nil {
+			return nil
+		}
+		for _, token := range row.title {
+			bucket := posts[token]
+			if len(bucket) == 0 {
+				budget -= 112
+			}
+			if len(bucket) > 0 && bucket[len(bucket)-1] == i {
+				continue
+			}
+			budget -= 16
+			if budget < 0 {
+				return nil
+			}
+			posts[token] = append(bucket, i)
+		}
+	}
+	return posts
+}
+
+func (index *ProductLinkIndex) titleCandidates(ctx context.Context, counts map[string]int) ([]int, error) {
+	// An empty non-nil list means no candidates. Nil selects the scan.
+	if index.postings == nil {
+		return nil, nil
+	}
+	ids := []int{}
+	for w := range counts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		bucket := index.postings[w]
+		if len(ids)+len(bucket) > len(index.searchRows)/2 {
+			return nil, nil
+		}
+		ids = append(ids, bucket...)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }

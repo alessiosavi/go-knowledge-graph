@@ -1979,8 +1979,8 @@ matching. When the exact name lookup
 returns no matches, MCP and agent `get_entity` can use verified advisory fold
 hints. A fold hit carries `match: "fold"`. Unscoped ambiguous names return
 `candidates`, one per domain. Text filters run before ranking and the
-text engine's hit cap. Scoped vector search over-fetches 5× then post-filters,
-so it can return fewer than the requested number of hits.
+text engine's hit cap. Scoped entity vector search starts at 5× depth and widens up to
+640 candidates, filtering in each read. Sparse scopes can still yield fewer hits.
 
 Entity and traversal selectors try a live ID, then a live key, then a recorded
 merge redirect. REST, MCP and agent tool responses include `requested` with the
@@ -2230,6 +2230,25 @@ prompt configuration, scope, valid-row manifest and leg overrides. Existing
 ask runs can continue in their original format without `--snapshot`.
 The version 2 settings projection requires fresh output files and run IDs
 for older snapshot-bound runs.
+
+### Replay frozen product and entity rankings offline
+
+Run `gkg eval-retrieval names FILE.jsonl`. Each row records a pair of rankings
+at the same serving cutoff. Use separate slices for query variants and cutoffs.
+For example,
+
+```json
+{"snapshot":"catalog-v1","id":"q1","kind":"product","slice":"typo-auto3","name":"Lumina","gold":["p1"],"baseline":["p2"],"candidate":["p1","p2"],"cited":["p1"],"latency_us":{"lookup":124}}
+```
+
+Include development rows with `split: "dev"`, supplying their names and gold IDs.
+The scorer rejects overlap with evaluation rows in either order. Use `entity`
+for entity IDs and an empty gold array for fully judged negatives. Keep
+partially labelled logs separate. The CLI reports Hit@1/3/10, MRR and binary
+nDCG@10 over positives, counts of displaced and recovered IDs, new results on
+previously empty negatives, citations outside gold and per-stage latency
+percentiles in microseconds. Cutoffs beyond the supplied list measure only
+returned results. Keep private ranking files outside Git.
 
 ## Product feature observations
 

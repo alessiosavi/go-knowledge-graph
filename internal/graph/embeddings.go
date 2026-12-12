@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
@@ -34,6 +35,7 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dim int) error {
 		}
 		return nil
 	}
+	defer s.entityReadiness.Store(nil)
 	ddl := fmt.Sprintf(`CREATE VECTOR INDEX %s ON :Entity(embedding) WITH CONFIG {"dimension": %d, "capacity": %d, "metric": "cos"}`,
 		entityVectorIndexName, dim, vectorIndexCapacity)
 	if err := s.runAuto(ctx, ddl, nil); err != nil {
@@ -58,19 +60,43 @@ func (s *Store) entityVectorIndex(ctx context.Context) (*neo4j.Record, error) {
 	return nil, nil
 }
 
-// EntityVectorEligible lets search skip embedding when there are no indexed
-// entities or the requested embedding dimension cannot query the index.
+type entityReady struct {
+	space string
+	until time.Time
+}
+
+// Cache positive probes only. Empty indexes can become usable during ingest.
 func (s *Store) EntityVectorEligible(ctx context.Context, space string) (bool, error) {
+	cached := s.entityReadiness.Load()
+	if cached != nil && cached.space == space && time.Now().Before(cached.until) {
+		return true, nil
+	}
 	index, err := s.entityVectorIndex(ctx)
 	if err != nil || index == nil || getInt(index, "size") <= 0 {
 		return false, err
 	}
 	if sep := strings.LastIndexByte(space, '|'); sep >= 0 {
-		if dim, err := strconv.Atoi(space[sep+1:]); err == nil && dim > 0 {
-			return getInt(index, "dimension") == dim, nil
+		if dim, err := strconv.Atoi(space[sep+1:]); err == nil && dim > 0 && getInt(index, "dimension") != dim {
+			return false, nil
 		}
 	}
+	s.entityReadiness.CompareAndSwap(cached, &entityReady{space, time.Now().Add(30 * time.Second)})
 	return true, nil
+}
+
+// EntityVectorRound filters and projects candidates within the index read.
+func (s *Store) EntityVectorRound(ctx context.Context, vec []float64, depth int, scope Scope, limit int) ([]EntitySearchRow, error) {
+	recs, err := s.runRead(ctx, `
+ CALL vector_search.search('entity_vec',$depth,$vec) YIELD node,distance
+ WITH node,distance WHERE $all OR node.domain IN $domains
+ RETURN node.id AS id,node.name AS name,node.type AS type,node.domain AS domain,
+ coalesce(node.mention_count,0) AS mention_count, distance
+ ORDER BY distance,id LIMIT $limit`, map[string]any{"vec": vec, "all": scope.All(), "domains": scope.Domains, "depth": depth, "limit": limit})
+	if err != nil {
+		s.entityReadiness.Store(nil)
+		return nil, err
+	}
+	return entitySearchRows(recs), nil
 }
 
 // SetEntityEmbeddings stores a batch of entity embeddings inside one
@@ -153,6 +179,7 @@ func (s *Store) SetEmbeddingSpace(ctx context.Context, space string) (string, er
 	// The marker carries a unique constraint, so in a concurrent MERGE race
 	// the loser fails with a constraint violation; one retry re-runs the
 	// MERGE, which then matches the winner's node.
+	defer s.entityReadiness.Store(nil)
 	var previous string
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
