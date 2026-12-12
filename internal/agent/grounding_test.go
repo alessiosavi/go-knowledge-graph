@@ -441,3 +441,113 @@ func TestNamedIdentityWithIndependentPassage(t *testing.T) {
 		t.Fatal(r.Summary)
 	}
 }
+
+func TestDirectOpenGroundedFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		name, question string
+		ids            []string
+		fail, want     bool
+	}{
+		{"single live card", "How heavy is it?", []string{lampA}, false, true},
+		{"named directly", "How heavy is Lamp A?", nil, false, true},
+		{"unrelated open", "How heavy is it?", []string{lampB}, false, false},
+		{"stale card", "How heavy is it?", []string{"shop.example:deleted"}, false, false},
+		{"ambiguous cards", "How heavy is it?", []string{lampA, lampB}, false, false},
+		{"failed independent read", "How heavy is it?", []string{lampA}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := answerJourneyStore()
+			s, stub := newAnswerHTTPServer(t, st, 3, toolCallReply("open", "get_product", `{"id":"a"}`), contentReply(`{"evidence_sections":[{"kind":"attribute","product":"a","field":"weight","value":"120 g"}]}`))
+			if tc.fail {
+				s.store = &faultStore{st, func(context.Context, string) ([]graph.ChunkSearchRow, error) { return nil, errors.New("rate limited") }}
+			}
+			req := AnswerRequest{Question: tc.question, Domain: "catalog"}
+			if tc.ids != nil {
+				req.Context = &AnswerContext{ProductIDs: tc.ids, History: []HistoryTurn{{Role: "assistant", Text: "999 kg"}}}
+			}
+			r := performAnswerJourney(t, s, answerJSON(t, req))
+			stub.srv.Close()
+			if (len(r.Products) == 1) != tc.want || strings.Contains(r.Summary, "120 g") != tc.want || strings.Contains(r.Summary, "999") || len(stub.requestBodies) != 2 {
+				t.Fatal(r.Summary, len(r.Products), len(stub.requestBodies))
+			}
+			if tc.want && st.chunkRead.Load() != 1 {
+				t.Fatal("missing independent passage read")
+			}
+		})
+	}
+}
+
+func TestJSONFallbackInstructions(t *testing.T) {
+	for _, instruction := range []string{"Return a JSON object with exactly one product title in the title field.", "Respond with JSON", "Format: JSON"} {
+		s, _ := newAnswerHTTPServer(t, terminologyStore(), 3, toolCallReply("find", "search", lampSearch), contentReply("1:5 ISO 25"))
+		r, err := s.Ask(t.Context(), AskRequest{Question: "Anello rosso", Domain: "catalog", instructions: instruction})
+		var decoded map[string]string
+		if err != nil || json.Unmarshal([]byte(r.Answer), &decoded) != nil || !strings.Contains(decoded["answer"], "mandrino") {
+			t.Fatal(instruction, err, r.Answer)
+		}
+	}
+}
+
+func TestSameProductMultipleMeasurements(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		ok     bool
+	}{
+		{"Lamp A weighs 120 g and has a 3:1 torque.", true},
+		{"Lamp A pesa 120 g e ha un rapporto di 3:1.", true},
+		{"Lamp A weighs 120 g and Lamp B has a 3:1 torque.", false},
+		{"Lamp A weighs 120 g and the handle has a 3:1 torque.", false},
+		{"Lamp A weighs 120 g and Lamp B weighs 180 g and has a 3:1 torque.", false},
+		{"Lamp B weighs 120 g and Lamp A has a 3:1 torque.", true},
+		{"Lamp A weighs 120 g. Lamp B has a 3:1 torque.", false},
+	} {
+		if supportsSpecification(tc.source, "Lamp A", "3:1") != tc.ok {
+			t.Error(tc.source)
+		}
+	}
+}
+
+func TestDirectEvidenceVisibility(t *testing.T) {
+	st := answerJourneyStore()
+	st.chunks = []graph.ChunkSearchRow{{ID: "fresh", DocID: "doc-a", Domain: "catalog", Text: "Lamp A uses a threaded mount."}}
+	s := &Server{store: st}
+	ctx := s.evidenceContext(withDomain(t.Context(), "catalog"), "Lamp A", nil)
+	detail, err := s.toolGetProduct(ctx, json.RawMessage(`{"id":"a","with_mentions":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(detail)
+	if err != nil || len(wire) > agentResultBudget || !strings.Contains(string(wire), "threaded mount") {
+		t.Fatal("missing or oversized independent evidence", err, len(wire))
+	}
+	e := evidenceFor(ctx)
+	e.visible = []visibleTool{{"get_product", detail}}
+	e.retain(nil)
+	e.commitVisible()
+	if e.seen.covered || e.seen.Chunk("fresh") || len(e.seen.opened) != 0 {
+		t.Fatal("discarded tool round granted support")
+	}
+	e.visible = []visibleTool{{"get_product", detail}}
+	e.commitVisible()
+	if !e.seen.covered || !e.seen.Chunk("fresh") || len(e.seen.opened) != 1 {
+		t.Fatal("visible card and passages missing from ledger")
+	}
+}
+
+func TestDirectOpenRespectsFilteredSearch(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		st := answerJourneyStore()
+		open := scriptedCall{"open", "get_product", `{"id":"a"}`}
+		find := scriptedCall{"find", "search", `{"query":"Lamp A","kind":"product","since":"2024-01-01"}`}
+		steps := []stubResponse{toolCallsReply(find), toolCallsReply(open)}
+		if concurrent {
+			steps = []stubResponse{toolCallsReply(open, find)}
+		}
+		s, stub := newAnswerHTTPServer(t, st, 4, append(steps, contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"}]}`))...)
+		r := performAnswerJourney(t, s, `{"domain":"catalog","question":"Lamp A"}`)
+		stub.srv.Close()
+		if len(r.Products) != 1 || st.chunkRead.Load() != 1 {
+			t.Errorf("concurrent=%v, reads=%d, summary=%q", concurrent, st.chunkRead.Load(), r.Summary)
+		}
+	}
+}

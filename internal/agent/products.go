@@ -29,6 +29,9 @@ var errProductToolBudget = errors.New("product tool metadata exceeds the agent r
 
 type productDetailOut struct {
 	graph.ProductDetailWithMentions
+	Context           []searchHitOut `json:"context,omitempty"`
+	Incomplete        bool           `json:"incomplete,omitempty"`
+	independent       bool
 	FeaturesOmitted   int `json:"features_omitted,omitempty"`
 	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
 	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
@@ -116,7 +119,8 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		selectedCount = 1
 	}
 	variantCount := len(detail.Variants)
-	out, err := fitProductResult(evidenceCount+selectedCount+variantCount, func(n int) productDetailOut {
+	evidence := directProductEvidence(ctx, detail.Product)
+	prefix := func(n int) productDetailOut {
 		variants := max(0, n-evidenceCount-selectedCount)
 		selected := n > evidenceCount
 		n = min(n, evidenceCount)
@@ -127,6 +131,9 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		mentions := firstMention + max(0, remaining-extraPages)
 		out := productDetailOut{
 			ProductDetailWithMentions: detail,
+			Context:                   evidence.Context,
+			Incomplete:                evidence.Incomplete,
+			independent:               evidence.independent,
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,
@@ -149,7 +156,15 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 			out.ProductMentionFields = &fields
 		}
 		return out
-	})
+	}
+	count := evidenceCount + selectedCount + variantCount
+	out, err := fitProductResult(count, prefix)
+	if errors.Is(err, errProductToolBudget) && len(evidence.Context) > 0 {
+		// A large mandatory card frame can crowd out the entire supplement.
+		// Preserve the card, but do not grant coverage from hidden passages.
+		evidence = searchOut{Incomplete: true}
+		out, err = fitProductResult(count, prefix)
+	}
 	if err != nil || len(out.Variants) == variantCount {
 		return out, err
 	}

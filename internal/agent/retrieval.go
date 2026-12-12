@@ -16,13 +16,14 @@ import (
 
 type evidenceKey struct{}
 type requestEvidence struct {
-	visible     []visibleTool
-	clipped     bool
-	jsonOutput  bool
-	seen        *seenIndex
-	coordinator *search.Coordinator
-	products    sync.Map
-	resolved    func() string
+	visible       []visibleTool
+	clipped       bool
+	searchPlanned bool // Set before launching any workers in the batch.
+	jsonOutput    bool
+	seen          *seenIndex
+	coordinator   *search.Coordinator
+	products      sync.Map
+	resolved      func() string
 }
 
 func evidenceFor(ctx context.Context) *requestEvidence {
@@ -104,6 +105,24 @@ func (out *searchOut) addContext(hits []search.Hit) {
 		out.Context = append(out.Context, hit)
 		remaining -= size
 	}
+}
+
+// A known card may be opened without a search. Attach independent evidence
+// to the same visible tool result, under the same deadline and byte budget.
+// Never broaden a search's date window with a second, unfiltered read.
+func directProductEvidence(ctx context.Context, product graph.Product) searchOut {
+	e := evidenceFor(ctx)
+	if e == nil || e.searchPlanned || product.ProductID == "" {
+		return searchOut{}
+	}
+	q := e.resolved()
+	if e.seen.reference != product.ProductID && !containsWords(e.seen.question, terms(product.Title)) {
+		return searchOut{}
+	}
+	main := e.coordinator.Start(q, q, graph.DateWindow{}, evalSearchOptions(ctx, nil)...)()
+	out := searchOut{independent: true, Incomplete: main.Incomplete}
+	out.addContext(main.Passages)
+	return out
 }
 
 func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, kind string, limit, slots int, w graph.DateWindow) (any, error) {

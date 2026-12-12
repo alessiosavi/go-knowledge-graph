@@ -272,6 +272,9 @@ func (s *seenIndex) record(tool string, result any) {
 			}
 		}
 	case productDetailOut:
+		if out.independent || out.Incomplete {
+			s.record(tool, searchOut{Context: out.Context, independent: out.independent, Incomplete: out.Incomplete})
+		}
 		if out.ProductID == "" {
 			return
 		}

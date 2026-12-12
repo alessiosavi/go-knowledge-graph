@@ -21,7 +21,7 @@ const evidencePolicy = `- Preserve competing interpretations. Search for the exp
 
 // Plain affirmative formatting requests only. A passing mention of JSON,
 // including a prohibition, must not switch the renderer.
-var requestJSON = regexp.MustCompile(`(?i)(?:^|[.!?\n])\s*(?:please\s+)?(?:(?:use|return|output|respond in|answer in|format as)\s+)?(?:only\s+)?json\b`)
+var requestJSON = regexp.MustCompile(`(?i)(?:^|[.!?\n])\s*(?:please\s+)?(?:(?:use|return|output|(?:respond|answer)\s+(?:in|with)|format as)\s+|format\s*:\s*)?(?:only\s+)?(?:an?\s+)?json\b`)
 
 type assertion struct {
 	Kind, Product, Field, Value, Variant string
@@ -308,25 +308,25 @@ func (s *seenIndex) unsupportedSpec(draft string) bool {
 	return false
 }
 
-// Bind the literal quantity to a product in the same clause. A quantity
-// for another model elsewhere in the excerpt is not supporting evidence.
+// After a measurement, only carry the subject across an explicit joined
+// predicate. An intervening subject might name a different item.
+var joinedPredicate = regexp.MustCompile(`(?i)^\s*,?\s*(?:and\s+(?:has|is|measures|weighs)(?:\s+an?(?:\s+\pL+\s+of)?)?|ed?\s+(?:ha|è|misura|pesa)(?:\s+un[ao]?(?:\s+\pL+\s+di)?)?)\s*$`)
+
+// Bind each quantity to the subject of its own clause, including in
+// comparisons and longer lists of measurements.
 func supportsSpecification(text, title, value string) bool {
+	name := terms(title)
+	start, bound := 0, false
 	for _, loc := range specification.FindAllStringIndex(text, -1) {
-		if text[loc[0]:loc[1]] != value {
-			continue
+		clause := text[start:loc[0]]
+		if end := strings.LastIndexAny(clause, ".!?;\n"); end >= 0 {
+			clause, bound = clause[end+1:], false
 		}
-		if title == "" {
+		bound = title == "" || containsWords(terms(clause), name) || bound && joinedPredicate.MatchString(clause)
+		if bound && text[loc[0]:loc[1]] == value {
 			return true
 		}
-		prefix := text[:loc[0]]
-		prefix = prefix[strings.LastIndexAny(prefix, ".!?;\n")+1:]
-		if !containsWords(terms(prefix), terms(title)) {
-			continue
-		}
-		// A later number in a comparison is not this item's value.
-		if !specification.MatchString(prefix) {
-			return true
-		}
+		start = loc[1]
 	}
 	return false
 }

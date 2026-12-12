@@ -37,7 +37,11 @@ deployment option is required.
   shares an embedding by query and independent reads by effective query,
   window and retrieval settings. Catalogue evidence has its own ranking.
   The first independent passage search uses the question or its resolved
-  follow-up. Conversation history cannot supply a new attribute.
+  follow-up. A directly opened card for a named product or a single
+  revalidated reference includes independent passages in the same tool
+  result. A search already scheduled in the same or a prior round supplies
+  coverage under its own date window. Conversation history cannot supply
+  a new attribute.
 - Rank complete normalized expressions over nearby ordered words, then
   contextual and fused matches. A shared multiword span can nominate an
   excerpt in a longer question. It cannot verify a product association.

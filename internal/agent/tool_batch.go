@@ -74,6 +74,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 	limit := s.cfg.Agent.ToolCallLimit()
 	outcomes := make([]toolOutcome, len(calls))
 	admitted := 0
+	evidence := evidenceFor(ctx)
 	for i, tc := range calls {
 		call := &outcomes[i].call
 		*call = obs.AgentToolCall{Step: step, Call: i + 1, Tool: tc.Function.Name, Arguments: tc.Function.Arguments}
@@ -87,6 +88,9 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		case response != nil && response.executed+admitted >= response.maxToolCalls:
 			call.Err, call.Refused = errors.New("tool-call budget for this response exceeded"), obs.RefusedResponseCap
 		default:
+			if evidence != nil && call.Tool == "search" {
+				evidence.searchPlanned = true
+			}
 			admitted++
 		}
 	}

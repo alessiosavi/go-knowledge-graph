@@ -38,7 +38,7 @@ func askInstructionServer(t *testing.T, cfg config.Config, chunkText string, rep
 	t.Helper()
 	s := NewServer(cfg, nil, nil)
 	s.store = askInstructionStore{
-		agentMentionStore: agentMentionStore{detail: graph.ProductDetailWithMentions{
+		agentMentionStore: agentMentionStore{graphStore: &productSearchToolStore{}, detail: graph.ProductDetailWithMentions{
 			ProductDetail: graph.ProductDetail{Product: graph.Product{
 				ID: askInstructionGraphID, Store: "shop.example", ProductID: askInstructionProductID,
 				Domain: "catalog", Title: "Desk lamp",
