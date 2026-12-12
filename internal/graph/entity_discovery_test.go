@@ -14,15 +14,15 @@ func TestEntityNameRetryBudget(t *testing.T) {
 		defer stop()
 		child, cancel := context.WithTimeoutCause(parent, time.Second, errEntityDiscoveryBudget)
 		defer cancel()
-		if st.entityNameSnapshot(child) != nil || st.entityNames.current.Load() != nil {
+		if st.entityNameSnapshot(child, "shop") != nil || st.entityNames.partition("shop").current.Load() != nil {
 			t.Fatal("caller deadline suppressed other callers")
 		}
 		timeout, release := context.WithTimeoutCause(t.Context(), 0, errEntityDiscoveryBudget)
 		defer release()
-		if st.entityNameSnapshot(timeout) != nil {
+		if st.entityNameSnapshot(timeout, "shop") != nil {
 			t.Fatal("unexpected snapshot")
 		}
-		cached := st.entityNameSnapshot(t.Context())
+		cached := st.entityNameSnapshot(t.Context(), "shop")
 		if cached == nil || cached.exact != nil || time.Until(cached.until) != 30*time.Second {
 			t.Fatalf("missing retry backoff: %+v", cached)
 		}
@@ -35,7 +35,7 @@ func TestScopedEntityDiscovery(t *testing.T) {
  (:Entity {id:'b',key:'b',domain:'other',name:'Orbelux',aliases:['Heliokit']})`, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if st.entityNameSnapshot(ctx) != nil || st.entityNames.current.Load() != nil {
+	if st.entityNameSnapshot(ctx, "shop") != nil || st.entityNames.partition("shop").current.Load() != nil {
 		t.Fatal("cancelled caller poisoned name cache")
 	}
 	for _, q := range []string{"heliokit", "helioikt", "orbelxu"} {

@@ -24,6 +24,9 @@ type ProductDiscovery struct {
 }
 
 func (s *Store) DiscoverProducts(ctx context.Context, q, domain string, limit int) (ProductDiscovery, error) {
+	if len(TextQueryWords(q)) == 0 || limit <= 0 {
+		return ProductDiscovery{}, ctx.Err()
+	}
 	index, err := s.LoadProductLinkIndex(ctx)
 	if err != nil {
 		return ProductDiscovery{}, err

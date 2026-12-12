@@ -50,7 +50,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 	query := phrase(q)
 	for _, h := range topHits(slices.Clone(entities), len(entities)) {
 		name := phrase(h.Title)
-		if len(name) > 4 && strings.Contains(query, name) && opt.scope.Contains(h.Domain) {
+		if (h.verifiedName || len(name) > 4 && strings.Contains(query, name)) && opt.scope.Contains(h.Domain) {
 			if query == name && !opt.contextual {
 				return base, false
 			}

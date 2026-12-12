@@ -281,7 +281,8 @@ func TestMultiHopClaimRequiresEveryEdge(t *testing.T) {
 	for _, broken := range []bool{false, true} {
 		st := &chainStore{answerJourneyStore(), broken}
 		st.chunks = []graph.ChunkSearchRow{{ID: "chunk-a", Domain: "catalog", DocID: "doc-a", Text: "The power unit supplies the converter."}}
-		s, _ := newAnswerHTTPServer(t, st, 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"chain","sources":["chunk-a","chunk-b"]}]}`))
+		s, _ := newAnswerHTTPServer(t, st.answerHTTPStore, 3, toolCallReply("find", "search", lampSearch), contentReply(`{"evidence_sections":[{"kind":"chain","sources":["chunk-a","chunk-b"]}]}`))
+		s.store = st
 		r := performAnswerJourney(t, s, `{"question":"power unit","domain":"catalog"}`)
 		if strings.Contains(r.Summary, "display") == broken || len(r.Passages) != map[bool]int{true: 1, false: 2}[broken] {
 			t.Fatal(broken, r.Summary, len(r.Passages))

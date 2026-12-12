@@ -45,6 +45,7 @@ type Hit struct {
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
 
+	verifiedName   bool
 	mentions       int
 	Direct         bool        `json:"-"`
 	Provenance     *Provenance `json:"-"`
@@ -342,7 +343,7 @@ func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRo
 	for id, score := range fused {
 		row := rows[id]
 		hits = append(hits, Hit{
-			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount,
+			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount, verifiedName: row.VerifiedName,
 		})
 	}
 	return hits
