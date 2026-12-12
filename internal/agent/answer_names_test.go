@@ -193,7 +193,7 @@ func TestAnswerNamedProductsByteCap(t *testing.T) {
 		}
 		matches = append(matches, match)
 	}
-	block, shown := renderAnswerNamedProducts(matches)
+	block, shown := renderAnswerNamedProductRows(matches)
 	if len(block) > 6<<10 || len(shown) <= 4 || len(shown) >= 20 ||
 		!strings.Contains(block, strings.Repeat("🟢", 120)+`"`) || !strings.Contains(block, strings.Repeat("界", 40)+`"`) {
 		t.Fatalf("block has %d bytes, %d rows or wrong field truncation", len(block), len(shown))
@@ -221,7 +221,7 @@ func TestAnswerNamedProductsByteCap(t *testing.T) {
 	}
 
 	matches[1].Products[0].ProductID = strings.Repeat("x", 6<<10)
-	block, shown = renderAnswerNamedProducts(matches)
+	block, shown = renderAnswerNamedProductRows(matches)
 	for _, match := range matches[1:] {
 		if strings.Contains(block, quoteAnswerContext(match.Span)) {
 			t.Fatalf("a name after the first oversized header and row was sent: %q", match.Span)
@@ -231,7 +231,7 @@ func TestAnswerNamedProductsByteCap(t *testing.T) {
 		t.Fatalf("shown=%v, want only the first name's products", shown)
 	}
 	matches[0].Products[0].ProductID = strings.Repeat("x", 6<<10)
-	if block, shown := renderAnswerNamedProducts(matches); block != "" || len(shown) != 0 {
+	if block, shown := renderAnswerNamedProductRows(matches); block != "" || len(shown) != 0 {
 		t.Fatal("the first name exceeds the block budget")
 	}
 }

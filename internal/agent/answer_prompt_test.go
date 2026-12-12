@@ -12,8 +12,8 @@ import (
 const answerPromptTestCallLimit = 16
 
 func TestAnswerPromptHasNoCatalogueExamples(t *testing.T) {
-	prompt := answerSystemPrompt(withDomain(t.Context(), answerTestDomain), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)
-	for _, p := range []string{prompt, answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts)} {
+	prompt := answerSystemPrompt(withDomain(t.Context(), answerTestDomain), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")
+	for _, p := range []string{prompt, answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening)} {
 		for _, want := range []string{
 			"right after its name, using the full store-prefixed product_id (for example Example Lamp [[shop.example:123]])",
 			"if a product_id contains brackets, commas, spaces or a line break, use its id instead.",
@@ -38,8 +38,8 @@ func TestAnswerPromptHasNoCatalogueExamples(t *testing.T) {
 
 func TestAnswerPromptProductRoles(t *testing.T) {
 	for _, tc := range []struct{ name, prompt string }{
-		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)},
-		{"budget-final", answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts)},
+		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")},
+		{"budget-final", answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, want := range []string{
@@ -73,7 +73,7 @@ func TestAnswerPromptAsksForSelectionOnDescribedNeeds(t *testing.T) {
 	const markerRule = "When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so."
 	const retrievalRule = "- When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, open every product hit that may fit, up to 10. Request at most 16 get_product calls per turn, with searches and other tool calls counting toward the same limit. Continue on the next turn until you have opened them or the tool budget runs out. Mark only products you opened."
 
-	answerPrompt := answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)
+	answerPrompt := answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")
 	for _, tc := range []struct{ name, prompt string }{
 		{"meaning-search-off", answerPrompt},
 		{"meaning-search-on", withProductSearchRule(answerPrompt, true, answerSearchQuerySource)},
@@ -87,7 +87,7 @@ func TestAnswerPromptAsksForSelectionOnDescribedNeeds(t *testing.T) {
 			}
 		})
 	}
-	if !strings.Contains(answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts), markerRule) {
+	if !strings.Contains(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), markerRule) {
 		t.Error("final answer prompt missing selection marker sentence")
 	}
 
@@ -139,8 +139,8 @@ func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
 
 func TestAnswerPromptLimitsNoMatchRuleToRecommendations(t *testing.T) {
 	for _, tc := range []struct{ name, prompt string }{
-		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)},
-		{"budget-final", answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts)},
+		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")},
+		{"budget-final", answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, want := range []string{
@@ -162,7 +162,7 @@ func TestAnswerPromptLimitsNoMatchRuleToRecommendations(t *testing.T) {
 }
 
 func TestAnswerPromptEvidenceRules(t *testing.T) {
-	prompt := answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)
+	prompt := answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")
 	for _, rule := range []string{
 		"When the shopper names or points to specific products, find and open each of them (search by name or code, or get_product by a known id) before answering.",
 		"For how-to-use or specification questions about a product, call get_product with with_texts true, read the documents its pages list with get_chunks, and when a page is partial or lists fewer chunks than it has, continue with chunk neighbours or a chunk search for the product; answer every point asked from what you read.",
@@ -171,19 +171,19 @@ func TestAnswerPromptEvidenceRules(t *testing.T) {
 		if !strings.Contains(prompt, rule) {
 			t.Errorf("tool-enabled prompt missing %q", rule)
 		}
-		if strings.Contains(answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts), rule) {
+		if strings.Contains(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), rule) {
 			t.Errorf("budget-final prompt contains tool-enabled rule %q", rule)
 		}
 	}
-	if !strings.Contains(answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts), "If a point asked was not in the evidence you read, say it could not be verified.") {
+	if !strings.Contains(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), "If a point asked was not in the evidence you read, say it could not be verified.") {
 		t.Error("budget-final prompt needs a rule for evidence gaps")
 	}
 }
 
 func TestAnswerPromptMarkerRuleIsFirst(t *testing.T) {
 	for _, tc := range []struct{ name, prompt string }{
-		{"unscoped", answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)},
-		{"domain-scoped", answerSystemPrompt(withDomain(t.Context(), answerTestDomain), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)},
+		{"unscoped", answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")},
+		{"domain-scoped", answerSystemPrompt(withDomain(t.Context(), answerTestDomain), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := promptOpening + "- " + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n"
@@ -197,16 +197,16 @@ func TestAnswerPromptMarkerRuleIsFirst(t *testing.T) {
 			}
 		})
 	}
-	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + answerEvidenceRules
-	if !strings.HasPrefix(answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts), wantFinal) {
+	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + answerEvidenceRules + answerLanguageRule
+	if !strings.HasPrefix(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), wantFinal) {
 		t.Error("budget-final prompt must place the marker rule and bulleted example before the evidence rules, immediately after the opening")
 	}
 }
 
 func TestAnswerPromptCitationExample(t *testing.T) {
 	for _, tc := range []struct{ name, prompt string }{
-		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules, config.MaxAnswerProducts, answerPromptTestCallLimit)},
-		{"budget-final", answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts)},
+		{"tool-enabled", answerSystemPrompt(t.Context(), answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, answerPromptTestCallLimit, promptStyleRule, "")},
+		{"budget-final", answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const want = `"Example Lamp [[shop.example:123]] is dimmable."`

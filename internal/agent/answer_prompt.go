@@ -55,7 +55,7 @@ const answerProductEvidenceRule = "- Do not say a product lacks a feature unless
 const answerLanguageRule = "- Answer in the language of the shopper's current question.\n"
 const answerEvidenceBeforeBoundary = answerProductEvidenceRule + "- When the user message contains "
 const answerEvidenceAfterBoundary = ` is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".
-` + answerLanguageRule
+`
 const answerEvidenceRules = answerEvidenceBeforeBoundary + "conversation context, " + answerQuestionBoundary + answerEvidenceAfterBoundary
 const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNamedProductsPreambles + ", " + answerQuestionBoundary + answerEvidenceAfterBoundary
 
@@ -65,35 +65,45 @@ const answerDateFilterRule = "- When the question names a period, pass since/unt
 func (s *Server) structuredAnswerPrompts(ctx context.Context, question string, answer *answerLoopState, callLimit int) ([]chatMessage, string) {
 	var catalogue string
 	if s.cfg.Agent.AnswerNamedProducts {
-		prompt, candidates := s.answerNamedProducts(ctx, question)
-		catalogue = prompt
+		rows, candidates := s.answerNamedProductRows(ctx, question)
+		catalogue = answerCatalogueWithGuidance(rows)
 		answer.Seen.recordProducts(candidates)
 	}
-	system, final := configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit)
+	system, final := configuredAnswerPrompts(ctx, s.cfg, answer.maxProducts, callLimit, true)
 	return []chatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: answerUserContent(question, answer.conversation, catalogue)},
 	}, final
 }
 
-func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int) (string, string) {
+func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int, proseDefaults bool) (string, string) {
 	rules, querySource, systemRule := answerEvidenceRules, answerSearchQuerySource, ""
 	if cfg.Agent.AnswerNamedProducts {
 		rules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
 		systemRule = answerNamedProductsSystemRule
 	}
-	system := withProductSearchRule(answerSystemPrompt(ctx, rules, maxProducts, callLimit)+systemRule, cfg.ProductText.Search, querySource)
-	return system, answerFinalPrompt(rules, maxProducts)
+	style, opening := "", finalPromptAnswerNow+finalPromptNoTools
+	if proseDefaults {
+		style, opening = promptStyleRule, finalPromptOpening
+		rules += answerLanguageRule
+	}
+	var meaningSearch string
+	if cfg.ProductText.Search {
+		meaningSearch = fmt.Sprintf(describedProductRule, querySource) + "\n"
+	}
+	system := answerSystemPrompt(ctx, rules, maxProducts, callLimit, style, meaningSearch)
+	return system + systemRule, answerFinalPrompt(rules, maxProducts, opening)
 }
 
-func answerFinalPrompt(evidenceRules string, maxProducts int) string {
-	return finalPromptOpening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
+func answerFinalPrompt(evidenceRules string, maxProducts int, opening string) string {
+	return opening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
 		evidenceRules + answerFinalPromptSuffix
 }
 
-func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int) string {
-	return promptOpening + "- " + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
-		promptBeforeProductExample + answerProductExample + promptAfterProductExample +
+func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int, style, meaningSearch string) string {
+	return promptToolOpening + style + "- " + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
+		promptBeforeProductExample + answerProductExample + promptBeforeMeaningSearch + meaningSearch +
+		promptAfterMeaningSearch + promptPassageIDs + "\n" + promptDocumentDateRule +
 		fmt.Sprintf(answerRetrievalRules, maxProducts, callLimit) + evidenceRules +
 		answerDateFilterRule + domainPromptSuffix(ctx)
 }

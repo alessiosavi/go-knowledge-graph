@@ -406,7 +406,7 @@ func runAnswerWithBudgetFinal(t *testing.T, response stubResponse, generation *G
 		t.Fatal("expected two requests and a tools-less final turn")
 	}
 	msgs := requestMessages(t, stub.requests[1])
-	if msgs[len(msgs)-1]["content"] != answerFinalPrompt(answerEvidenceRules, config.MaxAnswerProducts) {
+	if msgs[len(msgs)-1]["content"] != answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening) {
 		t.Fatal("expected the answer final prompt")
 	}
 	return run, err

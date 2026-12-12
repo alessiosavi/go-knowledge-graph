@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
@@ -98,7 +99,7 @@ func preflightResponseBytes(req chatRequest, limit float64) error {
 // buildResponsesRequest chooses the initial request before any answer call.
 // Compaction is needed only if the replay crowds out even the final request
 // or if the store could only read the replay in pages.
-func (s *Server) buildResponsesRequest(ctx context.Context, question string, answer *answerLoopState, callLimit int, req chatRequest) (chatRequest, string, error) {
+func (s *Server) buildResponsesRequest(ctx context.Context, question string, answer *answerLoopState, callLimit int, req chatRequest) (chatRequest, responsePrompt, error) {
 	response := answer.responses
 	if s.cfg.Agent.ContextWindowTokens > 0 {
 		reserve := s.responseOutputReserve()
@@ -109,16 +110,19 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 		maxProducts: answer.maxProducts, callLimit: callLimit,
 		reference: responsePromptReference{context: answer.conversation},
 	}
+	c := response.conversation
+	if in.instructions == "" && !in.reference.hasConversation() && (c == nil || c.parent == nil) {
+		in.input = strings.TrimSpace(in.input)
+	}
 	if s.cfg.Agent.AnswerNamedProducts {
-		in.reference.catalogue, _ = s.answerNamedProducts(ctx, question)
+		in.reference.catalogue, _ = s.answerNamedProductRows(ctx, in.input)
 	}
 	prompt := buildResponsePrompts(ctx, s.cfg, in)
-	c := response.conversation
 	if c != nil && c.parent != nil {
 		var err error
 		prompt, err = s.fitResponseReplay(ctx, answer, req, in, prompt)
 		if err != nil {
-			return chatRequest{}, "", err
+			return chatRequest{}, responsePrompt{}, err
 		}
 	}
 	if c != nil && c.save {
@@ -129,12 +133,12 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 	req.Messages = prompt.messages
 	if err := s.responsePreflight(req); err != nil {
 		if !errors.Is(err, errResponseTokenBudget) {
-			return chatRequest{}, "", err
+			return chatRequest{}, responsePrompt{}, err
 		}
 		obs.AgentAsk(ctx).ReachContextBudget()
 		req.Tools, req.ToolChoice = nil, ""
 	}
-	return req, prompt.finalSystem, nil
+	return req, prompt, nil
 }
 
 func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState, req chatRequest, in responsePromptInput, base responsePrompt) (responsePrompt, error) {
@@ -183,10 +187,16 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 }
 
 func (s *Server) preflightResponseFinal(req chatRequest, prompt responsePrompt) error {
-	req.Messages = slices.Clone(prompt.messages)
+	req.Messages = prompt.messages
+	return s.responsePreflight(prompt.finalRequest(req))
+}
+
+func (prompt responsePrompt) finalRequest(req chatRequest) chatRequest {
+	req.Messages = slices.Clone(req.Messages)
 	req.Messages[0].Content = prompt.finalSystem
+	req.Messages[1].Content = prompt.finalUser
 	req.Tools, req.ToolChoice = nil, ""
-	return s.responsePreflight(req)
+	return req
 }
 
 // Check the cheapest possible continuation before executing this model turn's

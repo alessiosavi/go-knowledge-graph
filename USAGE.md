@@ -951,6 +951,11 @@ output limit on answer and final turns. A window of 0 uses the compaction
 ceiling alone. The YAML keys are `agent.compact_tokens` and
 `agent.context_window_tokens`.
 
+A small input ceiling leaves less room for retrieval. In the catalogue test
+with replace instructions, the first request (prompt, catalogue rows and tool
+definitions) is 17,233 bytes, or about 5,745 tokens at the cold estimate. After
+opening one product, the request is 17,969 bytes, or about 5,990 tokens.
+
 If a model turn would exceed the ceiling, the agent stops tool execution and
 tries a final answer with the conversation and the tool rounds that fit.
 When replay prevents even the tools-less final request from fitting, or exceeds

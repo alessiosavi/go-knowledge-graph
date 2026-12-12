@@ -168,8 +168,13 @@ func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
 			if len(stub.requests) != len(replies) || !strings.Contains(requestMessages(t, stub.requests[0])[1]["content"].(string), lampA) {
 				t.Fatal("expected catalogue candidate in the first user message")
 			}
-			if tc.call != nil && stub.requests[1]["tools"] != nil {
-				t.Error("budget-final turn received tools")
+			if tc.call != nil {
+				messages := requestMessages(t, stub.requests[1])
+				system, user := messages[0]["content"].(string), messages[1]["content"].(string)
+				if stub.requests[1]["tools"] != nil || strings.Contains(user, answerNamedProductsGuidance) ||
+					!strings.Contains(user, lampA) || !strings.Contains(system, answerNamedProductsSystemRule) {
+					t.Error("budget-final turn must carry guarded catalogue rows with no retrieval directive or tools")
+				}
 			}
 			if got := strings.Contains(string(out["products"]), lampA); got != tc.wantProduct {
 				t.Errorf("products = %s, want candidate on card = %t", out["products"], tc.wantProduct)

@@ -19,7 +19,7 @@ func responsePromptFixture(t *testing.T) (context.Context, config.Config, respon
 	var cfg config.Config
 	cfg.Agent.AnswerNamedProducts = true
 	cfg.ProductText.Search = true
-	catalogue, _ := renderAnswerNamedProducts(graph.ProductNameMatches{{
+	catalogue, _ := renderAnswerNamedProductRows(graph.ProductNameMatches{{
 		Span: "Lamp A", Total: 1, Products: []graph.Product{{ProductID: "shop.example:a", Title: "Lamp A"}},
 	}})
 	in := responsePromptInput{
@@ -183,7 +183,7 @@ func TestResponsePromptsBudgetFinalDoesNotRequireTools(t *testing.T) {
 
 func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
 	const graphID = "0123456789abcdef0123456789abcdef"
-	for _, productID := range []string{"shop.example:comma,id", "shop.example:[bracket]"} {
+	for _, productID := range []string{"shop.example:comma,id", "shop.example:[bracket]", "shop.example:thin\u2009space"} {
 		t.Run(productID, func(t *testing.T) {
 			seen := newSeenIndex()
 			seen.recordProducts([]graph.Product{{ID: graphID, ProductID: productID}})
@@ -306,11 +306,13 @@ func TestResponseFirstRequestIdentityWithV1(t *testing.T) {
 		for _, meaning := range []bool{false, true} {
 			for _, tc := range []struct {
 				name          string
+				question      string
 				contextWindow int
 				maxTokens     *int
 				generation    string
 			}{
 				{name: "defaults"},
+				{name: "leading combining accent", question: " \u0301Night Light "},
 				{name: "explicit limits and generation", contextWindow: 32768, maxTokens: new(1024),
 					generation: `,"generation":{"temperature":0.4,"top_p":0.8,"top_k":20,"reasoning_effort":"high"}`},
 				{name: "implicit Responses output reserve", contextWindow: 32768},
@@ -325,7 +327,10 @@ func TestResponseFirstRequestIdentityWithV1(t *testing.T) {
 					s.cfg.ProductText.Search = meaning
 					s.cfg.Agent.ContextWindowTokens, s.cfg.Agent.MaxTokens = tc.contextWindow, tc.maxTokens
 					s.cfg.Agent.TopKEnabled, s.cfg.Agent.ReasoningEfforts = true, []string{"high"}
-					const question = "  Find Night Light  "
+					question := tc.question
+					if question == "" {
+						question = "  Find Night Light  "
+					}
 					v1 := fmt.Sprintf(`{"question":%q,"domain":"catalog","max_products":2%s}`, question, tc.generation)
 					v2 := fmt.Sprintf(`{"input":%q,"domain":"catalog","max_products":2%s}`, question, tc.generation)
 					expectAnswerHTTP(t, postAnswer(t, s, v1), 200, "", "")
@@ -351,6 +356,42 @@ func TestResponseFirstRequestIdentityWithV1(t *testing.T) {
 							len(before), stub.requests[0]["max_tokens"], len(after), stub.requests[1]["max_tokens"])
 					}
 				})
+			}
+		}
+	}
+}
+
+func TestResponsePromptsCallerExceptions(t *testing.T) {
+	for _, mode := range []instructionsMode{instructionsAppend, instructionsReplace} {
+		t.Run(string(mode), func(t *testing.T) {
+			ctx, cfg, in := responsePromptFixture(t)
+			in.instructions, in.mode = "Return JSON with exactly one product title. Omit prices.", mode
+			got := buildResponsePrompts(ctx, cfg, in)
+			for _, system := range []string{got.messages[0].Content, got.finalSystem} {
+				fixed, _, _ := strings.Cut(system, `<caller_instructions nonce="`)
+				for _, rule := range []string{
+					"mark every product you opened that fits", wantResponseCountException, wantResponseDisclosureRule,
+				} {
+					if !strings.Contains(fixed, rule) {
+						t.Errorf("fixed rules missing %q", rule)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestResponsePromptEvidenceRulesWithReference(t *testing.T) {
+	ctx, cfg, in := responsePromptFixture(t)
+	in.instructions = ""
+	got := buildResponsePrompts(ctx, cfg, in)
+	for _, system := range []string{got.messages[0].Content, got.finalSystem} {
+		for _, rule := range []string{
+			"in the order the shopper named them", wantResponseNamedComparison, "Never infer missing features",
+			"Copy IDs exactly", "no added prefix or label", "any Unicode whitespace",
+		} {
+			if !strings.Contains(system, rule) {
+				t.Errorf("reference prompt missing %q", rule)
 			}
 		}
 	}

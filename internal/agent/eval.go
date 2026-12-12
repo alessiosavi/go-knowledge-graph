@@ -194,21 +194,43 @@ func EvalErrorClass(err error) (class string, permanent bool) {
 	}
 }
 
-// EvalResponsePrompts returns stable prompt text and a rendered reference
-// fixture so that changes to user-message framing invalidate eval resumes.
-func EvalResponsePrompts(cfg config.Config) (system, final, user string) {
+type EvalResponsePrompt struct {
+	System, User           string
+	FinalSystem, FinalUser string
+}
+
+// EvalResponsePrompts binds eval resumes to reference framing and caller policy.
+func EvalResponsePrompts(cfg config.Config) map[string]EvalResponsePrompt {
 	reference := responsePromptReference{context: &AnswerContext{
 		ProductIDs: []string{"shop.example:fixture"},
 		History:    []HistoryTurn{{Role: "user", Text: "Compare \"the first one\".\nUse the manual."}},
 	}}
 	if cfg.Agent.AnswerNamedProducts {
-		reference.catalogue, _ = renderAnswerNamedProducts(graph.ProductNameMatches{{
+		reference.catalogue, _ = renderAnswerNamedProductRows(graph.ProductNameMatches{{
 			Span: "Fixture Lamp", Total: 1, Products: []graph.Product{{ProductID: "shop.example:fixture", Title: "Fixture Lamp"}},
 		}})
 	}
-	prompt := buildResponsePrompts(context.Background(), cfg, responsePromptInput{
+	in := responsePromptInput{
 		input: "What fits?", reference: reference,
 		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
-	})
-	return prompt.messages[0].Content, prompt.finalSystem, prompt.messages[1].Content
+	}
+	variants := make(map[string]EvalResponsePrompt, 3)
+	for _, variant := range []struct {
+		name         string
+		mode         instructionsMode
+		instructions string
+	}{
+		{name: "default"},
+		{name: "append", mode: instructionsAppend, instructions: "Omit prices."},
+		{name: "replace", mode: instructionsReplace, instructions: "Return JSON with one product title."},
+	} {
+		in.mode, in.instructions = variant.mode, variant.instructions
+		// Only the offline fixture uses a fixed nonce. Live prompts use a random nonce.
+		prompt := renderResponsePrompts(context.Background(), cfg, in, "0000000000000000")
+		variants[variant.name] = EvalResponsePrompt{
+			System: prompt.messages[0].Content, User: prompt.messages[1].Content,
+			FinalSystem: prompt.finalSystem, FinalUser: prompt.finalUser,
+		}
+	}
+	return variants
 }

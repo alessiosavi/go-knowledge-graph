@@ -15,7 +15,8 @@ import (
 )
 
 const wantResponseMarkerPlacement = "Place each product marker right after its name"
-const wantResponseDisclosureRule = "Answer every point from the evidence and disclose undocumented details."
+const wantResponseDisclosureRule = "Caller disclosure rules limit which details you answer or report as undocumented."
+const wantResponseCountException = "If the caller's format limits the count, mark only as many products as the format allows."
 const wantResponseNamedComparison = "If the budget prevents opening a named product, say so and leave it unmarked."
 
 func TestResponsesCallerProductJourneys(t *testing.T) {
@@ -65,11 +66,11 @@ func TestResponsesCallerProductJourneys(t *testing.T) {
 			output: "<p>Lamp A ha luce regolabile.</p>", cards: []string{lampA},
 		},
 		{
-			name: "row_5_json", input: "Which compact desk lamps fit?", opens: 2,
+			name: "row_5_json", input: "Which compact desk lamps fit?", opens: 2, toolBudget: 3,
 			instructions: "Return a JSON object with exactly one product title in the title field.",
 			answer:       `{"title":"Lamp A[[` + lampA + `]]"}`,
 			output:       `{"title":"Lamp A"}`, cards: []string{lampA},
-			rule: "Place markers after product names even in formatted values.",
+			rule: wantResponseCountException,
 		},
 		{
 			name: "row_9_final_after_open", input: "What fits my request?", instructions: "Use one line.",
@@ -125,6 +126,9 @@ func TestResponsesCallerProductJourneys(t *testing.T) {
 			response, requests := postCallerProductResponse(t, cfg, store, body, replies...)
 			if response.Status != "completed" || response.OutputText != tc.output {
 				t.Errorf("status = %q, output_text = %q, want completed and %q", response.Status, response.OutputText, tc.output)
+			}
+			if tc.name == "row_5_json" && !json.Valid([]byte(response.OutputText)) {
+				t.Error("marker projection must preserve the caller's JSON")
 			}
 			var cards []string
 			for _, card := range response.Products {
@@ -205,20 +209,73 @@ func TestReviewNestedJSONPreservation(t *testing.T) {
 	}
 }
 
+func TestResponsesBudgetFinalWithNamedCatalogue(t *testing.T) {
+	for _, mode := range []instructionsMode{"", instructionsAppend, instructionsReplace} {
+		t.Run(fmt.Sprintf("mode=%q", mode), func(t *testing.T) {
+			cfg := enabledCfg("http://mock.invalid")
+			cfg.Agent.AnswerNamedProducts = true
+			cfg.ProductText.Search = true
+			cfg.Agent.CompactTokens = 3000
+			store := answerJourneyProductDetailsStore()
+			store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
+				return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
+			}
+			body := map[string]any{"input": "Describe Lamp A"}
+			if mode != "" {
+				body["instructions"], body["instructions_mode"] = "One paragraph.", mode
+			}
+			_, requests := postCallerProductResponse(t, cfg, store, body, contentReply("No evidence."))
+			if len(requests) != 1 || len(requests[0].Tools) != 0 || requests[0].ToolChoice != "" {
+				t.Fatalf("expected one tools-less request, got %d calls", len(requests))
+			}
+			req := requests[0]
+			system, user := req.Messages[0].Content, req.Messages[1].Content
+			if !strings.Contains(user, answerNamedProductsHeading) || !strings.Contains(user, lampA) {
+				t.Fatal("budget-final request must keep catalogue data")
+			}
+			if strings.Contains(user, answerNamedProductsGuidance) || !strings.Contains(system, answerNamedProductsSystemRule) {
+				t.Error("budget-final request must carry the catalogue data guard and omit the retrieval directive")
+			}
+			wire, err := marshalChatRequest(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Agent.CompactTokens = (len(wire) + 2) / 3
+			_, requests = postCallerProductResponse(t, cfg, store, body, contentReply("No evidence."))
+			if len(requests) != 1 {
+				t.Fatalf("budget-final wire of %d bytes must fit exactly at %d tokens", len(wire), cfg.Agent.CompactTokens)
+			}
+			cfg.Agent.CompactTokens--
+			if _, requests := postCallerProductResponse(t, cfg, store, body); len(requests) != 0 {
+				t.Fatal("sent a final request larger than the input ceiling")
+			}
+		})
+	}
+}
+
 func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	cfg := enabledCfg("http://mock.invalid")
 	cfg.Agent.AnswerNamedProducts = true
 	cfg.ProductText.Search = true
-	cfg.Agent.CompactTokens = 5922 // 17,766 bytes at the cold estimate.
+	cfg.Agent.CompactTokens = 5990 // 17,970 bytes at the cold estimate.
 	store := answerJourneyProductDetailsStore()
 	store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
 		return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
 	}
-	result, requests := postCallerProductResponse(t, cfg, store, map[string]any{
+	body := map[string]any{
 		"input":             "Does Lamp A fit on a small desk?",
 		"instructions_mode": "replace",
 		"instructions":      "Answer in Italian in at most two sentences. Do not mention prices or discounts.",
-	},
+	}
+	t.Run("previous_limit_falls_back_to_final", func(t *testing.T) {
+		small := cfg
+		small.Agent.CompactTokens = 4850
+		result, requests := postCallerProductResponse(t, small, store, body, contentReply("I could not open Lamp A."))
+		if len(requests) != 1 || len(requests[0].Tools) != 0 || result.Status != "completed" || len(result.ToolCalls) != 0 {
+			t.Fatal("the previous limit must fall back to a tools-less final")
+		}
+	})
+	result, requests := postCallerProductResponse(t, cfg, store, body,
 		toolCallReply("open-a", "get_product", `{"id":"a"}`),
 		contentReply("Lamp A[["+lampA+"]] è documentata."),
 	)
@@ -232,6 +289,11 @@ func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	if spare := 3*cfg.Agent.CompactTokens - len(lastWire); spare < 0 || spare >= 3 {
 		t.Fatalf("catalogue continuation must fit within one token of its boundary, spare bytes = %d", spare)
 	}
+	firstWire, err := marshalChatRequest(requests[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("catalogue request: %d bytes initially, %d after the product open", len(firstWire), len(lastWire))
 	if len(requests[0].Tools) == 0 || requests[0].ToolChoice != "auto" ||
 		!strings.Contains(requests[0].Messages[1].Content, "Catalogue lookup:") ||
 		!strings.Contains(requests[0].Messages[1].Content, lampA) {

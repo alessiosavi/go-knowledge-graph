@@ -109,6 +109,22 @@ func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	}
 }
 
+func TestResponseStoresOriginalQuestion(t *testing.T) {
+	const question = " \u0301Night Light "
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("One lamp."))
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+	out := checkResponse(t, postResponse(s, answerJSON(t, map[string]string{"input": question, "domain": answerTestDomain})))
+	replay := requireCompactionReplay(t, store, responseID(t, out), 1)
+	if got := replay.Turns[0].Input; got != question {
+		t.Errorf("stored question = %q, want %q", got, question)
+	}
+	stub.srv.Close()
+	if got := requestMessages(t, stub.requests[0])[1]["content"]; got != strings.TrimSpace(question) {
+		t.Errorf("provider question = %q, want normalized text", got)
+	}
+}
+
 const responseTestPath = "/v1/agent/responses"
 
 func responseStateHTTP(s *Server) http.Handler {
