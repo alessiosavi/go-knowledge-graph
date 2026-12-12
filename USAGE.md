@@ -382,6 +382,16 @@ options:
 - **gkg REST**: `POST /v1/search` (entity + chunk hits), `GET /v1/entities/{id-or-key}`
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
+
+  In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
+  `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
+  such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify
+  their matches after upgrading.
+  See the [Memgraph text search docs](https://memgraph.com/docs/querying/text-search).
+  Single-term phrase prefixes such as `data.name:"quillon"*` also cause errors.
+  Named-field phrase prefix and slop modifiers and large `cardinality`
+  aggregations may return different results. See the [Memgraph 3.15 release notes](https://memgraph.com/docs/release-notes).
+
   By default, entity and traversal reads show typed facts that meet the assert
   floor or that the judge confirmed. Set `include_low_confidence` or check
   **Include low-confidence facts** in the viewer to show all typed facts.
@@ -2305,7 +2315,7 @@ gkg products unbind example.test
 
 `products import` takes a complete A1 JSONL snapshot for one bound store and
 the active release. Memgraph's `--query-execution-timeout-sec` must be 0
-(unlimited) or at least 300 seconds. The pinned Memgraph 3.14.0 image defaults
+(unlimited) or at least 300 seconds. The pinned Memgraph 3.15.0 image defaults
 to 600 seconds. The CLI checks the input before writing and replaces all
 products, variants, feature edges, the text projection and the snapshot watermark in
 one transaction. A rejected row refuses the whole snapshot. Limits are

@@ -246,10 +246,13 @@ deploy, since stopping gkg may have partially succeeded.
 
 `box-snapshot` uses the same host lock, asks Memgraph to `CREATE SNAPSHOT;`
 with credentials expanded only from its container environment, and archives
-the newest snapshot created by that run to
+the completed snapshot returned by that command to
 `/var/backups/gkg/<UTC timestamp>.tar` with mode 0600. Backups are outside
-the repository and Docker build context. Snapshot/console failures propagate;
-less than twice the snapshot's size in free backup disk causes refusal.
+the repository and Docker build context. The command fails if Memgraph fails
+to return a completed snapshot or free backup disk is less than twice the
+snapshot's size.
+If `box-snapshot` reports `snapshot command failed` or `snapshot archive failed`
+during heavy periodic snapshotting, retry the backup before maintenance.
 Copy successful backups to the approved private backup destination before
 host maintenance; these archives are separate from DLM snapshots.
 
