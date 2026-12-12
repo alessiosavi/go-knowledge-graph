@@ -26,6 +26,11 @@ type markResult struct {
 	json                           bool
 }
 
+type markCitation struct {
+	productID string
+	chunkID   string
+}
+
 func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
 	return scanMarks(text, seen, maxProducts, false)
 }
@@ -52,20 +57,20 @@ func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markRes
 	return result
 }
 
-// scanMarks resolves only exact IDs from tool results. An unterminated group
-// stops at the next group opener or the first token that cannot be resolved.
+// An unterminated group stops at the next group opener or the first token that
+// cannot be resolved. Responses can recover prefixed IDs in closed groups.
 func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markResult {
 	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
 	}
 	productIsMatch := make(map[string]bool)
-	cite := func(id string, alternative bool) bool {
-		switch product, ok := seen.Product(id); {
-		case ok:
+	cite := func(citation markCitation, alternative bool) {
+		switch product := citation.productID; {
+		case product != "":
 			isMatch, cited := productIsMatch[product]
 			if cited && (alternative || isMatch) {
-				return true
+				return
 			}
 			productIsMatch[product] = !alternative
 			if alternative {
@@ -73,14 +78,13 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 			} else {
 				result.Products = append(result.Products, product)
 			}
-		case seen.Chunk(id):
-			if len(result.Chunks) < maxAnswerCitations && !slices.Contains(result.Chunks, id) {
-				result.Chunks = append(result.Chunks, id)
+		case citation.chunkID != "":
+			if len(result.Chunks) < maxAnswerCitations && !slices.Contains(result.Chunks, citation.chunkID) {
+				result.Chunks = append(result.Chunks, citation.chunkID)
 			}
 		default:
-			return false
+			result.NotReturned++
 		}
-		return true
 	}
 
 	var candidates []string
@@ -115,14 +119,20 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 				} else if nextOpen < 0 || nextOpen > closeAt {
 					// A group closes at its own "]]"; a later group's close leaves it unterminated.
 					end := pos + closeAt
-					tokens := strings.FieldsFuncSeq(content[pos:end], markSeparator)
+					group := content[pos:end]
+					tokens := strings.FieldsFuncSeq(group, markSeparator)
 					pos = end + 2
 					if strict && !validResponseMarkerGroup(tokens) {
-						continue
-					}
-					for token := range tokens {
-						if !cite(token, alternative) {
-							result.NotReturned++
+						citations := recoverResponseMarkerGroup(group, seen)
+						if len(citations) == 0 {
+							continue
+						}
+						for _, citation := range citations {
+							cite(citation, alternative)
+						}
+					} else {
+						for token := range tokens {
+							cite(resolveMarkCitation(token, seen, strict), alternative)
 						}
 					}
 					result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
@@ -147,7 +157,7 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 				if id == "" {
 					break
 				}
-				cite(id, alternative)
+				cite(resolveMarkCitation(id, seen, false), alternative)
 				resolved = true
 				pos += len(id)
 			}
@@ -164,6 +174,71 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 	result.Products = result.Products[:min(len(result.Products), maxProducts)]
 	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
 	return result
+}
+
+func resolveMarkCitation(id string, seen *seenIndex, recoverPrefix bool) markCitation {
+	if product, ok := seen.Product(id); ok {
+		return markCitation{productID: product}
+	}
+	if seen.Chunk(id) {
+		return markCitation{chunkID: id}
+	}
+	if recoverPrefix {
+		return recoverResponseMarker(id, seen)
+	}
+	return markCitation{}
+}
+
+// A label with spaces can invalidate the original tokenization. Recover within
+// comma entries, leaving the group visible if any entry still fails the grammar.
+func recoverResponseMarkerGroup(group string, seen *seenIndex) []markCitation {
+	var citations []markCitation
+	for entry := range strings.SplitSeq(group, ",") {
+		entry = strings.TrimFunc(entry, markSeparator)
+		if entry == "" {
+			continue
+		}
+		tokens := strings.FieldsFuncSeq(entry, markSeparator)
+		if validResponseMarkerGroup(tokens) {
+			for token := range tokens {
+				citations = append(citations, resolveMarkCitation(token, seen, true))
+			}
+			continue
+		}
+		citation := recoverResponseMarker(entry, seen)
+		if citation == (markCitation{}) {
+			return nil
+		}
+		citations = append(citations, citation)
+	}
+	return citations
+}
+
+func recoverResponseMarker(token string, seen *seenIndex) markCitation {
+	for {
+		prefix, suffix, found := strings.Cut(token, ":")
+		if !found {
+			return markCitation{}
+		}
+		token = strings.TrimSpace(suffix)
+		if product, ok := seen.graphProducts[token]; ok {
+			prefix = strings.TrimSpace(prefix)
+			store, _, _ := strings.Cut(product, ":")
+			if _, isStore := seen.productStores[prefix]; isStore && prefix != store {
+				return markCitation{}
+			}
+			return markCitation{productID: product}
+		}
+		if product, ok := seen.Product(token); ok {
+			ownerStore, _, _ := strings.Cut(product, ":")
+			if store, err := productobs.ProductStoreFromID(token); err == nil && store == ownerStore {
+				return markCitation{productID: product}
+			}
+		}
+		if seen.Chunk(token) {
+			return markCitation{chunkID: token}
+		}
+	}
 }
 
 func validResponseMarkerGroup(tokens iter.Seq[string]) bool {

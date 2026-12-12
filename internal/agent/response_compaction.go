@@ -447,6 +447,14 @@ func retainCompactionEvidence(seen *seenIndex, checkpoint *conversation.Checkpoi
 	for _, id := range checkpoint.Evidence.CitedPassages {
 		passages[id] = true
 	}
-	maps.DeleteFunc(seen.products, func(_, id string) bool { return !products[id] })
+	discardProduct := func(_, id string) bool { return !products[id] }
+	maps.DeleteFunc(seen.products, discardProduct)
+	maps.DeleteFunc(seen.graphProducts, discardProduct)
+	clear(seen.productStores)
+	for id := range products {
+		if product, found := seen.Product(id); found && product == id {
+			seen.recordProductStore(id)
+		}
+	}
 	maps.DeleteFunc(seen.excerpts, func(id string, _ []Excerpt) bool { return !passages[id] })
 }
