@@ -131,7 +131,7 @@ SET v.embedding=[1.0] + [i IN range(1, 767) | 0.0]`, params)
 		t.Fatalf("MCP query: %+v, %v", result, err)
 	}
 	check("MCP after wipe", result.StructuredContent.(productReadJSON), store)
-	results := askProductCallsWithEmbedder(t, st, domain, emb, agentProductCall{"find_products", productReadJSON{"query": "ceramic"}})
+	results := askProductCallsWithEmbedder(t, st, domain, emb, "Product results.", agentProductCall{"find_products", productReadJSON{"query": "ceramic"}})
 	check("agent after wipe", results[0], store)
 }
 
