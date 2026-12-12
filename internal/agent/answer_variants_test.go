@@ -58,7 +58,7 @@ func TestVariantManualAnswerE1(t *testing.T) {
 		toolCallReply("manual", "get_chunks", answerJSON(t, map[string]any{"ids": []string{chunkID}, "with_products": true})),
 		contentReply("Tighten to 15 Ncm [["+graphtest.VariantOwner+"]] [["+chunkID+"]]."),
 	)
-	out := variantAnswer(t, s, AnswerRequest{Domain: graphtest.VariantDomain, Question: "How tightly should I fasten it?"})
+	out := variantAnswer(t, s, responseFixtureRequest{Domain: graphtest.VariantDomain, Input: "How tightly should I fasten it?"})
 	if len(out.Products) != 1 || out.Products[0].ProductID != graphtest.VariantOwner ||
 		!slices.Equal(out.Products[0].PassageIDs, []string{chunkID}) || out.Dropped.NotFound != 0 || len(out.Passages) != 1 {
 		t.Fatalf("answer = %+v", out)
@@ -86,12 +86,12 @@ func scriptedVariantAnswer(t *testing.T, st *graph.Store, replies ...stubRespons
 	return s
 }
 
-func variantAnswer(t *testing.T, s *Server, req AnswerRequest) AnswerResponse {
+func variantAnswer(t *testing.T, s *Server, req responseFixtureRequest) fullResponseResult {
 	t.Helper()
-	rr := postAnswer(t, s, answerJSON(t, req))
+	rr := postResponse(s, strings.TrimSuffix(answerJSON(t, req), "}")+`,"store":false,"include":["all"]}`)
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
-	var out AnswerResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || !out.Complete {
+	var out fullResponseResult
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || out.Status != "completed" {
 		t.Fatalf("answer: %s (%v)", rr.Body, err)
 	}
 	return out
@@ -103,9 +103,9 @@ func TestVariantAnswerContextR5(t *testing.T) {
 		toolCallReply("pick", "get_product", answerJSON(t, map[string]any{"product_id": graphtest.VariantMember, "with_mentions": false})),
 		contentReply("Use the implant kit [["+graphtest.VariantMember+"]] [["+graphtest.VariantOwner+"]]."),
 	)
-	out := variantAnswer(t, s, AnswerRequest{Domain: graphtest.VariantDomain, Question: "What is this item?",
+	out := variantAnswer(t, s, responseFixtureRequest{Domain: graphtest.VariantDomain, Input: "What is this item?",
 		Context: &AnswerContext{ProductIDs: []string{graphtest.VariantMember}}})
-	if len(out.Products) != 1 || out.Products[0].ProductID != graphtest.VariantOwner || out.Dropped != (answerDropped{}) {
+	if len(out.Products) != 1 || out.Products[0].ProductID != graphtest.VariantOwner || out.Dropped == nil || *out.Dropped != (answerDropped{}) {
 		t.Fatalf("answer = %+v", out)
 	}
 }
@@ -149,7 +149,7 @@ func TestVariantProductBudgetR5(t *testing.T) {
 			}
 			seen := newSeenIndex()
 			seen.record("get_product", result)
-			marks := resolveMarks("Use this [[kit.test:root]].", seen, config.MaxAnswerProducts)
+			marks := resolveResponseMarks("Use this [[kit.test:root]].", seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, []string{"kit.test:root"}) || marks.NotReturned != 0 {
 				t.Errorf("owner citation = %+v", marks)
 			}

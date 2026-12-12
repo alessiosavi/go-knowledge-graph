@@ -20,7 +20,7 @@ func TestGenerationValidationBeforeAsk(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Model = generationModel
 	s := NewServer(cfg, nil, nil)
-	for _, h := range []http.Handler{s.AskHandler(), s.StreamHandler()} {
+	for _, h := range []http.Handler{s.AskHandler(), negotiatedAskStream(s)} {
 		for _, fields := range []string{
 			`{"temperature":-0.1}`, `{"temperature":2.01}`, `{"top_p":-0.1}`,
 			`{"top_p":1.01}`, `{"top_k":3}`, `{"top_k":1.5}`, `{"top_p":"0.8"}`,
@@ -119,7 +119,7 @@ func TestGenerationAcrossTurns(t *testing.T) {
 				s := NewServer(cfg, nil, nil)
 				handler := s.AskHandler()
 				if stream {
-					handler = s.StreamHandler()
+					handler = negotiatedAskStream(s)
 				}
 				rr := postAsk(t, handler, body)
 				if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"answer":"final answer"`) || len(stub.requests) != wantCalls {
@@ -173,7 +173,7 @@ func TestGenerationRejectionIsTerminal(t *testing.T) {
 			s := NewServer(cfg, nil, nil)
 			h := s.AskHandler()
 			if strings.HasPrefix(path, "sse") {
-				h = s.StreamHandler()
+				h = negotiatedAskStream(s)
 			}
 			rr := postAsk(t, h, `{"question":"q","generation":{"reasoning_effort":"high"}}`)
 			if len(stub.requests) != wantCalls || !strings.Contains(rr.Body.String(), `"error":"agent_error"`) {
@@ -213,7 +213,7 @@ func TestGenerationConcurrentAsks(t *testing.T) {
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
 	var wg sync.WaitGroup
-	for i, h := range []http.Handler{s.AskHandler(), s.StreamHandler()} {
+	for i, h := range []http.Handler{s.AskHandler(), negotiatedAskStream(s)} {
 		wg.Go(func() {
 			rr := postAsk(t, h, fmt.Sprintf(`{"question":"q%d","generation":{"temperature":%d}}`, i, i))
 			if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"answer":"answer"`) {
@@ -261,7 +261,7 @@ func TestGenerationStreamFallbackIsRequestScoped(t *testing.T) {
 					stub.script = append(stub.script, toolCallReply("c1", "unknown", "{}"))
 					stub.withStream(sseContent("answer"), sseDone)
 				}
-				rr := postAsk(t, s.StreamHandler(), body)
+				rr := postAsk(t, negotiatedAskStream(s), body)
 				if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"answer":"answer"`) {
 					t.Fatalf("code=%d body=%s", rr.Code, rr.Body)
 				}

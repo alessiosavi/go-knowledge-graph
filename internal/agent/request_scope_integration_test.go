@@ -105,10 +105,10 @@ func TestStructuredAnswerIncludesSubdomainPassages(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.AnswerEnabled = true
 	s := NewServer(cfg, f.Store, nil)
-	rr := postAnswer(t, s, fmt.Sprintf(`{"question":"What do the sources say?","domain":%q}`, f.Parent))
+	rr := postResponse(s, fmt.Sprintf(`{"input":"What do the sources say?","domain":%q,"store":false,"include":["passages","sources"]}`, f.Parent))
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 
-	var resp AnswerResponse
+	var resp responseResult
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

@@ -81,28 +81,34 @@ func wantAskID(t *testing.T, rr *httptest.ResponseRecorder, logs string) string 
 }
 
 func TestAgentAskLogHTTPJourneys(t *testing.T) {
-	for _, route := range []string{"ask", "ask_stream", "answer"} {
+	for _, route := range []string{"json", "sse", "responses"} {
 		t.Run(route, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			var access bytes.Buffer
 			question := "  Find my shopper's lamp.  "
 			final := "  Here is the full **answer**.  "
 			replies := []stubResponse{contentReply(final)}
-			if route == "answer" {
+			if route == "responses" {
 				final = "  Here's the lamp [[product:shop.example:a]].  "
 				replies = []stubResponse{toolCallReply("c1", "traverse", `{"id":"a"}`), contentReply(final)}
 			}
 			store := &answerHTTPStore{answerTestStore: &answerTestStore{}}
 			s, stub := newAnswerHTTPServer(t, store, 2, replies...)
 			path, h := "/v1/agent/ask", s.AskHandler()
-			if route == "ask_stream" {
+			if route == "sse" {
 				s.cfg.Agent.Stream = true
 				stub.withStream(sseContent(final), sseDone)
-				path, h = "/v1/agent/ask/stream", s.StreamHandler()
-			} else if route == "answer" {
-				path, h = "/v1/agent/answer", s.AnswerHandler()
+				path, h = "/v1/agent/ask", negotiatedAskStream(s)
+			} else if route == "responses" {
+				path, h = responseTestPath, s.ResponsesHandler()
 			}
-			body, _ := json.Marshal(AskRequest{Question: question, Domain: answerTestDomain})
+			var request any = AskRequest{Question: question, Domain: answerTestDomain}
+			logRoute := "ask"
+			if route == "responses" {
+				request = responseFixtureRequest{Input: question, Domain: answerTestDomain}
+				logRoute = route
+			}
+			body, _ := json.Marshal(request)
 			rr := doReq(t, obs.RequestLogger(obs.LogTo(&access))(h), "POST", path, string(body), nil)
 			if rr.Code != 200 {
 				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
@@ -113,17 +119,17 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 				t.Fatalf("ask lines = %d, want 1", len(records))
 			}
 			wantLogFields(t, records[0], map[string]any{
-				"ask_id": id, "route": route, "model": "stub-model", "domain": answerTestDomain,
+				"ask_id": id, "route": logRoute, "model": "stub-model", "domain": answerTestDomain,
 				"question": question, "answer": final, "outcome": "answered",
 				"step_budget_reached": false, "context_budget_reached": false,
 			})
-			if route == "answer" {
+			if route == "responses" {
 				calls := logRecords(t, logs.String(), "agent tool call")
 				if len(calls) != 1 {
 					t.Fatalf("answer tool lines = %d", len(calls))
 				}
 				wantLogFields(t, calls[0], map[string]any{
-					"ask_id": id, "route": route, "step": float64(1), "call": float64(1),
+					"ask_id": id, "route": logRoute, "step": float64(1), "call": float64(1),
 					"tool": "traverse", "arguments": `{"id":"a"}`, "refused": "tool_not_allowed", "outcome": "error",
 				})
 			}
@@ -331,7 +337,7 @@ func TestAgentAskLogPlanAndTimeout(t *testing.T) {
 			s.llm.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, tc.err
 			})
-			for _, h := range []http.Handler{s.AskHandler(), s.StreamHandler()} {
+			for _, h := range []http.Handler{s.AskHandler(), negotiatedAskStream(s)} {
 				rr := postAsk(t, h, `{"question":"question before provider failure"}`)
 				records := logRecords(t, logs.String(), "agent ask")
 				if len(records) != 1 {
@@ -352,9 +358,6 @@ func TestAgentAskLogAnswerHydrationTimeout(t *testing.T) {
 		name string
 		post func(*testing.T, *Server) *httptest.ResponseRecorder
 	}{
-		{"answer", func(t *testing.T, s *Server) *httptest.ResponseRecorder {
-			return postAnswer(t, s, validAnswerQuestion)
-		}},
 		{"responses", func(_ *testing.T, s *Server) *httptest.ResponseRecorder {
 			return postResponse(s, validResponseInput)
 		}},
@@ -698,16 +701,16 @@ func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
-	rr := postStream(t, s.StreamHandler(), "Find lamps.")
+	rr := postStream(t, negotiatedAskStream(s), "Find lamps.")
 	events := parseSSE(t, rr.Body.String())
-	if rr.Code != 200 || len(events) != 3 || events[0].name != "status" || events[1].name != "delta" || events[2].name != "done" {
+	if rr.Code != 200 || len(events) != 4 || events[0].name != "comment" || events[1].name != "status" || events[2].name != "delta" || events[3].name != "done" {
 		t.Fatalf("status = %d, unexpected SSE events: %+v", rr.Code, events)
 	}
 	var delta struct{ Text string }
-	if err := json.Unmarshal([]byte(events[1].data), &delta); err != nil || delta.Text != partial {
+	if err := json.Unmarshal([]byte(events[2].data), &delta); err != nil || delta.Text != partial {
 		t.Errorf("delta = %+v, err = %v, want %q", delta, err, partial)
 	}
-	terminal := events[2]
+	terminal := events[3]
 	var done AskResponse
 	if err := json.Unmarshal([]byte(terminal.data), &done); err != nil || done.Answer != partial {
 		t.Fatalf("unexpected done event: %s", terminal.data)
@@ -731,7 +734,7 @@ func TestAgentAskLogAnswerOversizeResult(t *testing.T) {
 	s, stub := newAnswerHTTPServer(t, store, 2, toolCallReply("first", "list_documents", "{}"), contentReply("Finished."))
 	s.store = oversizeAnswerLogStore{store}
 	s.cfg.Agent.Log = config.AgentLogFull
-	rr := postAnswer(t, s, validAnswerQuestion)
+	rr := postResponse(s, validResponseInput)
 	calls := logRecords(t, logs.String(), "agent tool call")
 	if rr.Code != 200 || len(calls) != 1 {
 		t.Fatalf("status = %d, tool lines = %d", rr.Code, len(calls))

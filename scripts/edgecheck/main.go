@@ -187,7 +187,7 @@ func (p *probe) routing(agentTimeout time.Duration) {
 		p.check("UI asset "+asset, "GET", "/ui/"+asset, nil, 200)
 	}
 	wafText := string(read("deploy/edge/testdata/javascript.md")) + string(read("deploy/edge/testdata/bash.md"))
-	p.answer(wafText, agentTimeout)
+	p.rejectRemovedAgentRoutes()
 	p.responses(wafText, agentTimeout)
 	marker := string(read(filepath.Join(p.dir, "marker")))
 	var ids []string
@@ -248,19 +248,16 @@ func (p *probe) routing(agentTimeout time.Duration) {
 
 func (p *probe) askInstructions(wafText string) {
 	body := encode(map[string]string{"question": wafText, "instructions": wafText})
-	for _, target := range []struct{ path, accept string }{
-		{"/v1/agent/ask", "application/json"},
-		{"/v1/agent/ask", "text/event-stream"},
-		{"/v1/agent/ask/stream", "text/event-stream"},
-	} {
-		name := target.path + " " + target.accept + " with instructions"
-		r := p.request(http.MethodPost, target.path, "auth.curl", body, "-H", "Accept: "+target.accept)
+	const path = "/v1/agent/ask"
+	for _, accept := range []string{"application/json", "text/event-stream"} {
+		name := path + " " + accept + " with instructions"
+		r := p.request(http.MethodPost, path, "auth.curl", body, "-H", "Accept: "+accept)
 		expect(r.code == http.StatusOK, fmt.Sprintf("%s (HTTP %d)", name, r.code))
 		contentType, _, _ := strings.Cut(r.headers.Get("Content-Type"), ";")
-		expect(contentType == target.accept, name+" content type")
+		expect(contentType == accept, name+" content type")
 		var answer string
 		var err error
-		if target.accept == "text/event-stream" {
+		if accept == "text/event-stream" {
 			answer, err = askStreamAnswer(r.body)
 		} else {
 			answer, err = decodeAskProbeAnswer(r.body)
@@ -313,74 +310,12 @@ func askStreamAnswer(body []byte) (string, error) {
 	return answer, nil
 }
 
-func (p *probe) answer(wafText string, agentTimeout time.Duration) {
-	const path = "/v1/agent/answer"
-	const question = "What is this document about?"
-	fixture := encode(map[string]string{"text": "Ada works for shop.example.", "source": "edge-answer-domain"})
-	id := p.ingest("answer domain fixture", fixture)
-	documentPath := "/v1/documents/" + id
-	r := p.check("answer fixture metadata", "GET", documentPath, nil, http.StatusOK)
-	domain, _ := object(r.body)["domain"].(string)
-	expect(domain != "", "answer fixture has an assigned domain")
-
-	type turn struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
+func (p *probe) rejectRemovedAgentRoutes() {
+	for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
+		r := p.request(http.MethodPost, path, "auth.curl", []byte(`{"question":"Find evidence"}`))
+		expect(r.code == http.StatusNotFound && strings.HasPrefix(r.headers.Get("Content-Type"), "text/html"),
+			fmt.Sprintf("removed POST %s is rejected at the edge (HTTP %d)", path, r.code))
 	}
-	body := func(question string, history ...turn) []byte {
-		request := map[string]any{"domain": domain, "question": question}
-		if len(history) > 0 {
-			request["context"] = map[string]any{"history": history}
-		}
-		return encode(request)
-	}
-	checkDeprecation := func(name string, r response) {
-		expect(r.headers.Get("Deprecation") == "true" && r.headers.Get("Link") == `</v1/agent/responses>; rel="successor-version"`,
-			fmt.Sprintf("%s deprecation headers (HTTP %d)", name, r.code))
-	}
-	checkAnswer := func(name string, r response) {
-		var answer map[string]any
-		ok := r.code == http.StatusOK && json.Unmarshal(r.body, &answer) == nil &&
-			answer["contract"] == "gkg-answer/1" && answer["complete"] == true && answer["summary"] == offlineStubSummary
-		expect(ok, fmt.Sprintf("%s (HTTP %d, contract gkg-answer/1, complete=true, stub summary)", name, r.code))
-		checkDeprecation(name, r)
-	}
-	checkAnswer("answer-auth-ok", p.request(http.MethodPost, path, "auth.curl", body(wafText, turn{"user", wafText})))
-
-	r = p.request(http.MethodPost, path, "", body(question))
-	expect(r.code == http.StatusUnauthorized && strings.HasPrefix(r.headers.Get("WWW-Authenticate"), "Basic "), fmt.Sprintf("answer-unauth (HTTP %d)", r.code))
-
-	// The encoded request exceeds nginx's 1 MiB cap. Prove the rejection came from the edge.
-	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
-	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), fmt.Sprintf("answer-body-cap (HTTP %d)", r.code))
-
-	start := time.Now()
-	r = p.request(http.MethodPost, path, "auth.curl", body("edge-check answer timeout"))
-	if elapsed := time.Since(start); elapsed < agentTimeout-answerTimeoutMargin {
-		panic(fmt.Sprintf("answer-timeout (HTTP %d after %s, agent deadline %s)", r.code, elapsed.Round(time.Millisecond), agentTimeout))
-	}
-	expect(r.code == http.StatusGatewayTimeout && object(r.body)["error"] == "agent_timeout", fmt.Sprintf("answer-timeout (HTTP %d, agent_timeout, deadline wait observed)", r.code))
-	checkDeprecation("answer-timeout", r)
-
-	checkAnswer("answer-history-sixth-turn", p.request(http.MethodPost, path, "auth.curl", body(question,
-		turn{"user", "What is in the catalog?"}, turn{"assistant", "There is a document."},
-		turn{"user", "Which document?"}, turn{"assistant", "The catalog document."},
-		turn{"user", "What is an example?"}, turn{"assistant", wafText},
-	)))
-	// The fixture domain has no store binding. The JSON error proves the request reached gkg.
-	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
-		"domain":   domain,
-		"question": question,
-		"context": map[string]any{
-			"product_ids": []string{"shop.example:1125", "shop.example:1111"},
-			"history":     []turn{{"user", "Which products are mentioned?"}},
-		},
-	}))
-	var rejection map[string]any
-	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
-	expect(ok, fmt.Sprintf("answer-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
-	checkDeprecation("answer-context-product-ids", r)
-	p.check("answer fixture DELETE", "DELETE", documentPath, nil, http.StatusOK)
 }
 
 func (p *probe) responses(wafText string, agentTimeout time.Duration) {
@@ -398,6 +333,7 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	p.check("responses GET is blocked at edge", http.MethodGet, path, nil, http.StatusNotFound)
 	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
 	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
+	p.responsesContextProductIDs(path, domain)
 
 	history := make([]map[string]string, 6)
 	for i := range history {
@@ -439,6 +375,16 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	expect(time.Since(started) >= agentTimeout-answerTimeoutMargin && r.code == http.StatusGatewayTimeout &&
 		object(r.body)["error"] == "agent_timeout", fmt.Sprintf("responses agent deadline (HTTP %d)", r.code))
 	p.check("responses fixture DELETE", http.MethodDelete, documentPath, nil, http.StatusOK)
+}
+
+func (p *probe) responsesContextProductIDs(path, domain string) {
+	r := p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"input": "Find evidence", "domain": domain, "store": false,
+		"context": map[string]any{"product_ids": []string{"unbound.example:1"}},
+	}))
+	var rejection map[string]any
+	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
+	expect(ok, fmt.Sprintf("responses-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
 }
 
 func responsesCallerInLog(logs []byte, askID, login string) bool {

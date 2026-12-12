@@ -26,10 +26,6 @@ type markResult struct {
 	json                           bool
 }
 
-func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
-	return scanMarks(text, seen, maxProducts, false)
-}
-
 var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markResult {
@@ -47,14 +43,14 @@ func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markRes
 		}
 		text = string(values)
 	}
-	result := scanMarks(text, seen, maxProducts, true)
+	result := scanMarks(text, seen, maxProducts)
 	result.json = isJSON
 	return result
 }
 
 // scanMarks resolves only exact IDs from tool results. An unterminated group
 // stops at the next group opener or the first token that cannot be resolved.
-func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markResult {
+func scanMarks(text string, seen *seenIndex, maxProducts int) markResult {
 	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
@@ -117,7 +113,7 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 					end := pos + closeAt
 					tokens := strings.FieldsFuncSeq(content[pos:end], markSeparator)
 					pos = end + 2
-					if strict && !validResponseMarkerGroup(tokens) {
+					if !validResponseMarkerGroup(tokens) {
 						continue
 					}
 					for token := range tokens {
@@ -132,7 +128,7 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 
 			if candidates == nil {
 				candidates = slices.DeleteFunc(seen.KnownIDs(), func(id string) bool {
-					return id == "" || strings.ContainsFunc(id, markSeparator) || strict && !validResponseMarkerID(id)
+					return id == "" || strings.ContainsFunc(id, markSeparator) || !validResponseMarkerID(id)
 				})
 				slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 			}
@@ -151,7 +147,7 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 				resolved = true
 				pos += len(id)
 			}
-			if !strict || resolved {
+			if resolved {
 				result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
 			}
 		}

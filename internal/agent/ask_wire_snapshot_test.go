@@ -71,12 +71,12 @@ func TestAskStreamWireSnapshot(t *testing.T) {
 	t.Cleanup(func() { streamPing = oldPing })
 
 	s, stub := newAskWireServer(t, true)
-	req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(askWireQuestion))
+	req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(askWireQuestion))
 	req.Header.Set("Content-Type", "application/json")
 	rr := &askStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
-	s.StreamHandler().ServeHTTP(rr, req)
+	negotiatedAskStream(s).ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("/ask/stream status=%d content-type=%q, want 200 text/event-stream\n%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body)
+		t.Fatalf("/ask SSE status=%d content-type=%q, want 200 text/event-stream\n%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body)
 	}
 	frameEnd := []byte("\n\n")
 	offset := 0
@@ -91,7 +91,7 @@ func TestAskStreamWireSnapshot(t *testing.T) {
 		}
 		rest = remaining
 	}
-	checkAskWireGolden(t, "ask-stream.golden.txt", rr.Body.Bytes())
+	checkAskWireGolden(t, "ask-stream.golden.txt", bytes.TrimPrefix(rr.Body.Bytes(), []byte(": connected\n\n")))
 	checkAskProviderGolden(t, askStreamProviderGolden, stub)
 }
 

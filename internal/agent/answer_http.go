@@ -9,107 +9,18 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
-	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
-	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
-
-type answerHTTPRequest struct {
-	Question    string              `json:"question"`
-	Domain      string              `json:"domain"`
-	Context     *answerHTTPContext  `json:"context"`
-	Generation  *GenerationSettings `json:"generation"`
-	MaxProducts json.RawMessage     `json:"max_products"`
-}
-
-type answerHTTPContext struct {
-	ProductIDs []string          `json:"product_ids"`
-	History    answerHTTPHistory `json:"history"`
-}
-
-type answerHTTPHistory []struct {
-	Role string  `json:"role"`
-	Text *string `json:"text"` // An explicitly empty string is a valid turn.
-}
-
-func (h *answerHTTPHistory) UnmarshalJSON(data []byte) error {
-	// A repeated history field must decode without reusing earlier turns.
-	type wireHistory answerHTTPHistory
-	var turns wireHistory
-	if err := json.Unmarshal(data, &turns); err != nil {
-		return err
-	}
-	*h = answerHTTPHistory(turns)
-	return nil
-}
-
-// AnswerHandler serves the domain-scoped structured answer route.
-func (s *Server) AnswerHandler() http.Handler {
-	answer := s.loggedHTTPAsk(obs.AgentRouteAnswer, func(w http.ResponseWriter, r *http.Request) error {
-		start := time.Now()
-		if !s.answerEnabled() {
-			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
-			return errAskRejected
-		}
-		var req answerHTTPRequest
-		ok := decodeAnswerRequest(w, r, &req)
-		log := obs.AgentAsk(r.Context())
-		log.Question(req.Question, req.Domain)
-		if !ok {
-			return errAskRejected
-		}
-		req.Question = strings.TrimSpace(req.Question)
-		switch {
-		case req.Question == "":
-			writeError(w, http.StatusBadRequest, "invalid_request", "question is required")
-			return errAskRejected
-		case req.Domain == "":
-			writeError(w, http.StatusBadRequest, "invalid_request", "domain_required")
-			return errAskRejected
-		case !graph.ValidDomain(req.Domain):
-			writeError(w, http.StatusBadRequest, "invalid_request", "invalid_domain")
-			return errAskRejected
-		}
-		maxProducts, err := agentRequestLimit(req.MaxProducts, "max_products", config.MaxAnswerProducts)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return err
-		}
-		if err := req.Generation.validate(s.generationCapabilities()); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return err
-		}
-
-		result, err := s.executeHTTPAnswer(w, r.Context(), AnswerRequest{
-			Question: req.Question, Domain: req.Domain, Generation: req.Generation, MaxProducts: maxProducts,
-		}, req.Context, nil, start)
-		if err != nil {
-			return err
-		}
-		return writeJSON(w, http.StatusOK, result.answer)
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// net/http completes a non-flushed JSON reply only when the handler
-		// returns, so the usage write must not run on the request goroutine.
-		defer func() { go s.deprecatedRoutes.record(deprecatedAnswerRoute) }()
-		w.Header().Set("Deprecation", "true")
-		w.Header().Add("Link", `</v1/agent/responses>; rel="successor-version"`)
-		answer.ServeHTTP(w, r)
-	})
-}
 
 func (s *Server) answerEnabled() bool {
 	return s.cfg.Agent.Enabled && s.cfg.Agent.AnswerEnabled
 }
 
 type answerHTTPResult struct {
-	answer    AnswerResponse
+	answer    answerData
 	requested []string
 	resolved  map[string]string
 	scope     []string
@@ -117,13 +28,10 @@ type answerHTTPResult struct {
 	seen      *seenIndex
 }
 
-func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerHTTPResult, error) {
+func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, req answerRequest, input *responseHTTPContext, response *responseRunState, start time.Time) (answerHTTPResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	var state *responseConversation
-	if response != nil {
-		state = response.conversation
-	}
+	state := response.conversation
 	ctx, stores, turnContext, err := s.prepareAnswer(w, ctx, req.Domain, input, state)
 	if err != nil {
 		return answerHTTPResult{}, err
@@ -134,17 +42,13 @@ func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, r
 		return answerHTTPResult{}, err
 	}
 	result := answerHTTPResult{scope: requestScope(ctx).Domains, context: turnContext, seen: run.Seen}
-	if response != nil && turnContext != nil {
+	if turnContext != nil {
 		result.requested = turnContext.ProductIDs
 	}
 	if state != nil && len(state.requested) != 0 {
 		result.requested = slices.Concat(state.requested, result.requested)
 	}
-	resolve := resolveMarks
-	if response != nil {
-		resolve = resolveResponseMarks
-	}
-	marks := resolve(run.Text, run.Seen, run.maxProducts)
+	marks := resolveResponseMarks(run.Text, run.Seen, run.maxProducts)
 	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, marks, result.requested, state != nil && state.save, start)
 	return result, err
 }
@@ -160,7 +64,7 @@ func agentRequestLimit(raw json.RawMessage, field string, cap int) (int, error) 
 	return limit, nil
 }
 
-func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *answerHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, error) {
+func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domain string, input *responseHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, error) {
 	if s.store == nil {
 		return ctx, nil, nil, writeAnswerReadError(w, ctx, errors.New("graph store is unavailable"))
 	}
@@ -196,22 +100,22 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 	return withScope(ctx, scope), stores, turnContext, nil
 }
 
-func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, marks markResult, requested []string, capture bool, start time.Time) (AnswerResponse, map[string]string, error) {
+func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, marks markResult, requested []string, capture bool, start time.Time) (answerData, map[string]string, error) {
 	productIDs := slices.Concat(marks.Products, marks.Alternatives)
 	if len(marks.Products) != 0 || capture {
 		productIDs = append(productIDs, requested...)
 	}
 	cards, err := s.store.ProductCards(ctx, domain, productIDs, maxAnswerFeatures)
 	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return AnswerResponse{}, nil, err
+		return answerData{}, nil, err
 	}
 	docs, err := s.store.ChunkDocuments(ctx, requestScope(ctx), marks.Chunks)
 	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return AnswerResponse{}, nil, err
+		return answerData{}, nil, err
 	}
 	answer := buildMarkedAnswer(run, marks, cards, docs, domain)
 	if err := writeAnswerTimeout(w, ctx, nil); err != nil {
-		return AnswerResponse{}, nil, err
+		return answerData{}, nil, err
 	}
 	if slices.Contains(answer.Warnings, string(outcomeNoAnswer)) {
 		obs.AgentAsk(ctx).Answer(run.Text, string(outcomeNoAnswer))
@@ -250,56 +154,6 @@ func readAnswerBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, responseBodyCap)
 	return io.ReadAll(r.Body)
-}
-
-func decodeAnswerRequest(w http.ResponseWriter, r *http.Request, dst *answerHTTPRequest) bool {
-	// Enforce the limit on the entire body before validating its JSON.
-	body, err := readAnswerBody(w, r)
-	if err == nil {
-		err = json.Unmarshal(body, dst)
-	}
-	if err != nil {
-		writeAgentRequestDecodeError(w, err)
-		return false
-	}
-	return true
-}
-
-func (c *answerHTTPContext) validate(stores []string) (*AnswerContext, error) {
-	if c == nil {
-		return nil, nil
-	}
-	if len(c.ProductIDs) > 10 {
-		return nil, errors.New("context accepts at most 10 product IDs")
-	}
-	for _, id := range c.ProductIDs {
-		store, err := productobs.ImportIdentityPrefix(id)
-		if err != nil || len(id) > productobs.MaxImportIdentityBytes || !slices.Contains(stores, store) {
-			return nil, errors.New("context product IDs must have a valid store prefix bound to the domain and be at most 1 KiB")
-		}
-	}
-	if len(c.History) > 6 {
-		return nil, errors.New("context history accepts at most 6 turns")
-	}
-	conversation := &AnswerContext{ProductIDs: c.ProductIDs, History: make([]HistoryTurn, 0, len(c.History))}
-	total := 0
-	for _, turn := range c.History {
-		if turn.Role != "user" && turn.Role != "assistant" {
-			return nil, errors.New("context history roles must be user or assistant")
-		}
-		if turn.Text == nil {
-			return nil, errors.New("context history text is required")
-		}
-		if utf8.RuneCountInString(*turn.Text) > 1000 {
-			return nil, errors.New("context history text must be at most 1000 characters per turn")
-		}
-		total += len(*turn.Text)
-		conversation.History = append(conversation.History, HistoryTurn{Role: turn.Role, Text: *turn.Text})
-	}
-	if total > 4<<10 {
-		return nil, errors.New("context history text must be at most 4 KiB in total")
-	}
-	return conversation, nil
 }
 
 // A graph read can return an unrelated error after its context expires.

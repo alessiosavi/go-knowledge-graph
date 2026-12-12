@@ -20,7 +20,7 @@ func TestEvalServerMissingGraph(t *testing.T) {
 		return nil, nil
 	}), nil))
 	expectAnswerHTTP(t, postResponse(s, validResponseInput), http.StatusBadGateway, "hydration_error", "")
-	expectAnswerHTTP(t, postAnswer(t, s, validAnswerQuestion), http.StatusBadGateway, "hydration_error", "")
+	expectAnswerHTTP(t, postResponse(s, validResponseInput), http.StatusBadGateway, "hydration_error", "")
 }
 
 func TestEvalAgentErrorClasses(t *testing.T) {

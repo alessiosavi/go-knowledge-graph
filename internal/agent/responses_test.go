@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
@@ -48,6 +49,7 @@ func TestResponsesValidation(t *testing.T) {
 		{"case variant", responseBody(`,"INSTRUCTIONS":"legacy"`), "invalid_request", "unknown object member name"},
 		{"duplicate field", responseBody(`,"input":"another question"`), "invalid_request", "duplicate object member name"},
 		{"context field", responseBody(`,"context":{"foreign":true}`), "invalid_request", "unknown object member name"},
+		{"duplicate context history", responseBody(`,"context":{"history":[{"role":"user","text":"hi"}],"history":[{"role":"assistant","text":"hello"}]}`), "invalid_request", "duplicate object member name"},
 		{"history field", responseBody(`,"context":{"history":[{"role":"user","text":"hi","extra":1}]}`), "invalid_request", "unknown object member name"},
 		{"generation field", responseBody(`,"generation":{"foreign":true}`), "invalid_request", "unknown object member name"},
 		{"multiple values", validResponseInput + ` {}`, "invalid_request", "after top-level value"},
@@ -78,6 +80,12 @@ func TestResponsesValidation(t *testing.T) {
 	}
 	w := postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("a", responseBodyCap)+`"`))
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
+}
+
+func TestResponsesDisabledBeforeDecode(t *testing.T) {
+	cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AnswerEnabled: false}}
+	s := NewServer(cfg, nil, nil)
+	expectAnswerHTTP(t, postResponse(s, `{"input":`), http.StatusNotImplemented, "agent_disabled", "")
 }
 
 func TestResponsesStrictDecoding(t *testing.T) {
@@ -451,36 +459,25 @@ func TestResponsesGoldens(t *testing.T) {
 	}
 }
 
-func TestResponseCardDetailsMatchAnswer(t *testing.T) {
+func TestResponseCardDetailsProjection(t *testing.T) {
 	store := answerJourneyStore()
-	card := store.cards.Cards[lampA]
-	card.Brand, card.Category, card.Subcategory = "Fixture", "Lighting", "Desk lamps"
-	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
-	store.cards.Cards[lampA] = card
-	search := toolCallReply("find", "search", lampSearch)
-	reply := contentReply("Try Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]].")
-	v1, _ := newAnswerHTTPServer(t, store, 2, search, reply)
-	v2, _ := newAnswerHTTPServer(t, store, 2, search, reply)
-	answer := postAnswer(t, v1, validAnswerQuestion)
-	expectAnswerHTTP(t, answer, http.StatusOK, "", "")
-	var old struct {
-		Products []map[string]json.RawMessage `json:"products"`
-	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &old); err != nil {
-		t.Fatal(err)
-	}
-	out := checkResponse(t, postResponse(v2, responseBody(`,"include":["products.details"]`)))
+	s, _ := newAnswerHTTPServer(t, store, 2, toolCallReply("find", "search", lampSearch),
+		contentReply("Try Lamp A [["+lampA+"]] and Lamp B [["+lampB+"]]."))
+	out := checkResponse(t, postResponse(s, responseBody(`,"include":["products.details"]`)))
 	var got []map[string]json.RawMessage
-	if err := json.Unmarshal(out["products"], &got); err != nil || len(old.Products) != 2 || len(got) != 2 {
-		t.Fatalf("product details v1 = %v, v2 = %s (%v)", old.Products, out["products"], err)
+	if err := json.Unmarshal(out["products"], &got); err != nil || len(got) != 2 {
+		t.Fatalf("product details = %s (%v)", out["products"], err)
 	}
-	for _, product := range old.Products {
-		for _, field := range []string{"features", "features_omitted", "texts", "texts_omitted", "passage_ids"} {
-			delete(product, field)
+	for i, id := range []string{lampA, lampB} {
+		card := store.cards.Cards[id].Product
+		want := map[string]any{
+			"product_id": card.ProductID, "title": card.Title, "id": card.ID, "store": card.Store,
+			"domain": card.Domain, "brand": card.Brand, "category": card.Category, "subcategory": card.Subcategory,
+			"product_type": nil, "link": card.Link, "commerce": nil,
 		}
-	}
-	if !reflect.DeepEqual(old.Products, got) {
-		t.Errorf("card details differ: v1 %s; v2 %s", answerJSON(t, old.Products), out["products"])
+		if answerJSON(t, got[i]) != answerJSON(t, want) {
+			t.Errorf("card %d = %s, want %s", i, answerJSON(t, got[i]), answerJSON(t, want))
+		}
 	}
 }
 

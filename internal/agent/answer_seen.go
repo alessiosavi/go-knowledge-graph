@@ -83,12 +83,6 @@ func (s *seenIndex) addProduct(id, productID string) {
 	}
 }
 
-func (s *seenIndex) recordProducts(products []graph.Product) {
-	for _, product := range products {
-		s.addProduct(product.ID, product.ProductID)
-	}
-}
-
 func (s *seenIndex) addProductText(productID string, entry answerCardText) {
 	if productID == "" {
 		return

@@ -136,23 +136,17 @@ func domainName(domain string) string {
 }
 
 type instructionAskRoute struct {
-	name, path, accept string
-	legacy             bool
+	name, accept string
 }
 
 var instructionAskRoutes = []instructionAskRoute{
-	{name: "json", path: "/v1/agent/ask", accept: "application/json"},
-	{name: "sse", path: "/v1/agent/ask", accept: "text/event-stream"},
-	{name: "legacy", path: "/v1/agent/ask/stream", accept: "text/event-stream", legacy: true},
+	{name: "json", accept: "application/json"},
+	{name: "sse", accept: "text/event-stream"},
 }
 
 func (route instructionAskRoute) post(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	handler := s.AskHandler()
-	if route.legacy {
-		handler = s.StreamHandler()
-	}
-	return doReq(t, handler, http.MethodPost, route.path, body, map[string]string{
+	return doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", body, map[string]string{
 		"Content-Type": "application/json", "Accept": route.accept,
 	})
 }
@@ -198,9 +192,7 @@ func TestAskInstructionsWireValidation(t *testing.T) {
 					cfg.Agent.ContextBudgetKB = tc.budgetKB
 					s, requests := askInstructionServer(t, cfg, "", contentReply("Desk lamp."))
 					rr := route.post(t, s, `{"question":"Desk lamp?",`+tc.fields+`}{}`)
-					if route.legacy && (rr.Header().Get("Deprecation") != "true" || rr.Header().Get("Link") != `</v1/agent/ask>; rel="successor-version"`) {
-						t.Errorf("missing legacy headers: %v", rr.Header())
-					}
+
 					if tc.detail != "" {
 						var got errorBody
 						if rr.Code != 400 || rr.Flushed || rr.Header().Get("Content-Type") != "application/json" ||

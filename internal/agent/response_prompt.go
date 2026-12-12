@@ -2,11 +2,17 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
+
+const answerSelectionTrigger = "When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products"
+const answerTurnCallLimit = "Request at most %d get_product calls per turn, with searches and other tool calls counting toward the same limit."
+const answerQuestionHeading = "New question:"
+const answerLanguageRule = "- Answer in the language of the shopper's current question.\n"
 
 type responsePromptInput struct {
 	input        string
@@ -184,4 +190,13 @@ func writeResponseTurns(content *strings.Builder, heading string, turns []Histor
 		}
 		fmt.Fprintf(content, "\n%s: %s", role, quoteAnswerContext(turn.Text))
 	}
+}
+
+func quoteAnswerContext(text string) string {
+	var quoted strings.Builder
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(text) // Encoding a string to a strings.Builder cannot fail.
+	// JSON escapes U+2028 and U+2029, but leaves U+0085 (next line) literal.
+	return strings.ReplaceAll(strings.TrimSuffix(quoted.String(), "\n"), "\u0085", `\u0085`)
 }

@@ -319,7 +319,7 @@ func TestAnswerHTMLStreamDone(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
-	rr := postStream(t, s.StreamHandler(), "q")
+	rr := postStream(t, negotiatedAskStream(s), "q")
 	found := false
 	for _, ev := range parseSSE(t, rr.Body.String()) {
 		if ev.name != "done" {

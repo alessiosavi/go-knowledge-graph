@@ -191,7 +191,7 @@ func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
 	for _, productID := range []string{"shop.example:comma,id", "shop.example:[bracket]"} {
 		t.Run(productID, func(t *testing.T) {
 			seen := newSeenIndex()
-			seen.recordProducts([]graph.Product{{ID: graphID, ProductID: productID}})
+			seen.addProduct(graphID, productID)
 			if marks := resolveResponseMarks("[["+productID+"]]", seen, 1); len(marks.Products) != 0 {
 				t.Fatalf("fixture must require the graph ID to resolve, got %v", marks.Products)
 			}
