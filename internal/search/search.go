@@ -200,7 +200,11 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	if kind == "chunk" {
 		return chunks, nil
 	}
-	return mixedHits(entities, chunks, q, limit, denseUsed, opt), nil
+	chunks, expanded := graphPassages(ctx, st, entities, chunks, q, limit, opt)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return mixedHits(entities, chunks, q, limit, denseUsed || expanded, opt), nil
 }
 
 type queryVectorLegs struct {

@@ -19,7 +19,9 @@ import (
 
 // Store is the Memgraph-backed graph store.
 type Store struct {
-	driver neo4j.Driver
+	driver       neo4j.Driver
+	evidenceMode string
+	confirmFacts bool
 	// mu serializes document upserts and extraction merges: their
 	// pre-read/write pairs cannot share one transaction, and concurrent
 	// transactions that MERGE the same entity key abort at commit with a
@@ -61,7 +63,7 @@ func Open(ctx context.Context, cfg config.Config) (*Store, error) {
 		_ = drv.Close(ctx)
 		return nil, fmt.Errorf("graph: connect %s: %w", cfg.Memgraph.URI, err)
 	}
-	return &Store{driver: drv, productTextFloor: cfg.ProductText.SimilarityFloor()}, nil
+	return &Store{driver: drv, evidenceMode: cfg.Facts.EvidenceMode, confirmFacts: cfg.Facts.RequireConfirmation, productTextFloor: cfg.ProductText.SimilarityFloor()}, nil
 }
 
 // Close releases the driver's resources.
