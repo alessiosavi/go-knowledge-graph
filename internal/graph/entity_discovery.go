@@ -37,14 +37,18 @@ func (s *Store) entityNameSnapshot(ctx context.Context) *entityNames {
 	if v := c.current.Load(); v != nil && time.Now().Before(v.until) {
 		return v
 	}
-	// Back off after a cap or timeout, including on an oversized graph.
-	failed := &entityNames{until: time.Now().Add(30 * time.Second)}
-	c.current.Store(failed)
+	if ctx.Err() != nil {
+		return nil
+	}
 	const maxLabels = 16000
 	recs, err := s.runRead(ctx, `MATCH (e:Entity)
  UNWIND [e.name] + coalesce(e.aliases, []) AS label
  RETURN e.id AS id,e.domain AS domain,left(label,257) AS value LIMIT $cap`, map[string]any{"cap": maxLabels + 1})
 	if err != nil || len(recs) > maxLabels {
+		// A cancelled request must not suppress discovery for other clients.
+		if ctx.Err() == nil {
+			c.current.Store(&entityNames{until: time.Now().Add(30 * time.Second)})
+		}
 		return nil
 	}
 	v := &entityNames{exact: make(map[string][]int)}

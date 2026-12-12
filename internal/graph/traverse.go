@@ -403,8 +403,8 @@ type EntitySearchRow struct {
 	MentionCount int
 }
 
-// EntityTextSearch runs the Tantivy entity_text_v2 index. Entity search is
-// name-only by design; aliases are excluded (docs/known-limitations.md).
+// EntityTextSearch runs the name index. Configured word lists add
+// scope-checked, live-verified alias and spelling candidates.
 func (s *Store) EntityTextSearch(ctx context.Context, q string, limit int) ([]EntitySearchRow, error) {
 	return s.EntityTextSearchIn(ctx, q, Scope{}, limit)
 }

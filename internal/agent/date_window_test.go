@@ -71,7 +71,7 @@ func TestDateWindowAgentTools(t *testing.T) {
 }
 
 func TestDateWindowAgentToolSchemas(t *testing.T) {
-	defs := toolDefs()
+	defs := toolDefs(false)
 	for _, name := range []string{"search", "get_entity", "traverse", "list_documents"} {
 		t.Run(name, func(t *testing.T) {
 			i := slices.IndexFunc(defs, func(d toolDef) bool { return d.Function.Name == name })

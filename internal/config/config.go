@@ -489,6 +489,7 @@ func Load(path string) (Config, error) {
 	if err := cfg.ChunkVectors.validate(); err != nil {
 		return Config{}, err
 	}
+	cfg.Discovery.WordLists = strings.TrimSpace(cfg.Discovery.WordLists)
 	if cfg.Discovery.Locale != "" && cfg.Discovery.Locale != "it" {
 		return Config{}, errors.New("config: GKG_DISCOVERY_LOCALE must be empty or it")
 	}

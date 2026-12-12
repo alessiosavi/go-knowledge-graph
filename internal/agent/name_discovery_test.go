@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
@@ -17,6 +18,9 @@ func (*discoveryStore) DiscoverProducts(ctx context.Context, q, domain string, l
 }
 
 func TestNameEvidenceJourney(t *testing.T) {
+	if !strings.Contains(toolDefs(true)[0].Function.Description, "name_reason") || strings.Contains(toolDefs(false)[0].Function.Description, "name_reason") {
+		t.Fatal("discovery tool descriptions")
+	}
 	server := Server{store: &discoveryStore{}}
 	server.cfg.Discovery.WordLists = "fixture"
 	ctx := withDomain(t.Context(), "shop")
