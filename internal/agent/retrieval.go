@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
@@ -17,7 +18,7 @@ type evidenceKey struct{}
 type requestEvidence struct {
 	visible     []visibleTool
 	clipped     bool
-	question    string
+	jsonOutput  bool
 	seen        *seenIndex
 	coordinator *search.Coordinator
 	products    sync.Map
@@ -31,7 +32,7 @@ func evidenceFor(ctx context.Context) *requestEvidence {
 
 func (s *Server) evidenceContext(ctx context.Context, question string, answer *answerLoopState) context.Context {
 	scope := requestScope(ctx)
-	e := &requestEvidence{question: question, seen: newSeenIndex(), coordinator: search.NewCoordinator(ctx, s.store, s.emb, scope)}
+	e := &requestEvidence{seen: newSeenIndex(), coordinator: search.NewCoordinator(ctx, s.store, s.emb, scope)}
 	if answer != nil {
 		e.seen = answer.Seen
 	}
@@ -97,6 +98,7 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 		return nil, argerr.New("search: empty query")
 	}
 	original := e.resolved()
+	start := time.Now()
 	entityQ := original
 	if kind == "entity" {
 		entityQ = q
@@ -121,11 +123,11 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 	})
 	shared, reused := e.products.LoadOrStore(key, lookup)
 	out, err := shared.(func() (searchOut, error))()
+	main := independent()
 	if err != nil {
 		return nil, err
 	}
 	out.Hits = slices.Clone(out.Hits)
-	main := independent()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -138,7 +140,7 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 	var regular []search.Hit
 	switch {
 	case kind == "product":
-	case limit > 20 || (q != original && kind != "entity"):
+	case limit > 20 || q != original && kind != "entity":
 		var emb search.QueryEmbedder
 		if f := e.coordinator.Embedding(q); f != nil {
 			emb = f
@@ -191,7 +193,7 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 		}
 	}
 	out.addContext(reserve)
-	slog.DebugContext(ctx, "retrieval catalogue", "reused", reused, "hits", len(out.Hits), "contexts", len(out.Context), "incomplete", out.Incomplete)
+	slog.DebugContext(ctx, "retrieval catalogue", "reused", reused, "hits", len(out.Hits), "contexts", len(out.Context), "incomplete", out.Incomplete, "duration", time.Since(start), "suggestions", len(out.Suggestions), "timeout", out.ProductsError == "timeout", "skipped", slots == 0)
 	// Bound optional metadata, including unusually long source identifiers.
 	for {
 		frame := out

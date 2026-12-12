@@ -200,9 +200,17 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	if err != nil {
 		return nil, err
 	}
+	// Keep a small margin to fuse completed lexical rows if the
+	// optional embedding or vector read uses the rest of the budget.
+	optional := ctx
+	if deadline, ok := ctx.Deadline(); ok && opt.contextual && emb != nil {
+		var cancel context.CancelFunc
+		optional, cancel = context.WithDeadline(ctx, deadline.Add(-12*time.Millisecond))
+		defer cancel()
+	}
 	var vectors queryVectorLegs
 	if emb != nil && ctx.Err() == nil {
-		vectorCtx, cancel := context.WithCancel(ctx)
+		vectorCtx, cancel := context.WithCancel(optional)
 		defer cancel()
 		vectors = prepareQueryVectors(vectorCtx, st, emb, q, kind, opt)
 	}
@@ -213,7 +221,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		if vectors.entity {
 			entityFuture = vectors.future
 		}
-		entities = entityCandidates(ctx, st, entityRows, entityFuture, limit, opt)
+		entities = entityCandidates(optional, st, entityRows, entityFuture, limit, opt)
 	}
 
 	if kind == "entity" {
@@ -222,7 +230,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
+	chunks, denseUsed := chunkHits(optional, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

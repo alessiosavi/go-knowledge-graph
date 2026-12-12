@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 // Evidence instructions are independent of tone, caller presentation, and
@@ -55,10 +57,16 @@ type visibleTool struct {
 // A response budget can remove complete rounds after tools have finished.
 // Defer all indexing until the final visible prefix is known.
 func (e *requestEvidence) commitVisible() {
+	failedSearch := false
 	for _, item := range e.visible {
 		if item.result != nil {
 			e.seen.record(item.name, item.result)
+		} else if item.name == "search" {
+			failedSearch = true
 		}
+	}
+	if failedSearch && !e.seen.covered && len(e.seen.products) > 0 {
+		e.seen.incomplete = true
 	}
 	e.visible = nil
 }
@@ -96,15 +104,20 @@ func (s *seenIndex) evidenceHit(h searchHitOut) {
 		if h.Match == "code" && h.NameSpan != "" && containsWords(s.question, terms(h.NameSpan)) {
 			s.exact[h.ProductID] = true
 		}
-		if h.Title != "" && containsWords(s.question, terms(h.Title)) && h.Match != "name" {
-			s.exact[h.ProductID] = true
-		}
 	case "chunk":
 		if h.Snippet == nil || h.DocumentID == "" {
 			return
 		}
+		prior, exists := s.sources[h.ID]
+		if exists {
+			// Keep the actual cited version. Another window of the same
+			// chunk cannot inherit a proof that was outside that window.
+			if prior.DocumentID != h.DocumentID || slices.Contains(s.direct, h.ID) || prior.Provenance != nil {
+				return
+			}
+		}
 		s.sources[h.ID] = h
-		if containsWords(terms(*h.Snippet), s.question) && len(terms(*h.Snippet)) > len(s.question) && !slices.Contains(s.direct, h.ID) {
+		if search.DirectContext(*h.Snippet, s.question) {
 			s.direct = append(s.direct, h.ID)
 		}
 	}
@@ -146,6 +159,10 @@ func (s *seenIndex) verify(a assertion) decision {
 		}
 	case "attribute", "identity":
 		id, ok := s.Product(a.Product)
+		if _, pending := s.pending[a.Product]; pending {
+			d.state = candidate
+			return d
+		}
 		if !ok || !s.covered || s.incomplete {
 			return d
 		}
@@ -160,6 +177,11 @@ func (s *seenIndex) verify(a assertion) decision {
 		d.product = id
 		d.subject = p.Title
 		if a.Kind == "identity" {
+			// A title containing just one term of a technical expression
+			// does not connect the expression to that product.
+			if !s.confirmedNames[id] && !s.exact[id] && !slices.Equal(s.question, terms(p.Title)) && (len(s.direct) > 0 || len(terms(p.Title)) == 1 && !s.supportsName(strings.Join(terms(p.Title), " "), p.Product)) {
+				return d
+			}
 			d.text = p.Title
 			d.state = supported
 			return d
@@ -209,6 +231,74 @@ func (s *seenIndex) connected(ids []string) bool {
 	return false
 }
 
+// Legacy marker answers can also contain specifications. Keep the
+// numerical token and its unit together and check a visible released
+// value on the named product or an actual excerpt, including case.
+var specification = regexp.MustCompile(`\b[0-9]+(?:[.,][0-9]+)?(?:\s*[:/]\s*[0-9]+|\s*[%°µμ]|\s*[\pL]{1,6}\b)`)
+var draftMarker = regexp.MustCompile(`https?://\S+|\[\[[^\]\n]+\]\]`)
+
+func (s *seenIndex) unsupportedSpec(draft string) bool {
+	plain := draftMarker.ReplaceAllString(draft, "")
+	for _, span := range specification.FindAllStringIndex(plain, -1) {
+		value := plain[span[0]:span[1]]
+		matched := false
+		closest := -1
+		for _, p := range s.opened {
+			if p.Title == "" {
+				continue
+			}
+			pos := strings.LastIndex(strings.ToLower(plain[:span[0]]), strings.ToLower(p.Title))
+			if pos < 0 || pos < closest {
+				continue
+			}
+			closest = pos
+			matched = false
+			for _, f := range p.Features {
+				if !f.Conflict && f.ReleaseID != "" && f.Raw == value && p.SelectedVariant == "" {
+					matched = true
+				}
+			}
+		}
+		if closest == -1 {
+			for _, excerpts := range s.excerpts {
+				for _, ex := range excerpts {
+					if slices.Contains(specification.FindAllString(ex.Text, -1), value) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+// Preserve reader formatting when the sole assertion is a quotation
+// and the source line names that same visible passage.
+func (s *seenIndex) citedVerbatim(draft string) bool {
+	if len(s.direct) != 1 {
+		return false
+	}
+	h := s.sources[s.direct[0]]
+	if h.Snippet == nil {
+		return false
+	}
+	ids := map[string]bool{h.ID: true, h.DocumentID: true}
+	for _, id := range s.products {
+		ids[id] = true
+	}
+	body, citation, _ := strings.Cut(projectPlainAnswer(draft, ids), "\n\n")
+	body = strings.ReplaceAll(body, "**", "")
+	return strings.TrimSpace(body) != "" && strings.HasSuffix(strings.ToLower(*h.Snippet), strings.ToLower(body)) &&
+		(citation == "" || h.Title != "" && citation == "- Source: "+h.Title+".")
+}
+
 // Escape marker delimiters in untrusted source data before adding references
 // ourselves. Never allow a quoted passage to mint its own card.
 func literal(s string) string { return strings.NewReplacer("[", "［", "]", "］").Replace(s) }
@@ -220,24 +310,32 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 	malformed := strings.Contains(draft, `"evidence_sections"`) && !private
 	// Ordinary answers retain the established marker and caller formatting path.
 	// Ambiguous retrieval must not fall through to unverified free-form prose.
-	if !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && len(s.direct) == 0 && !(e.clipped && strings.Contains(draft, "[[")) {
+	if !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && (len(s.direct) == 0 || !structured && s.citedVerbatim(draft)) && !(e.clipped && strings.Contains(draft, "[[")) && !s.unsupportedSpec(draft) {
 		return draft
 	}
 	var lines []string
 	cited := map[string]bool{}
-	rejected := 0
+	rejected, proposedProducts, acceptedProducts := 0, 0, 0
+	docs := map[string]bool{}
 	add := func(a assertion) {
+		if a.Product != "" {
+			proposedProducts++
+		}
 		d := s.verify(a)
 		if d.state != supported && d.state != corroborated {
 			rejected++
 			slog.DebugContext(ctx, "unsupported claim", "reason", d.state)
 			return
 		}
+		if d.product != "" {
+			acceptedProducts++
+		}
 		line := literal(d.text)
 		if structured && d.product != "" {
 			line += " [[" + d.product + "]]"
 		}
 		for _, id := range d.passages {
+			docs[s.sources[id].DocumentID] = true
 			cited[id] = true
 			if structured {
 				line += " [[" + id + "]]"
@@ -260,6 +358,7 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 		}
 	}
 	clarify := len(lines) == 0 || p.Clarify || len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
+	insufficient := len(lines) == 0
 	if clarify {
 		question := "Which item or context do you mean?"
 		if len(lines) == 0 {
@@ -270,10 +369,17 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 		}
 		lines = append(lines, question)
 	}
-	slog.DebugContext(ctx, "answer evidence", "proposed", len(p.Sections), "rejected", rejected, "direct", len(s.direct), "clarification", clarify)
+	slog.DebugContext(ctx, "answer evidence", "proposed", len(p.Sections), "rejected", rejected, "direct", len(s.direct), "clarification", clarify, "insufficient", insufficient, "distinct_documents", len(docs), "proposed_products", proposedProducts, "supported_products", acceptedProducts, "rejected_products", proposedProducts-acceptedProducts)
 	result := strings.Join(lines, "\n\n")
-	if !private && json.Valid([]byte(draft)) {
-		b, _ := json.Marshal(map[string]string{"answer": result})
+	if e.jsonOutput || !private && json.Valid([]byte(draft)) {
+		key := "answer"
+		var shape map[string]string
+		if !private && !malformed && json.Unmarshal([]byte(draft), &shape) == nil && len(shape) == 1 {
+			for k := range shape {
+				key = k
+			}
+		}
+		b, _ := json.Marshal(map[string]string{key: result})
 		return string(b)
 	}
 	return result

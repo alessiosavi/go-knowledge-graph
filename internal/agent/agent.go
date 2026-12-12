@@ -344,6 +344,15 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	answer := answerMode(ctx)
 	ctx = s.evidenceContext(ctx, ask.Question, answer)
 	turn := s.chatRequest(ask.Generation, nil)
+	instructions := ask.instructions
+	if answer != nil && answer.responses != nil {
+		instructions = answer.responses.instructions
+	}
+	evidenceFor(ctx).jsonOutput = slices.Contains(terms(instructions), "json")
+	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+		settings, _ := json.Marshal(GenerationSettings{Temperature: &turn.Temperature, TopP: turn.TopP, TopK: turn.TopK, ReasoningEffort: turn.ReasoningEffort})
+		slog.DebugContext(ctx, "agent generation", "model", turn.Model, "settings", string(settings), "max_tokens", turn.MaxTokens, "structured", answer != nil)
+	}
 	_, names := s.store.(search.ProductNames)
 	turn.Tools, turn.ToolChoice = toolDefs(names), "auto"
 	var transcript toolTranscript

@@ -60,7 +60,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		}
 	}
 	for _, h := range base[:min(len(base), 5)] {
-		if !opt.contextual || h.Direct {
+		if !opt.contextual || h.Direct || h.tier == 4 {
 			request.Passages = append(request.Passages, h.ID)
 		}
 	}

@@ -289,3 +289,36 @@ func TestMultiHopClaimRequiresEveryEdge(t *testing.T) {
 		}
 	}
 }
+
+func TestVisibleEvidenceInNaturalQuestions(t *testing.T) {
+	for _, tc := range []struct {
+		q, draft string
+		want     string
+		format   bool
+	}{
+		{"Cosa significa anello rosso?", "1:5 ISO 25", "mandrino", false},
+		{"Cosa significa anello rosso?", `{"result":"1:5 ISO 25"}`, "micromotore", true},
+		{"Cosa significa anello rosso?", `{"evidence_sections":[{"kind":"excerpt","sources":["chunk-b"]}]}`, "mandrino", true},
+	} {
+		s, stub := newAnswerHTTPServer(t, terminologyStore(), 3, toolCallReply("find", "search", lampSearch), contentReply(tc.draft))
+		r := AskRequest{Question: tc.q, Domain: "catalog"}
+		if tc.format {
+			r.instructions = "Use JSON."
+		}
+		out, err := s.Ask(t.Context(), r)
+		stub.srv.Close()
+		if err != nil || !strings.Contains(out.Answer, tc.want) || strings.Contains(out.Answer, "1:5") || tc.format != json.Valid([]byte(out.Answer)) {
+			t.Fatal(tc, err, out.Answer)
+		}
+	}
+}
+func TestLegacySpecificationNeedsMatchingProduct(t *testing.T) {
+	for _, claim := range []string{"Lamp A [[a]] weighs 120 kg.", "Lamp B [[b]] weighs 120 g.", "Lamp A [[a]] weighs 220 g."} {
+		s, _ := newAnswerTestServer(t, answerJourneyProductDetailsStore(), 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"first", "get_product", `{"id":"a"}`}, scriptedCall{"second", "get_product", `{"id":"b"}`}), contentReply(claim))
+		s.cfg.Agent.AnswerEnabled = true
+		r := performAnswerJourney(t, s, `{"question":"Compare lamps","domain":"catalog"}`)
+		if len(r.Products) != 0 || !strings.Contains(r.Summary, "?") {
+			t.Fatal(claim, r.Summary)
+		}
+	}
+}

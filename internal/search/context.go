@@ -186,8 +186,25 @@ func matchExpression(text string, q []string) (tier, coverage, center int) {
 	} else {
 		tier = 1
 	}
-	if coverage < len(wanted) && coverage*2 < len(q) {
-		return
+	// A natural question can contain the expression inside a longer
+	// sentence. A shared pair is useful for quoting, never for inferring
+	// a product or a relationship. Keep exact whole expressions first.
+	if len(q) >= 4 && len(q) <= 64 {
+		for i := 1; i < len(words); i++ {
+			if len(words[i-1]) < 3 || len(words[i]) < 3 {
+				continue
+			}
+			for j := 1; j < len(q); j++ {
+				if words[i-1] == q[j-1] && words[i] == q[j] {
+					tier = 4
+					center = (positions[i-1] + positions[i]) / 2
+					break
+				}
+			}
+			if tier == 4 {
+				break
+			}
+		}
 	}
 	for i, w := range words {
 		if w != q[0] {
@@ -203,13 +220,20 @@ func matchExpression(text string, q []string) (tier, coverage, center int) {
 		if next == len(q) {
 			center = (positions[i] + positions[j-1]) / 2
 			if j-i == len(q) {
-				tier = 4
+				tier = 5
 				return
 			}
-			tier = 3
+			tier = max(tier, 3)
 		}
 	}
 	return
+}
+
+// DirectContext rechecks the visible excerpt after fitting. A bare
+// repetition of the question adds no explanatory context.
+func DirectContext(text string, query []string) bool {
+	tier, _, _ := matchExpression(text, query)
+	return tier == 5 && len(normalized(text)) > len(query) || tier == 4 && len(normalized(text)) > 2
 }
 
 // Phrase rank precedes fused rank. Prefer a new document within the same
@@ -224,7 +248,7 @@ func contextualHits(hits []Hit, rows map[string]graph.ChunkSearchRow, q string, 
 		}
 		tier, coverage, center := matchExpression(text, query)
 		h.tier, h.coverage = tier, coverage
-		h.Direct = tier == 4
+		h.Direct = tier == 5
 		h.Snippet = graph.ExcerptWindow(text, center, 512)
 		ranked = append(ranked, h)
 	}

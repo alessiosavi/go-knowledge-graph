@@ -223,6 +223,18 @@ func (s *seenIndex) record(tool string, result any) {
 							pending.span = hit.NameSpan
 						}
 						pending.ambiguous = pending.ambiguous || hit.Ambiguous
+						if prior, ok := s.opened[hit.ProductID]; ok {
+							pending.opened = []nameDetail{{"get_product", prior}}
+							pending.corroborated = pending.corroborated || s.supportsName(pending.span, prior.Product)
+						}
+						for _, links := range s.links {
+							for _, link := range links {
+								if link.ProductID == hit.ProductID && !link.OutsideReturnedText && slices.Contains(link.Via, "code") {
+									pending.corroborated = true
+								}
+							}
+						}
+						s.addProduct(hit.ID, hit.ProductID)
 					}
 					continue
 				}
@@ -294,8 +306,11 @@ func (s *seenIndex) record(tool string, result any) {
 func (s *seenIndex) supportsName(span string, p graph.Product) bool {
 	context := graph.ProductSearchTokens(graph.FoldProductSearchText(strings.Join([]string{p.Brand, p.Category, p.Subcategory}, " ")))
 	terms := strings.Fields(span)
+	if !containsWords(s.question, terms) {
+		return false
+	}
 	for _, w := range s.question {
-		if utf8.RuneCountInString(w) >= 4 && !graph.IsProductSearchStopword(w) && !slices.Contains(terms, w) && slices.Contains(context, w) {
+		if utf8.RuneCountInString(w) >= 4 && !slices.Contains(terms, w) && slices.Contains(context, w) {
 			return true
 		}
 	}

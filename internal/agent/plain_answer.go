@@ -67,7 +67,7 @@ func recordPlainIDs(value any, ids map[string]bool) {
 						}
 					}
 				}
-			case "hits", "products", "product", "pages", "variants", "mentions", "chunks",
+			case "hits", "suggestions", "catalogue", "context", "entities", "products", "product", "pages", "variants", "mentions", "chunks",
 				"documents", "nodes", "edges", "facts", "together", "other", "candidates", "rows", "meta":
 				recordPlainIDs(child, ids)
 			}

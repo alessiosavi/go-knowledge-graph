@@ -79,7 +79,7 @@ func (out *searchOut) suggest(query string, candidates []graph.ProductSuggestion
 			continue
 		}
 		for _, candidate := range candidates {
-			if candidate.Product.ID == h.ID && h.Match == "meaning" {
+			if candidate.Product.ID == h.ID && (h.Match == "meaning" || !containsWords(terms(query), terms(candidate.Product.Title))) {
 				out.Hits[i].NameSpan = candidate.Span
 				out.Hits[i].NameReason = candidate.Match
 				out.Hits[i].Ambiguous = true
