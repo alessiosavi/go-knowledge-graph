@@ -65,6 +65,7 @@ func runEvalSettings(args []string, stdout, stderr io.Writer) int {
 			"verify_floor": cfg.Judge.VerifyFloor, "sample_pct": cfg.Judge.SamplePct,
 		},
 		"facts": map[string]any{
+			"evidence_mode":        cfg.Facts.EvidenceMode,
 			"require_confirmation": cfg.Facts.RequireConfirmation, "allow_unverified_reads": cfg.Facts.AllowUnverifiedReads,
 		},
 		"ingest": map[string]any{"store_floor": cfg.Ingest.StoreFloor, "assert_floor": cfg.Ingest.AssertFloor},
