@@ -2,10 +2,12 @@ package graph
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -217,6 +219,78 @@ func TestNameReplay(t *testing.T) {
 		t.Logf("%s %+v", k, v)
 		if v.Lost > 0 {
 			t.Errorf("%s lost labelled fits", k)
+		}
+	}
+}
+
+// Product questions are scored using only the shuffled observed records.
+// The independent answers are consulted after candidate selection.
+func TestIndependentCatalogueHoldout(t *testing.T) {
+	type trial struct {
+		ID                           int
+		Group, Query, Domain, Answer string
+		Sources                      []string
+		Gold                         []int
+	}
+	rows := replayRows[trial](t, "../../eval/retrieval/evidence", "questions.jsonl")
+	var index ProductLinkIndex
+	budget := productLinkBudget{maxRows: 1000}
+	for _, q := range rows {
+		if q.Group != "ordinary" && q.Group != "approx" {
+			continue
+		}
+		for j, source := range q.Sources {
+			fields := strings.Split(source, " — ")
+			p := Product{ID: fmt.Sprintf("%d-%d", q.ID, j), Domain: q.Domain, Title: fields[0]}
+			p.Category, p.Brand, _ = strings.Cut(fields[1], " (")
+			p.Brand = strings.TrimSuffix(p.Brand, ")")
+			index.addProductSearchRow(p, &budget)
+		}
+	}
+	index.postings = titlePostings(t.Context(), index.searchRows, 16<<20)
+	index.discovery = buildNameIndexes(t.Context(), index.searchRows, true, 32<<20)
+	type metrics struct{ N, Base, Available, Proposed, Supported, Rejected int }
+	for _, group := range []string{"ordinary", "approx"} {
+		var m metrics
+		for _, q := range rows {
+			if q.Group != group {
+				continue
+			}
+			m.N++
+			d, err := index.discover(t.Context(), q.Query, q.Domain, 20)
+			if err != nil || d.Partial {
+				t.Fatal(q.ID, err, d.Partial)
+			}
+			ids := []string{}
+			for _, h := range d.Base[:min(3, len(d.Base))] {
+				if h.Product.Domain != q.Domain {
+					t.Fatal("cross-domain title")
+				}
+				ids = append(ids, h.Product.ID)
+			}
+			gold := fmt.Sprintf("%d-%d", q.ID, q.Gold[0])
+			if slices.Contains(ids, gold) {
+				m.Base++
+			}
+			if candidate, ok := AdditionalName(q.Query, d.Names, ids); ok {
+				if candidate.Product.Domain != q.Domain {
+					t.Fatal("cross-domain suggestion")
+				}
+				m.Proposed++
+				ids = append(ids, candidate.Product.ID)
+				if candidate.Product.ID == gold {
+					m.Supported++
+				} else {
+					m.Rejected++
+				}
+			}
+			if slices.Contains(ids, gold) {
+				m.Available++
+			}
+		}
+		t.Logf("%s %+v", group, m)
+		if m.N != 100 || m.Available < m.Base || group == "ordinary" && m.Base != 100 {
+			t.Fatal(group, m)
 		}
 	}
 }
