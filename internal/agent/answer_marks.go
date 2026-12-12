@@ -215,30 +215,46 @@ func recoverResponseMarkerGroup(group string, seen *seenIndex) []markCitation {
 }
 
 func recoverResponseMarker(token string, seen *seenIndex) markCitation {
-	for {
+	const (
+		maxMarkerBytes = 512
+		maxPrefixCuts  = 4
+	)
+	if len(token) > maxMarkerBytes {
+		return markCitation{}
+	}
+	var strippedStores [maxPrefixCuts]string
+	for cut := range strippedStores {
 		prefix, suffix, found := strings.Cut(token, ":")
 		if !found {
-			return markCitation{}
+			break
 		}
 		token = strings.TrimSpace(suffix)
-		if product, ok := seen.graphProducts[token]; ok {
-			prefix = strings.TrimSpace(prefix)
+		prefix = strings.TrimSpace(prefix)
+		if _, isStore := seen.productStores[prefix]; isStore {
+			strippedStores[cut] = prefix
+		}
+		product := seen.graphProducts[token]
+		if product == "" {
+			if id, ok := seen.Product(token); ok && id == token {
+				if _, err := productobs.ProductStoreFromID(id); err == nil {
+					product = id
+				}
+			}
+		}
+		if product != "" {
 			store, _, _ := strings.Cut(product, ":")
-			if _, isStore := seen.productStores[prefix]; isStore && prefix != store {
-				return markCitation{}
+			for _, strippedStore := range strippedStores[:cut+1] {
+				if strippedStore != "" && strippedStore != store {
+					return markCitation{}
+				}
 			}
 			return markCitation{productID: product}
-		}
-		if product, ok := seen.Product(token); ok {
-			ownerStore, _, _ := strings.Cut(product, ":")
-			if store, err := productobs.ProductStoreFromID(token); err == nil && store == ownerStore {
-				return markCitation{productID: product}
-			}
 		}
 		if seen.Chunk(token) {
 			return markCitation{chunkID: token}
 		}
 	}
+	return markCitation{}
 }
 
 func validResponseMarkerGroup(tokens iter.Seq[string]) bool {
