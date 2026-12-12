@@ -631,6 +631,7 @@ func TestFindProductsIdentifierEvidence(t *testing.T) {
 		want             bool
 	}{
 		{"released code", "AB12345", "code", true},
+		{"sentence punctuation", "AB12345", "code", true},
 		{"spacing and case", "ab 12345", "code", true},
 		{"wrong suffix", "AB123456", "code", false},
 		{"prefix", "AB1234", "code", false},
@@ -682,7 +683,10 @@ func TestFindProductsIdentifierEvidence(t *testing.T) {
 					s.store = &faultStore{st, func(context.Context, string) ([]graph.ChunkSearchRow, error) { return nil, errors.New("rate limited") }}
 				}
 				var text string
-				const question = "What is the weight of SKU AB12345?"
+				question := "What is the weight of SKU AB12345?"
+				if tc.name == "sentence punctuation" {
+					question = "The SKU is AB12345. How heavy is it?"
+				}
 				if structured {
 					r := performAnswerJourney(t, s, answerJSON(t, AnswerRequest{Domain: "catalog", Question: question}))
 					if (len(r.Products) == 1) != tc.want {
@@ -721,5 +725,31 @@ func TestFindProductsMeaningSharesEvidence(t *testing.T) {
 	stub.srv.Close()
 	if len(r.Products) != 0 || len(r.Passages) != 2 || st.chunkRead.Load() != 1 || emb.calls.Load() != 1 || !st.textSearchCalled.Load() {
 		t.Fatal(r.Summary, len(r.Products), len(r.Passages), st.chunkRead.Load(), emb.calls.Load())
+	}
+}
+
+func TestInvalidProductSearchDoesNotWaitForPassages(t *testing.T) {
+	unblock := make(chan struct{})
+	st := &faultStore{answerHTTPStore: answerJourneyStore()}
+	st.read = func(ctx context.Context, _ string) ([]graph.ChunkSearchRow, error) {
+		select {
+		case <-ctx.Done():
+			t.Error("argument error waited for passage deadline")
+		case <-unblock:
+		}
+		return nil, nil
+	}
+	s := &Server{store: st}
+	var obs EvalObservation
+	ctx := s.evidenceContext(WithEvalObservation(withDomain(t.Context(), "catalog"), &obs), "Lamp A", nil)
+	_, err := s.toolFindProducts(ctx, json.RawMessage(`{"query":"Lamp A","feature":"invalid"}`))
+	close(unblock)
+	if err == nil || len(obs.SearchLegs) != 0 {
+		t.Fatal(err, len(obs.SearchLegs))
+	}
+	e := evidenceFor(ctx)
+	e.coordinator.Start("Lamp A", "Lamp A", graph.DateWindow{})()
+	if len(obs.SearchLegs) != 0 {
+		t.Fatal("late observations were published for an invalid search")
 	}
 }

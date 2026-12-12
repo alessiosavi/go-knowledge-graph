@@ -196,12 +196,9 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 	if args.Name != nil {
 		return nil, argerr.New("use search with kind product for catalogue names")
 	}
-	budget := agentResultBudget
 	finish := func() productContext { return productContext{} }
 	if e := evidenceFor(ctx); e != nil && !e.searchPlanned {
 		finish = e.startProductContext(ctx)
-		// Respect the store's cursor when reserving passage and JSON space.
-		budget -= passageBytes + 64
 	}
 	if query := args.MeaningQuery(); query != "" {
 		embedder := s.emb
@@ -209,14 +206,13 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 			embedder = e.coordinator.Embedding(query)
 		}
 		out, err := search.FindProductsQuery(ctx, s.store, embedder, s.cfg.ProductText, args)
-		evidence := finish()
 		if errors.Is(err, graph.ErrProductReadInput) {
 			err = argerr.Wrap(err)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return fitProductQueryResult(meaningProductsOut{out, evidence})
+		return fitProductQueryResult(meaningProductsOut{out, finish()})
 	}
 	limit := productSearchDefaultLimit
 	if args.Limit != nil && *args.Limit > 0 {
@@ -224,12 +220,22 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 	}
 	args.Limit = &limit
 	page, err := s.store.FindProductPage(ctx, args)
-	evidence := finish()
 	if errors.Is(err, graph.ErrProductReadInput) {
 		return nil, argerr.Wrap(err)
 	}
 	if err != nil {
 		return nil, err
+	}
+	evidence := finish()
+	// Charge only fields actually added to the result. The enclosing
+	// braces are shared, and a non-empty supplement adds one comma.
+	budget := agentResultBudget
+	if len(evidence.Context) != 0 || evidence.Incomplete {
+		frame, err := json.Marshal(evidence)
+		if err != nil {
+			return nil, err
+		}
+		budget -= len(frame) - 1
 	}
 	out, err := page(budget)
 	return featureProductsOut{out, evidence, args.Cursor != ""}, err

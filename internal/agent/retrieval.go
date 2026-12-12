@@ -123,9 +123,19 @@ type productContext struct {
 
 func (e *requestEvidence) startProductContext(ctx context.Context) func() productContext {
 	q := e.resolved()
+	// A rejected catalogue call must return immediately. Keep any
+	// concurrent observations private until the result is actually joined.
+	observer := evalObservation(ctx)
+	var local EvalObservation
+	if observer != nil {
+		ctx = WithEvalObservation(ctx, &local)
+	}
 	wait := e.coordinator.Start(q, q, graph.DateWindow{}, evalSearchOptions(ctx, nil)...)
 	return func() productContext {
 		main := wait()
+		if observer != nil {
+			observer.SearchLegs = append(observer.SearchLegs, local.SearchLegs...)
+		}
 		var out searchOut
 		out.addContext(main.Passages)
 		return productContext{Context: out.Context, independent: true, Incomplete: main.Incomplete}

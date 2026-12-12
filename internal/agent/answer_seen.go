@@ -214,6 +214,11 @@ func (s *seenIndex) matchesIdentifier(features []graph.ProductEvidence) bool {
 		if keys[productobs.Fold("code", m.Text)] {
 			return true
 		}
+		// MatchCodes includes a sentence-ending period in the window.
+		// Only strip that terminal mark, never internal code punctuation.
+		if text, ok := strings.CutSuffix(m.Text, "."); ok && keys[productobs.Fold("code", text)] {
+			return true
+		}
 	}
 	return false
 }
