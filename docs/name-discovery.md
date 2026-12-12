@@ -56,3 +56,6 @@ Run `TestNameIndexComparison` separately with `GKG_SCALE` set to 1, 10 and 100.
 The replay excludes generated matches and development product IDs. It measures
 candidate availability, including the first three ordinary results plus one
 suggestion. It cannot measure final answer quality.
+
+See the [grounded retrieval measurements](grounded-retrieval.md) for the
+paired comparison, supported selections and scale limits.
