@@ -48,6 +48,7 @@ func TestNameReplay(t *testing.T) {
 		index.addProductSearchRow(p, &budget)
 	}
 	start := time.Now()
+	index.postings = titlePostings(t.Context(), index.searchRows, 16<<20)
 	index.discovery = buildNameIndexes(t.Context(), index.searchRows, lex, 32<<20)
 	if index.discovery == nil || index.searchOff {
 		t.Fatal("index capped")
@@ -136,6 +137,9 @@ func TestNameReplay(t *testing.T) {
 	}
 	slices.Sort(latency)
 	t.Logf("n=%d hit1 %d -> %d hit3 %d -> %d lost1 %d lost3 %d exactLost %d partial %d p50 %s p95 %s p99 %s", n, old1, new1, old3, new3, lost1, lost3, exactLost, partial, latency[n/2], latency[n*95/100], latency[n*99/100])
+	if new1*100 < n*84 || new3*100 < n*89 || exactLost > 0 || lost3 > 0 || partial > 0 || latency[n*95/100] >= 200*time.Millisecond {
+		t.Error("name replay missed a quality, coverage or latency gate")
+	}
 	type stats struct{ N, Changed, Lost, Gained int }
 	byKind := map[string]stats{}
 	for _, r := range replayRows[query](t, dir, "logq.jsonl") {
@@ -181,5 +185,8 @@ func TestNameReplay(t *testing.T) {
 	}
 	for k, v := range byKind {
 		t.Logf("%s %+v", k, v)
+		if v.Lost > v.Gained {
+			t.Errorf("%s lost labelled fits", k)
+		}
 	}
 }

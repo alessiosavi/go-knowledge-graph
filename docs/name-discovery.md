@@ -61,5 +61,5 @@ filename, `GKG_REPLAY_WORD_LISTS` to the dictionary paths and `GKG_REPLAY_LOCALE
 to the serving locale. The replay compares title plus frozen meaning hits with
 the new interleaving. Timing excludes remote embedding and graph reads.
 The replay excludes generated matches and any test query sharing a development
-gold ID. Treat it as development data once used for tuning. Use a fresh,
+gold ID. Treat it as development data once used for tuning. The regression check requires 84% Hit@1, 89% Hit@3, no exact or top-three losses, no net loss of labelled fits per surface, full index coverage and local p95 under 200 ms. Use a fresh,
 independently labelled catalogue before enabling a new language.
