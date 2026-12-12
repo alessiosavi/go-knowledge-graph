@@ -48,8 +48,8 @@ and external clients still require their own grounding checks.
 Entity text search uses the same spelling rules and exact aliases when word
 lists are configured. It rechecks proposed labels against live entities within
 the resolved scope. The one-minute cache admits at most 16,000 labels across
-the graph and skips labels over 256 bytes. Large graphs or a failed build fall
-back to the text index with a 30-second retry interval. Edits to aliases may
+the graph and skips labels over 256 bytes. Oversized graphs and store errors fall back to the text index with a
+30-second retry interval. Cancelled reads can retry immediately. Edits to aliases may
 take a minute to appear. The extra read budget is 150 ms.
 
 ## Reproduction
