@@ -3,6 +3,8 @@ package agent
 import (
 	"maps"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
@@ -31,7 +33,14 @@ type Link struct {
 	Kind                string
 }
 
+type nameEvidence struct {
+	span                            string
+	ambiguous, opened, corroborated bool
+}
+
 type seenIndex struct {
+	question         []string
+	pending          map[string]*nameEvidence
 	products         map[string]string
 	graphProducts    map[string]string
 	productStores    map[string]struct{}
@@ -44,6 +53,7 @@ type seenIndex struct {
 
 func newSeenIndex() *seenIndex {
 	return &seenIndex{
+		pending:       make(map[string]*nameEvidence),
 		products:      make(map[string]string),
 		graphProducts: make(map[string]string),
 		productStores: make(map[string]struct{}),
@@ -77,6 +87,12 @@ func (s *seenIndex) KnownIDs() []string {
 func (s *seenIndex) addProduct(id, productID string) {
 	if productID == "" {
 		return
+	}
+	if p := s.pending[productID]; p != nil {
+		if !p.opened || p.ambiguous && !p.corroborated {
+			return
+		}
+		delete(s.pending, productID)
 	}
 	if s.observedProducts != nil {
 		s.observedProducts[productID] = struct{}{}
@@ -152,6 +168,40 @@ func (s *seenIndex) record(tool string, result any) {
 		for _, hit := range out.Hits {
 			switch hit.Kind {
 			case "product":
+				if hit.Match == "name" {
+					// A suggestion alone must never enter graph ID, variant, prefix
+					// recovery, or persisted conversation evidence maps.
+					if hit.ProductID != "" {
+						// A prior meaning result or a replayed card is not independent
+						// confirmation of the user's intended interpretation.
+						if hit.Ambiguous {
+							for token, id := range s.products {
+								if id == hit.ProductID {
+									delete(s.products, token)
+								}
+							}
+							for token, id := range s.graphProducts {
+								if id == hit.ProductID {
+									delete(s.graphProducts, token)
+								}
+							}
+							delete(s.observedProducts, hit.ProductID)
+						}
+						if _, known := s.products[hit.ProductID]; known {
+							continue
+						}
+						pending := s.pending[hit.ProductID]
+						if pending == nil {
+							pending = &nameEvidence{}
+							s.pending[hit.ProductID] = pending
+						}
+						if hit.Ambiguous || !pending.ambiguous {
+							pending.span = hit.NameSpan
+						}
+						pending.ambiguous = pending.ambiguous || hit.Ambiguous
+					}
+					continue
+				}
 				s.addProduct(hit.ID, hit.ProductID)
 				if hit.Key != nil && hit.Excerpt != nil {
 					s.addProductText(hit.ProductID, answerCardText{
@@ -185,7 +235,14 @@ func (s *seenIndex) record(tool string, result any) {
 			}
 		}
 	case productDetailOut:
+		if p := s.pending[out.ProductID]; p != nil {
+			p.opened = true
+			p.corroborated = p.corroborated || s.supportsName(p.span, out.Product)
+		}
 		s.addProduct(out.ID, out.ProductID)
+		if s.pending[out.ProductID] != nil {
+			return
+		}
 		addVariant := func(id string) {
 			if id != "" {
 				s.products[id] = out.ProductID
@@ -219,9 +276,28 @@ func (s *seenIndex) record(tool string, result any) {
 				continue
 			}
 			for _, product := range *chunk.Products {
+				if p := s.pending[product.ProductID]; p != nil && !product.OutsideReturnedText && slices.Contains(product.Via, "code") {
+					p.corroborated = true
+				}
 				s.addProduct(product.ID, product.ProductID)
+				if s.pending[product.ProductID] != nil {
+					continue
+				}
 				s.addLink(chunk.ID, Link{ProductID: product.ProductID, Via: product.Via, OutsideReturnedText: product.OutsideReturnedText})
 			}
 		}
 	}
+}
+
+// Compare against the user's words, never a model-generated reformulation.
+// Only an independent brand or category token can disambiguate the span.
+func (s *seenIndex) supportsName(span string, p graph.Product) bool {
+	context := graph.ProductSearchTokens(graph.FoldProductSearchText(strings.Join([]string{p.Brand, p.Category, p.Subcategory}, " ")))
+	terms := strings.Fields(span)
+	for _, w := range s.question {
+		if utf8.RuneCountInString(w) >= 4 && !graph.IsProductSearchStopword(w) && !slices.Contains(terms, w) && slices.Contains(context, w) {
+			return true
+		}
+	}
+	return false
 }

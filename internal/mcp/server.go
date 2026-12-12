@@ -323,7 +323,7 @@ func registerTools(s *Server) {
 	}, s.handleGetProduct)
 	addReadTool(s, &mcpgo.Tool{
 		Name:         "find_products",
-		Description:  graph.ProductSearchDescription + " Pages over 256 KiB are returned only in structuredContent, with empty text content.",
+		Description:  graph.ProductSearchDescription + " For catalogue discovery pass name with only domain and limit. Verify spelling suggestions before citing. Pages over 256 KiB are returned only in structuredContent, with empty text content.",
 		InputSchema:  findProductsInputSchema(),
 		OutputSchema: findProductsOutputSchema(),
 	}, s.handleFindProducts)

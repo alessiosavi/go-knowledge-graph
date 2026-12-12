@@ -41,6 +41,7 @@ type ProductLinkIndex struct {
 	products    map[string]Product // display metadata shared by the index legs
 	productsOff bool
 
+	discovery  map[string]*nameIndex
 	searchRows []searchableProduct
 	searchOff  bool
 	names      productNameIndex

@@ -32,6 +32,9 @@ type searchHitOut struct {
 	ProductID  string   `json:"product_id,omitempty"`
 	Brand      string   `json:"brand,omitempty"`
 
+	NameReason    string  `json:"name_reason,omitempty"`
+	NameSpan      string  `json:"name_span,omitempty"`
+	Ambiguous     bool    `json:"ambiguous,omitempty"`
 	Match         string  `json:"match,omitempty"`
 	Key           *string `json:"key,omitempty"`
 	Checked       *bool   `json:"checked,omitempty"`
@@ -44,6 +47,8 @@ type searchHitOut struct {
 }
 
 type searchOut struct {
+	NameGuidance     string         `json:"name_guidance,omitempty"`
+	NamesPartial     bool           `json:"names_partial,omitempty"`
 	Hits             []searchHitOut `json:"hits"`
 	ProductsError    string         `json:"products_error,omitempty"`
 	MeaningError     string         `json:"meaning_error,omitempty"`
@@ -487,10 +492,21 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
 			defer cancel()
 		}
-		out.Hits, out.ProductsError = s.searchProductHits(ctx, out.Hits, args.Query, domain, productLimit)
+		discovery, issue := s.searchProductHits(ctx, args.Query, domain, productLimit)
+		out.ProductsError = issue
+		out.NamesPartial = discovery.Partial
+		for _, h := range discovery.Base {
+			hit := productSuggestionHit(h)
+			if hit.Match != "code" {
+				hit.Match = ""
+			}
+			out.Hits = append(out.Hits, hit)
+		}
 		if meaningEnabled {
 			for i := range out.Hits {
-				out.Hits[i].Match = "title"
+				if out.Hits[i].Match == "" {
+					out.Hits[i].Match = "title"
+				}
 			}
 			if searchMeaning && len(out.Hits) < productLimit {
 				out.MeaningError = availability
@@ -503,6 +519,9 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
 				}
 			}
+		}
+		if len(discovery.Names) > 0 {
+			out.mergeNames(discovery, productLimit)
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err

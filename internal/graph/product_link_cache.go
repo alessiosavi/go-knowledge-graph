@@ -257,6 +257,7 @@ func (s *Store) buildProductLinkSnapshotWithLimit(ctx context.Context, codeLimit
 			return productLinkSnapshot{}, err
 		}
 	}
+	index.discovery = buildNameIndexes(ctx, index.searchRows, s.vocabulary, 32<<20)
 	slog.DebugContext(ctx, "built product link index", "page_ambiguous", index.pageAmbiguous)
 	if index.codeErr != nil || index.urlOff || index.pageOff || index.productsOff || index.searchOff {
 		slog.WarnContext(ctx, "product link index cap reached",

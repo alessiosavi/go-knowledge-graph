@@ -30,6 +30,8 @@ type Store struct {
 	chunkInputRevision  uint64 // guarded by mu
 	writeLockWait       func(time.Duration)
 	productLinks        productLinkCache
+	entityNames         entityNameCache
+	vocabulary          *nameVocabulary
 	productTextFloor    float64
 	productTextCoverage productTextCoverageCache
 	chunkVectors        chunkVectorRuntime
@@ -45,6 +47,10 @@ func (s *Store) SetWriteLockWaitObserver(observe func(time.Duration)) {
 // Open connects to Memgraph over Bolt and verifies connectivity and
 // credentials before returning, so misconfiguration fails fast at startup.
 func Open(ctx context.Context, cfg config.Config) (*Store, error) {
+	vocabulary, err := loadNameVocabulary(cfg.Discovery.WordLists, cfg.Discovery.Locale)
+	if err != nil {
+		return nil, fmt.Errorf("graph: load name vocabulary: %w", err)
+	}
 	auth := neo4j.NoAuth()
 	if cfg.Memgraph.User != "" || cfg.Memgraph.Password != "" {
 		auth = neo4j.BasicAuth(cfg.Memgraph.User, cfg.Memgraph.Password, "")
@@ -61,7 +67,7 @@ func Open(ctx context.Context, cfg config.Config) (*Store, error) {
 		_ = drv.Close(ctx)
 		return nil, fmt.Errorf("graph: connect %s: %w", cfg.Memgraph.URI, err)
 	}
-	return &Store{driver: drv, productTextFloor: cfg.ProductText.SimilarityFloor()}, nil
+	return &Store{driver: drv, vocabulary: vocabulary, productTextFloor: cfg.ProductText.SimilarityFloor()}, nil
 }
 
 // Close releases the driver's resources.
