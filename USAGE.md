@@ -3087,3 +3087,22 @@ other fact edges, candidates, rejected facts and entities removed. The dry-run
 entity count and the report's `entity_removed` flag indicate that every
 mention of the entity across the graph is selected for removal. Apply counts
 entities actually collected after all their relationships are gone.
+
+### Replay frozen product and entity rankings offline
+
+Run `gkg eval-retrieval names FILE.jsonl`. Each row records a pair of rankings
+at the same serving cutoff. Use separate slices for query variants and cutoffs.
+For example,
+
+```json
+{"snapshot":"catalog-v1","id":"q1","kind":"product","slice":"typo-auto3","name":"Lumina","gold":["p1"],"baseline":["p2"],"candidate":["p1","p2"],"cited":["p1"],"latency_us":{"lookup":124}}
+```
+
+Include development rows with `split: "dev"`, supplying their names and gold IDs.
+The scorer rejects overlap with evaluation rows in either order. Use `entity`
+for entity IDs and an empty gold array for fully judged negatives. Keep
+partially labelled logs separate. The CLI reports Hit@1/3/10, MRR and binary
+nDCG@10 over positives, counts of displaced and recovered IDs, new results on
+previously empty negatives, citations outside gold and per-stage latency
+percentiles in microseconds. Cutoffs beyond the supplied list measure only
+returned results. Keep private ranking files outside Git.

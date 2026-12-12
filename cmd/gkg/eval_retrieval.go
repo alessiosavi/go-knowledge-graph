@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,26 @@ import (
 func runEvalRetrieval(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "names":
+			if len(args) != 2 {
+				fmt.Fprintln(stderr, "usage: gkg eval-retrieval names FILE.jsonl")
+				return 2
+			}
+			f, err := os.Open(args[1])
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			defer f.Close()
+			report, err := reteval.ScoreNames(f)
+			if err == nil {
+				err = json.NewEncoder(stdout).Encode(report)
+			}
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
 		case "validate":
 			return runEvalRetrievalValidate(args[1:], stdout, stderr)
 		case "compare":
@@ -30,7 +51,7 @@ func runEvalRetrieval(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("eval-retrieval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: gkg eval-retrieval [options] | validate [options] | compare [options]")
+		fmt.Fprintln(stderr, "usage: gkg eval-retrieval [options] | validate [options] | compare [options] | names FILE.jsonl")
 		fs.PrintDefaults()
 	}
 	questions := fs.String("questions", "", "schema-v1 or schema-v2 question JSON (required)")

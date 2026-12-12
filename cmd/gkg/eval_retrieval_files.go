@@ -24,6 +24,9 @@ func evalLegFlags(fs *flag.FlagSet, legs *map[string]bool) {
 		if !ok || err != nil || name == "" || strings.ContainsAny(name, " \t\r\n") {
 			return errors.New("expected a leg name and boolean")
 		}
+		if name != "chunk_dense" {
+			return fmt.Errorf("unsupported retrieval leg %q", name)
+		}
 		if _, exists := (*legs)[name]; exists {
 			return fmt.Errorf("duplicate leg %q", name)
 		}
