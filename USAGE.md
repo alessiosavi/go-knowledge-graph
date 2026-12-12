@@ -2305,7 +2305,7 @@ gkg products unbind example.test
 
 `products import` takes a complete A1 JSONL snapshot for one bound store and
 the active release. Memgraph's `--query-execution-timeout-sec` must be 0
-(unlimited) or at least 300 seconds. The pinned Memgraph 3.14.0 image defaults
+(unlimited) or at least 300 seconds. The pinned Memgraph 3.15.0 image defaults
 to 600 seconds. The CLI checks the input before writing and replaces all
 products, variants, feature edges, the text projection and the snapshot watermark in
 one transaction. A rejected row refuses the whole snapshot. Limits are

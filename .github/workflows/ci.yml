@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-26.04
     services:
       memgraph:
-        image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
+        image: memgraph/memgraph:3.15.0@sha256:ef5353310857d9f3b7d706b5648dc52dd11d9bd8f0864304ba6ce9e533166ac7
         ports:
           - 7687:7687
     env:
@@ -137,7 +137,7 @@ jobs:
     runs-on: ubuntu-26.04
     services:
       memgraph:
-        image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
+        image: memgraph/memgraph:3.15.0@sha256:ef5353310857d9f3b7d706b5648dc52dd11d9bd8f0864304ba6ce9e533166ac7
         ports:
           - 7687:7687
     env:
