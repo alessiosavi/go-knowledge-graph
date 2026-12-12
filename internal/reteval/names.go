@@ -24,20 +24,35 @@ type NameRow struct {
 	Latency   map[string]int64 `json:"latency_us,omitempty"`
 }
 
-type NameRanking struct{ Hit1, Hit3, Hit10, MRR, NDCG10 float64 }
+type NameRanking struct {
+	Hit1   float64 `json:"hit_1"`
+	Hit3   float64 `json:"hit_3"`
+	Hit10  float64 `json:"hit_10"`
+	MRR    float64 `json:"mrr"`
+	NDCG10 float64 `json:"ndcg_10"`
+}
 type Percentiles struct {
-	N             int
-	P50, P95, P99 int64
+	N   int   `json:"n"`
+	P50 int64 `json:"p50"`
+	P95 int64 `json:"p95"`
+	P99 int64 `json:"p99"`
 }
 type NameGroup struct {
-	N, Negatives, WrongCitations, Lost, Gained, NewIntrusions int
-	Baseline, Candidate                                       NameRanking
-	Latency                                                   map[string]Percentiles
-	samples                                                   map[string][]int64
+	N              int                    `json:"n"`
+	Negatives      int                    `json:"negatives"`
+	WrongCitations int                    `json:"wrong_citations"`
+	Lost           int                    `json:"lost"`
+	Gained         int                    `json:"gained"`
+	NewIntrusions  int                    `json:"new_intrusions"`
+	Baseline       NameRanking            `json:"baseline"`
+	Candidate      NameRanking            `json:"candidate"`
+	Latency        map[string]Percentiles `json:"latency_us"`
+	samples        map[string][]int64
 }
 type NameReport struct {
-	Snapshot string
-	Groups   map[string]*NameGroup
+	Schema   int                   `json:"schema"`
+	Snapshot string                `json:"snapshot"`
+	Groups   map[string]*NameGroup `json:"groups"`
 }
 
 func distinctIDs(ids []string) []string {
@@ -86,7 +101,7 @@ func (s *NameRanking) add(ids, gold []string) {
 
 // ScoreNames scores a frozen JSON stream without access to a graph or model.
 func ScoreNames(input io.Reader) (NameReport, error) {
-	r := NameReport{Groups: map[string]*NameGroup{}}
+	r := NameReport{Schema: 1, Groups: map[string]*NameGroup{}}
 	seen := map[string]bool{}
 	dev := map[[3]string]bool{}
 	dec := json.NewDecoder(input)

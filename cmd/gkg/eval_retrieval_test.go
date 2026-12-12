@@ -304,3 +304,28 @@ func TestEvalRetrievalPartialAgentFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalRetrievalNamesCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "names.jsonl")
+	for _, tc := range []struct {
+		args   []string
+		data   string
+		code   int
+		expect string
+	}{
+		{[]string{path}, `{"snapshot":"s","id":"a","kind":"entity","slice":"x","gold":["e"],"baseline":[],"candidate":["e"]}`, 0, `"hit_1":1`},
+		{[]string{path}, "{", 1, ""},
+		{[]string{path + ".missing"}, "", 1, ""},
+		{nil, "", 2, "usage"},
+		{[]string{"--help"}, "", 0, "usage"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := runEvalRetrieval(append([]string{"names"}, tc.args...), &out, &stderr)
+		if code != tc.code || !strings.Contains(out.String()+stderr.String(), tc.expect) || (out.Len() != 0 && !strings.Contains(out.String(), `"schema":1`)) {
+			t.Fatalf("code %d out %s err %s", code, out.String(), stderr.String())
+		}
+	}
+}

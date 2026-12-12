@@ -23,11 +23,19 @@ func runEvalRetrieval(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "names":
-			if len(args) != 2 {
-				fmt.Fprintln(stderr, "usage: gkg eval-retrieval names FILE.jsonl")
+			fs := flag.NewFlagSet("names", flag.ContinueOnError)
+			fs.SetOutput(stderr)
+			fs.Usage = func() { fmt.Fprintln(stderr, "usage: gkg eval-retrieval names FILE.jsonl") }
+			if err := fs.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+				return 0
+			} else if err != nil {
 				return 2
 			}
-			f, err := os.Open(args[1])
+			if fs.NArg() != 1 {
+				fs.Usage()
+				return 2
+			}
+			f, err := os.Open(fs.Arg(0))
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
