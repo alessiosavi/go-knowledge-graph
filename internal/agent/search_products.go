@@ -275,3 +275,49 @@ func compactSearchProduct(hit searchHitOut, budget int) (searchHitOut, int, erro
 	size, err = searchHitSize(compact)
 	return compact, size, err
 }
+
+func (s *Server) productResults(ctx context.Context, query, domain, kind string, productLimit int, searchMeaning bool, availability string, future *search.QueryEmbedding, out searchOut) (searchOut, error) {
+	if productLimit > 0 {
+		meaningCtx := ctx
+		if future != nil && kind == "product" {
+			var cancel context.CancelFunc
+			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
+			defer cancel()
+		}
+		discovery, issue := s.searchProductHits(ctx, query, domain, productLimit)
+		out.ProductsError = issue
+		out.NamesPartial = discovery.Partial
+		for _, h := range discovery.Base {
+			hit := productSuggestionHit(h)
+			if hit.Match != "code" {
+				hit.Match = ""
+			}
+			out.Hits = append(out.Hits, hit)
+		}
+		if s.cfg.ProductText.Search {
+			for i := range out.Hits {
+				if out.Hits[i].Match == "" {
+					out.Hits[i].Match = "title"
+				}
+			}
+			if searchMeaning && len(out.Hits) < productLimit {
+				out.MeaningError = availability
+				if future != nil {
+					if kind == "auto" {
+						var cancel context.CancelFunc
+						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
+						defer cancel()
+					}
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
+				}
+			}
+		}
+		if len(discovery.Names) > 0 {
+			out.mergeNames(discovery, productLimit)
+		}
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}

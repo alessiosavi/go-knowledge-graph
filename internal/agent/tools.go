@@ -489,47 +489,9 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
-	if productLimit > 0 {
-		meaningCtx := ctx
-		if future != nil && kind == "product" {
-			var cancel context.CancelFunc
-			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
-			defer cancel()
-		}
-		discovery, issue := s.searchProductHits(ctx, args.Query, domain, productLimit)
-		out.ProductsError = issue
-		out.NamesPartial = discovery.Partial
-		for _, h := range discovery.Base {
-			hit := productSuggestionHit(h)
-			if hit.Match != "code" {
-				hit.Match = ""
-			}
-			out.Hits = append(out.Hits, hit)
-		}
-		if meaningEnabled {
-			for i := range out.Hits {
-				if out.Hits[i].Match == "" {
-					out.Hits[i].Match = "title"
-				}
-			}
-			if searchMeaning && len(out.Hits) < productLimit {
-				out.MeaningError = availability
-				if future != nil {
-					if kind == "auto" {
-						var cancel context.CancelFunc
-						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
-						defer cancel()
-					}
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
-				}
-			}
-		}
-		if len(discovery.Names) > 0 {
-			out.mergeNames(discovery, productLimit)
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	out, err = s.productResults(ctx, args.Query, domain, kind, productLimit, searchMeaning, availability, future, out)
+	if err != nil {
+		return nil, err
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
 		slots := limit - len(out.Hits)
