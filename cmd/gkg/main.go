@@ -942,7 +942,7 @@ commands:
       scan done documents for active catalogue identifiers
   products delete-store S
   products unbind S
-  eval-retrieval [validate|compare]  validate gold, measure retrieval, or compare arms
+  eval-retrieval [validate|compare|names]  validate gold, measure retrieval, or compare arms
   domain    list, inspect, evaluate and administer domains through serve
   judge     backfill or audit facts, evaluate judge v2, or run the paired judge eval
   quality   report read-only graph quality metrics and optional private hygiene samples

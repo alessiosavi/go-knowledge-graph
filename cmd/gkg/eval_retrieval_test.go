@@ -304,3 +304,36 @@ func TestEvalRetrievalPartialAgentFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalRetrievalNamesCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "names.jsonl")
+	for _, tc := range []struct {
+		args   []string
+		data   string
+		code   int
+		expect string
+	}{
+		{[]string{path}, `{"snapshot":"s","id":"a","kind":"entity","slice":"x","gold":["e"],"baseline":[],"candidate":["e"]}`, 0, ""},
+		{[]string{path}, "{", 1, ""},
+		{[]string{path + ".missing"}, "", 1, ""},
+		{nil, "", 2, "usage"},
+		{[]string{"--help"}, "", 0, "usage"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := runEvalRetrieval(append([]string{"names"}, tc.args...), &out, &stderr)
+		if code != tc.code {
+			t.Fatalf("exit %d want %d: %s", code, tc.code, stderr.String())
+		}
+		if tc.data != "" && tc.code == 0 {
+			var report reteval.NameReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil || report.Schema != 1 || report.Groups["entity/x"] == nil || report.Groups["entity/x"].Candidate.Hit1 != 1 || stderr.Len() != 0 {
+				t.Fatalf("report %s stderr %s err %v", out.String(), stderr.String(), err)
+			}
+		} else if out.Len() != 0 || stderr.Len() == 0 || !strings.Contains(stderr.String(), tc.expect) {
+			t.Fatalf("code %d out %s err %s", code, out.String(), stderr.String())
+		}
+	}
+}

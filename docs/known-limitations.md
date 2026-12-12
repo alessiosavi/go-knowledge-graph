@@ -30,7 +30,7 @@
   The date window is applied after the cap. More than 1,000 higher-ranked
   matches outside the window in one child can displace an eligible match in
   another child.
-- Scoped entity vector search still over-fetches 5× before filtering by
+- Scoped entity vector search starts at 5× and doubles up to 640 candidates before filtering by
   domain membership, so a parent search can return fewer vector hits than
   requested.
 - Eligibility is evaluated per read. A document redated during a request can
@@ -470,7 +470,7 @@ reported total counts the available associations when either status is set.
 `GET /v1/domains` lists domains with done-document counts, including empty
 domains created through the admin API. Text search scopes inside the v2 index
 using an opaque token and then checks the exact slug before ranking/limiting. Scoped entity vector
-search over-fetches 5× and post-filters; a small domain can return fewer
+search starts at 5×, widens to 640 candidates and post-filters; a small domain can return fewer
 results than the requested limit. Ask scope is enforced on answer tools;
 guarded Cypher is not domain-enforced and relies on the stated prompt scope.
 Name lookup uses indexed `Entity.name_key` and `EntityKey` folding at v4
