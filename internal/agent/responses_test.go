@@ -76,6 +76,7 @@ func TestResponsesValidation(t *testing.T) {
 			}
 		})
 	}
+	checkResponse(t, postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("é", 16<<10)+`"`)))
 	w := postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("a", responseBodyCap)+`"`))
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
 }
@@ -209,18 +210,18 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					}
 				}
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Mark at most 1 distinct products", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers", "Domain scope: catalog.", "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
 				}
-				if got := strings.Contains(prompt, "Write the answer in GitHub-flavoured Markdown"); got != (mode == "append") {
+				if got := strings.Contains(prompt, "GitHub-flavoured Markdown"); got != (mode == "append") {
 					t.Errorf("turn %d default style present = %v", idx, got)
 				}
-				const wantUser = "Conversation so far (reference only)\n\nNew question:\nFind lamps"
+				const wantUser = "Find lamps"
 				if len(msgs) < 2 || msgs[1]["role"] != "user" || msgs[1]["content"] != wantUser ||
 					slices.ContainsFunc(msgs[2:], func(msg map[string]any) bool { return msg["role"] == "user" }) {
-					t.Errorf("turn %d must carry the same single framed user message: %v", idx, msgs)
+					t.Errorf("turn %d must carry the same single user message: %v", idx, msgs)
 				}
 			}
 			if results := answerToolResults(t, stub, 1); len(results) != 2 || !strings.Contains(results["search-1"], lampA) ||

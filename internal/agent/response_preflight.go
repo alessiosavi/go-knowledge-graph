@@ -112,14 +112,11 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 	if s.cfg.Agent.AnswerNamedProducts {
 		in.reference.catalogue, _ = s.answerNamedProducts(ctx, question)
 	}
-	base, err := responseAnswerPrompts(ctx, s.cfg, in)
-	if err != nil {
-		return chatRequest{}, "", err
-	}
-	prompt := base
+	prompt := buildResponsePrompts(ctx, s.cfg, in)
 	c := response.conversation
 	if c != nil && c.parent != nil {
-		prompt, err = s.fitResponseReplay(ctx, answer, req, in, base)
+		var err error
+		prompt, err = s.fitResponseReplay(ctx, answer, req, in, prompt)
 		if err != nil {
 			return chatRequest{}, "", err
 		}
@@ -145,18 +142,12 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 	if c.paged && len(c.parent.Turns) == 0 {
 		return responsePrompt{}, errCompactionFailed
 	}
-	render := func() responsePrompt {
-		prompt := base
-		prompt.messages = slices.Clone(base.messages)
-		prompt.messages[1].Content = responseUserContent(in.input, in.reference, s.cfg.Agent.AnswerNamedProducts)
-		return prompt
-	}
 	prompt := base
 	if !c.paged {
 		if err := s.rehydrateResponse(ctx, answer, c, *c.parent, &in.reference); err != nil {
 			return responsePrompt{}, fmt.Errorf("%w: %w", errAnswerGraphRead, err)
 		}
-		prompt = render()
+		prompt = buildResponsePrompts(ctx, s.cfg, in)
 	}
 	err := errResponseTokenBudget
 	if !c.paged {
@@ -173,7 +164,7 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 				return responsePrompt{}, err
 			}
 		} else {
-			prompt = render()
+			prompt = buildResponsePrompts(ctx, s.cfg, in)
 			if err := s.preflightResponseFinal(req, prompt); err != nil {
 				return responsePrompt{}, fmt.Errorf("%w: %w", errCompactionFailed, err)
 			}

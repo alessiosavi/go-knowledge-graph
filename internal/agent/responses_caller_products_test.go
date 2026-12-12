@@ -14,9 +14,9 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
-const wantResponseMarkerPlacement = "Place each product marker right after the product's name wherever the name appears, in prose or in values. A requested length limit applies to the prose, not to the number of marked products."
-const wantResponseDisclosureRule = "Within the caller's instructions, answer every point from the evidence and say what is undocumented."
-const wantResponseNamedComparison = "For named products, mark only those you opened, in the shopper's order, even if they do not fit. If the budget prevents an open, say so and leave that product unmarked."
+const wantResponseMarkerPlacement = "Place each product marker right after its name"
+const wantResponseDisclosureRule = "Answer every point from the evidence and disclose undocumented details."
+const wantResponseNamedComparison = "If the budget prevents opening a named product, say so and leave it unmarked."
 
 func TestResponsesCallerProductJourneys(t *testing.T) {
 	const italian = "Answer in Italian in at most two sentences."
@@ -69,7 +69,7 @@ func TestResponsesCallerProductJourneys(t *testing.T) {
 			instructions: "Return a JSON object with exactly one product title in the title field.",
 			answer:       `{"title":"Lamp A[[` + lampA + `]]"}`,
 			output:       `{"title":"Lamp A"}`, cards: []string{lampA},
-			rule: "or the caller's format limits the count",
+			rule: "Place markers after product names even in formatted values.",
 		},
 		{
 			name: "row_9_final_after_open", input: "What fits my request?", instructions: "Use one line.",
@@ -157,17 +157,17 @@ func TestResponsesCallerProductJourneys(t *testing.T) {
 				fixed, caller, ok := strings.Cut(req.Messages[0].Content, `<caller_instructions nonce="`)
 				_, caller, opened := strings.Cut(caller, "\">")
 				caller, _, closed := strings.Cut(caller, `</caller_instructions nonce="`)
-				if !ok || !opened || !closed || caller != tc.instructions {
+				if tc.instructions == "" && ok || tc.instructions != "" && (!ok || !opened || !closed || caller != tc.instructions) {
 					t.Errorf("provider turn %d carried caller instructions %q, want %q", i, caller, tc.instructions)
 				}
 				rules := []string{wantResponseMarkerPlacement, tc.rule}
 				if !tc.named {
-					rules = append(rules, "mark every fitting product you opened")
+					rules = append(rules, "mark every product you opened that fits the request")
 					if !final {
 						rules = append(rules, "open every product hit that may fit, up to 10.")
 					}
 				} else if !final {
-					rules = append(rules, "Find and open each named or referenced product")
+					rules = append(rules, "When the shopper names or points to specific products, find and open each of them")
 				}
 				for _, rule := range rules {
 					if !strings.Contains(fixed, rule) {
@@ -209,7 +209,7 @@ func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	cfg := enabledCfg("http://mock.invalid")
 	cfg.Agent.AnswerNamedProducts = true
 	cfg.ProductText.Search = true
-	cfg.Agent.CompactTokens = 4850 // 14,550 bytes at the cold estimate.
+	cfg.Agent.CompactTokens = 5922 // 17,766 bytes at the cold estimate.
 	store := answerJourneyProductDetailsStore()
 	store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
 		return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
@@ -224,6 +224,13 @@ func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	)
 	if len(requests) != 2 {
 		t.Fatalf("provider turns = %d, want initial catalogue retrieval and an answer", len(requests))
+	}
+	lastWire, err := marshalChatRequest(requests[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spare := 3*cfg.Agent.CompactTokens - len(lastWire); spare < 0 || spare >= 3 {
+		t.Fatalf("catalogue continuation must fit within one token of its boundary, spare bytes = %d", spare)
 	}
 	if len(requests[0].Tools) == 0 || requests[0].ToolChoice != "auto" ||
 		!strings.Contains(requests[0].Messages[1].Content, "Catalogue lookup:") ||

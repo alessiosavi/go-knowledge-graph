@@ -195,7 +195,7 @@ func TestResponsesStateJourneysJ4J5(t *testing.T) {
 	stub.srv.Close()
 	system := requestMessages(t, stub.requests[0])[0]["content"].(string)
 	if !strings.Contains(system, "Use one sentence.") || !strings.Contains(system, "These rules always apply") ||
-		!strings.Contains(system, "mark every fitting product you opened") || !strings.Contains(system, "Mark at most 10 distinct products") ||
+		!strings.Contains(system, "mark every product you opened that fits the request") || !strings.Contains(system, "Use at most 10 product markers") ||
 		strings.Contains(system, answerLanguageRule) || strings.Contains(system, promptStyleRule) {
 		t.Fatalf("wrong replace prompt: %s", system)
 	}

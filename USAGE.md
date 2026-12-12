@@ -851,6 +851,10 @@ to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 `max_tool_calls` can lower the total executed-tool cap
 (`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
 
+Responses shares the structured answer prompt with `/v1/agent/answer`. It adds
+reference rules when caller context or stored conversation data is present and
+caller-instruction rules when `instructions` is nonempty.
+
 `instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
 (the default), gkg adds caller instructions after its prose defaults. With
 `"replace"`, the caller instructions take the place of those defaults, which

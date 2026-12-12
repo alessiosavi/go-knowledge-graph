@@ -209,6 +209,6 @@ func EvalResponsePrompts(cfg config.Config) (system, final, user string) {
 	prompt := buildResponsePrompts(context.Background(), cfg, responsePromptInput{
 		input: "What fits?", reference: reference,
 		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
-	}, "0000000000000000")
+	})
 	return prompt.messages[0].Content, prompt.finalSystem, prompt.messages[1].Content
 }
