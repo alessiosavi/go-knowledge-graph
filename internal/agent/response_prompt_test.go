@@ -220,11 +220,12 @@ func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
 
 func TestResponsePromptsBilingualSearchFitsFixedCap(t *testing.T) {
 	for _, tc := range []struct {
-		limit         int
-		want, exclude string
+		limit                 int
+		want, exclude, search string
 	}{
-		{1, "across separate turns", "in the same step"},
-		{16, "in the same step", "across separate turns"},
+		{1, "across separate turns", "in the same step", promptBilingualSearch + " across separate turns, one language per turn." + promptAfterBilingualSearch},
+		{2, "in the same step", "across separate turns", promptSearchAndReadPassages},
+		{16, "in the same step", "across separate turns", promptSearchAndReadPassages},
 	} {
 		t.Run(fmt.Sprintf("L=%d", tc.limit), func(t *testing.T) {
 			ctx, cfg, in := responsePromptFixture(t)
@@ -245,8 +246,8 @@ func TestResponsePromptsBilingualSearchFitsFixedCap(t *testing.T) {
 			if strings.Contains(system, "Search Italian and English keywords") {
 				t.Errorf("bilingual search at L=%d must not be a standalone turn rule", tc.limit)
 			}
-			if tc.limit > 1 && strings.Count(system, promptCiteProductAndPassage+"; within the caller's format, report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial). "+promptSearchAndReadPassages) != 1 {
-				t.Errorf("read rule at L=%d must carry v1's search wording once", tc.limit)
+			if strings.Count(system, promptCiteProductAndPassage+"; within the caller's format, report disagreement, missing passages or incomplete checks (mentions_error, mentions_partial or pages_partial). "+tc.search) != 1 {
+				t.Errorf("read rule at L=%d must carry the bilingual search wording once", tc.limit)
 			}
 		})
 	}
