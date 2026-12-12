@@ -797,8 +797,9 @@ turns and graph reads. An expired deadline returns `504 agent_timeout`.
 ### Agent Responses
 
 `POST /v1/agent/responses` requires `GKG_AGENT_ENABLED=true` and
-`GKG_AGENT_ANSWER_ENABLED=true`. Use the same bearer or edge Basic login as
-for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
+`GKG_AGENT_ANSWER_ENABLED=true`. Send a bearer token to gkg directly or use
+Basic authentication through the edge. The backend returns `X-Gkg-Ask-Id`
+on its replies.
 The edge forwards the authenticated login and attests it with
 `GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
 from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
@@ -873,8 +874,9 @@ is always an array. `status` is `completed`, `incomplete` (truncated), or
 The response ID matches `X-Gkg-Ask-Id` and `created_at` is Unix seconds.
 
 Use `"include":["products.details","passages"]` to select extra fields.
-Selected fields with v1 equivalents use the same format as the structured
-answer route, including empty arrays and explicit nulls.
+Selected lists can be empty arrays. `comparison` is `null` when there are
+fewer than two products. See the field definitions in the
+[OpenAPI specification](docs/openapi.yaml).
 
 | Include | Adds |
 | --- | --- |
@@ -882,7 +884,7 @@ answer route, including empty arrays and explicit nulls.
 | `products.features` | `features`, `features_omitted` to each product |
 | `products.texts` | `texts`, `texts_omitted` to each product |
 | `products.passage_ids` | `passage_ids` to each product |
-| `alternatives` | Full v1 alternative cards |
+| `alternatives` | Full cards for products marked as alternatives, in first-citation order |
 | `comparison`, `passages`, `sources` | The corresponding comparison, cited passages, or sources |
 | `as_of`, `dropped`, `trace`, `complete` | The corresponding watermarks, dropped counts, trace, or boolean |
 | `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `steps` (tool-requesting turns), `tool_calls` (executed), `estimated` |
@@ -975,9 +977,12 @@ Creates that start after the fence proceed normally. Text already emitted
 under `GKG_AGENT_LOG` follows log rotation independently of response storage.
 
 Unknown fields, query parameters, or invalid limits return
-`400 invalid_request`, invalid context returns `400 invalid_context`, and
-unknown include names return `400 invalid_include`. Other errors follow the
-structured answer route (`401`, `413`, `501`, `502`, `504`).
+`400 invalid_request`. Invalid context returns `400 invalid_context`.
+Unknown include names return `400 invalid_include`. Missing or invalid
+credentials return `401`. A body over 1 MiB returns `413`. If either agent
+flag is off, the endpoint returns `501 agent_disabled`. Agent, provider,
+hydration or storage failures return `502`. A timeout or cancellation
+returns `504 agent_timeout`.
 
 #### Conversation backups and restore
 

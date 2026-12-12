@@ -333,6 +333,7 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	p.check("responses GET is blocked at edge", http.MethodGet, path, nil, http.StatusNotFound)
 	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
 	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
+	p.responsesContextProductIDs(path, domain)
 
 	history := make([]map[string]string, 6)
 	for i := range history {
@@ -374,6 +375,16 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	expect(time.Since(started) >= agentTimeout-answerTimeoutMargin && r.code == http.StatusGatewayTimeout &&
 		object(r.body)["error"] == "agent_timeout", fmt.Sprintf("responses agent deadline (HTTP %d)", r.code))
 	p.check("responses fixture DELETE", http.MethodDelete, documentPath, nil, http.StatusOK)
+}
+
+func (p *probe) responsesContextProductIDs(path, domain string) {
+	r := p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"input": "Find evidence", "domain": domain, "store": false,
+		"context": map[string]any{"product_ids": []string{"unbound.example:1"}},
+	}))
+	var rejection map[string]any
+	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
+	expect(ok, fmt.Sprintf("responses-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
 }
 
 func responsesCallerInLog(logs []byte, askID, login string) bool {

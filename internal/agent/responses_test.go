@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
@@ -48,6 +49,7 @@ func TestResponsesValidation(t *testing.T) {
 		{"case variant", responseBody(`,"INSTRUCTIONS":"legacy"`), "invalid_request", "unknown object member name"},
 		{"duplicate field", responseBody(`,"input":"another question"`), "invalid_request", "duplicate object member name"},
 		{"context field", responseBody(`,"context":{"foreign":true}`), "invalid_request", "unknown object member name"},
+		{"duplicate context history", responseBody(`,"context":{"history":[{"role":"user","text":"hi"}],"history":[{"role":"assistant","text":"hello"}]}`), "invalid_request", "duplicate object member name"},
 		{"history field", responseBody(`,"context":{"history":[{"role":"user","text":"hi","extra":1}]}`), "invalid_request", "unknown object member name"},
 		{"generation field", responseBody(`,"generation":{"foreign":true}`), "invalid_request", "unknown object member name"},
 		{"multiple values", validResponseInput + ` {}`, "invalid_request", "after top-level value"},
@@ -78,6 +80,12 @@ func TestResponsesValidation(t *testing.T) {
 	}
 	w := postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("a", responseBodyCap)+`"`))
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
+}
+
+func TestResponsesDisabledBeforeDecode(t *testing.T) {
+	cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AnswerEnabled: false}}
+	s := NewServer(cfg, nil, nil)
+	expectAnswerHTTP(t, postResponse(s, `{"input":`), http.StatusNotImplemented, "agent_disabled", "")
 }
 
 func TestResponsesStrictDecoding(t *testing.T) {

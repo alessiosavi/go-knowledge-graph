@@ -228,6 +228,61 @@ func TestProbeRejectRemovedAgentRoutes(t *testing.T) {
 	}
 }
 
+func TestProbeResponsesContextProductIDs(t *testing.T) {
+	const path = "/v1/agent/responses"
+	const domain = "d-12345678"
+	const invalidContext = `{"error":"invalid_context"}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		wantOK     bool
+	}{
+		{"invalid context", invalidContext, http.StatusBadRequest, true},
+		{"wrong status", invalidContext, http.StatusOK, false},
+		{"wrong error", `{"error":"invalid_request"}`, http.StatusBadRequest, false},
+		{"edge rejection", `<html>Bad Request</html>`, http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				login, pass, auth := r.BasicAuth()
+				if r.Method != http.MethodPost || r.URL.Path != path || !auth || login != "test" || pass != "pass" {
+					t.Errorf("unexpected Responses probe: %s %s (authenticated: %t)", r.Method, r.URL.Path, auth)
+				}
+				var body struct {
+					Domain, Input string
+					Store         *bool
+					Context       struct {
+						ProductIDs []string `json:"product_ids"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode probe request: %v", err)
+				} else if body.Domain != domain || body.Input == "" || body.Store == nil || *body.Store ||
+					len(body.Context.ProductIDs) != 1 || body.Context.ProductIDs[0] != "unbound.example:1" {
+					t.Errorf("expected a stateless request with an unbound context product ID, got %+v", body)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+			p := &probe{dir: dir, base: server.URL}
+			failure := func() (failure any) {
+				defer func() { failure = recover() }()
+				p.responsesContextProductIDs(path, domain)
+				return nil
+			}()
+			if calls.Load() != 1 || (failure == nil) != tc.wantOK ||
+				(!tc.wantOK && !strings.Contains(fmt.Sprint(failure), "responses-context-product-ids")) {
+				t.Fatalf("got %d requests and failure %v, want one request and success=%t", calls.Load(), failure, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestAnswerTimeoutReachedStub(t *testing.T) {
 	const marker = "edge-check answer timeout: delaying completion\n"
 	for _, tc := range []struct {
