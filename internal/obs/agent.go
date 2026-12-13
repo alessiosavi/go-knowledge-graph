@@ -88,6 +88,14 @@ func (l *AgentAskLog) Conversation(id, previousID string, caller ResponsePrincip
 	}
 }
 
+// ProductEvidence records the decision without logging the user's history
+// or the model's draft. Respect the same logging policy as the ask.
+func (l *AgentAskLog) ProductEvidence(reply, proposal, incomplete bool, opened, direct, candidates, accepted int) {
+	if l.enabled() {
+		l.logger.Info("product evidence", "ask_id", l.ID, "clarification_reply", reply, "private_proposal", proposal, "incomplete", incomplete, "opened", opened, "direct", direct, "candidates", candidates, "accepted", accepted)
+	}
+}
+
 func AgentAsk(ctx context.Context) *AgentAskLog {
 	l, _ := ctx.Value(agentAskKey{}).(*AgentAskLog)
 	return l

@@ -40,7 +40,11 @@ func (s *Server) evidenceContext(ctx context.Context, question string, answer *a
 	}
 	e.seen.question = terms(question)
 	e.seen.rawQuestion = question
+	e.seen.constraint = resolveConstraint(question, e.seen.question, answer)
 	e.resolved = sync.OnceValue(func() string {
+		if c := e.seen.constraint; len(c.qualifier) > 0 {
+			return strings.Join(c.expression, " ") + " " + question
+		}
 		if answer == nil {
 			return question
 		}
@@ -160,6 +164,9 @@ func (s *Server) coordinatedSearch(ctx context.Context, e *requestEvidence, q, k
 		return nil, argerr.New("search: empty query")
 	}
 	original := e.resolved()
+	if len(e.seen.constraint.qualifier) > 0 && slices.Equal(terms(q), e.seen.question) {
+		q = original
+	}
 	start := time.Now()
 	entityQ := original
 	if kind == "entity" {

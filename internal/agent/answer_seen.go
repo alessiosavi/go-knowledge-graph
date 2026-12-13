@@ -45,6 +45,7 @@ type nameDetail struct {
 }
 
 type seenIndex struct {
+	constraint                 evidenceConstraint
 	sources                    map[string]searchHitOut
 	direct                     []string
 	opened                     map[string]productDetailOut

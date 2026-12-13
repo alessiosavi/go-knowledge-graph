@@ -1722,3 +1722,15 @@ test("Data view preserves selections, copies and downloads exact JSON, and reset
   await mode(p, "text");
   assert.equal(resolveObjectURL(nextURL), undefined);
 });
+
+test("a long structured answer keeps the clarification in the next request", async () => {
+  const p = await structured();
+  const end = "Il micromotore con anello rosso. A quale strumento o contesto ti riferisci?";
+  p.replies.set(path, answer({ output_text: "x".repeat(1200) + end }));
+  await ask(p, "Prodotti con anello rosso");
+  await ask(p, "micromotore");
+  const history = latestBody(p).context.history;
+  assert.equal(history[0].text, "Prodotti con anello rosso");
+  assert.ok(history[1].text.endsWith(end));
+  assert.equal(Array.from(history[1].text).length, 1000);
+});

@@ -550,7 +550,8 @@
 
   function boundedAnswerHistory() {
     const history = answerHistory.slice(-6).map(({ role, text }) => ({
-      role, text: Array.from(text).slice(0, 1000).join(""),
+      // A long answer often ends in the question the user is answering.
+      role, text: (role === "assistant" ? Array.from(text).slice(-1000) : Array.from(text).slice(0, 1000)).join(""),
     }));
     const encoder = new TextEncoder();
     let bytes = history.reduce((total, { text }) => total + encoder.encode(text).length, 0);

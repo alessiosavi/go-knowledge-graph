@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
@@ -121,6 +122,14 @@ func (s *seenIndex) evidenceHit(h searchHitOut) {
 				return
 			}
 		}
+		if len(s.constraint.expression) > 0 {
+			if quote := s.constraint.excerpt(*h.Snippet); quote != "" {
+				h.Snippet = &quote
+				s.direct = append(s.direct, h.ID)
+			}
+			s.sources[h.ID] = h
+			return
+		}
 		s.sources[h.ID] = h
 		// A pronoun can refer to one revalidated card. Require its entire
 		// current title and additional visible text, even for short model
@@ -188,6 +197,12 @@ func (s *seenIndex) verify(a assertion) decision {
 		}
 		title := terms(p.Title)
 		identified := s.exact[id] || s.confirmedNames[id] || s.reference == id
+		if len(s.constraint.expression) > 0 {
+			identified = s.constraint.matchesProduct(p, a)
+			if !identified {
+				return d
+			}
+		}
 		if !identified && !containsWords(s.question, title) {
 			return d
 		}
@@ -392,7 +407,7 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 	malformed := strings.Contains(draft, `"evidence_sections"`) && !private
 	// Ordinary answers retain the established marker and caller formatting path.
 	// Ambiguous retrieval must not fall through to unverified free-form prose.
-	if !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && (len(s.direct) == 0 || !structured && s.citedVerbatim(draft)) && !(e.clipped && strings.Contains(draft, "[[")) && !s.unsupportedSpec(draft) {
+	if len(s.constraint.expression) == 0 && !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && (len(s.direct) == 0 || !structured && s.citedVerbatim(draft)) && !(e.clipped && strings.Contains(draft, "[[")) && !s.unsupportedSpec(draft) {
 		return draft
 	}
 	var lines []string
@@ -432,24 +447,41 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 			add(a)
 		}
 	}
-	if len(lines) == 0 || len(s.direct) > 1 {
-		for _, id := range s.direct[:min(3, len(s.direct))] {
-			if !cited[id] {
-				add(assertion{Kind: "excerpt", Sources: []string{id}})
-			}
+	if !private && structured && !malformed && s.constraint.product && !e.clipped {
+		for _, id := range resolveResponseMarks(draft, s, maxAnswerCitations).Products {
+			add(assertion{Kind: "identity", Product: id})
 		}
 	}
-	clarify := len(lines) == 0 || p.Clarify || (!private || len(p.Sections) == 0) && len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
+	if len(lines) == 0 || len(s.direct) > 1 && (!s.constraint.product || acceptedProducts == 0) {
+		for _, id := range s.fallbackPassages(cited) {
+			add(assertion{Kind: "excerpt", Sources: []string{id}})
+		}
+	}
+	clarify := len(lines) == 0 || p.Clarify || acceptedProducts == 0 && (!private || len(p.Sections) == 0) && len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
 	insufficient := len(lines) == 0
+	if s.constraint.product && acceptedProducts == 0 {
+		note := "I couldn't verify a specific product with that feature."
+		if s.constraint.italian {
+			note = "Non ho potuto verificare un prodotto con questa caratteristica."
+		}
+		lines = append([]string{note}, lines...)
+		clarify = true
+	}
+	if len(s.constraint.qualifier) > 0 && len(lines) > 0 {
+		clarify = false
+	}
 	if clarify {
-		question := "Which item or context do you mean?"
+		question := clarifyEN
 		if len(lines) == 0 {
 			question = "I couldn’t verify that. " + question
 		}
-		if strings.EqualFold(p.Language, "it") || italianExcerpt(lines) {
-			question = "A quale strumento o contesto ti riferisci?"
+		if s.constraint.italian || strings.EqualFold(p.Language, "it") || italianExcerpt(lines) {
+			question = clarifyIT
 		}
 		lines = append(lines, question)
+	}
+	if structured && s.constraint.product {
+		obs.AgentAsk(ctx).ProductEvidence(len(s.constraint.qualifier) > 0, private, s.incomplete, len(s.opened), len(s.direct), proposedProducts, acceptedProducts)
 	}
 	slog.DebugContext(ctx, "answer evidence", "proposed", len(p.Sections), "rejected", rejected, "direct", len(s.direct), "clarification", clarify, "insufficient", insufficient, "distinct_documents", len(docs), "proposed_products", proposedProducts, "supported_products", acceptedProducts, "rejected_products", proposedProducts-acceptedProducts)
 	result := strings.Join(lines, "\n\n")
