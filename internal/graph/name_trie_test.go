@@ -62,12 +62,18 @@ func TestNameIndexComparison(t *testing.T) {
 				continue
 			}
 			elapsed := time.Since(start)
-			var bytes int
+			var bytes, active, estimate int
 			for _, idx := range productIndex.discovery {
 				if idx == nil {
 					continue
 				}
 				bytes += cap(idx.tree)*16 + cap(idx.deletes)*8
+				estimate += idx.estimatedBytes
+				for _, term := range idx.terms {
+					if term.approximate && len(term.postings) > 0 {
+						active++
+					}
+				}
 			}
 			var times []time.Duration
 			var partial int
@@ -83,7 +89,52 @@ func TestNameIndexComparison(t *testing.T) {
 				times = append(times, time.Since(start))
 			}
 			slices.Sort(times)
-			t.Logf("%dx rows=%d trie=%v build=%v accelerator_bytes=%d p95=%v partial=%d", scale, len(productIndex.searchRows), trie, elapsed, bytes, times[len(times)*95/100], partial)
+			t.Logf("%dx rows=%d trie=%v build=%v accelerator_bytes=%d estimate=%d active=%d p95=%v partial=%d", scale, len(productIndex.searchRows), trie, elapsed, bytes, estimate, active, times[len(times)*95/100], partial)
+		}
+	}
+}
+
+// A common word stops nominating candidates at the frequency limit. Its
+// discarded rows should not use the budget needed for rare names.
+func TestNameIndexCommonTermsLeaveRoomForRareNames(t *testing.T) {
+	const groups = 160
+	for _, trie := range []bool{false, true} {
+		idx := indexNames(t.Context(), 31*groups+1, func(i int) namedFields {
+			word := fmt.Sprintf("common%d", i%groups)
+			if i == 31*groups {
+				word = "veloria"
+			}
+			return namedFields{domain: "catalog", primary: []string{word}}
+		}, trie, 64000)["catalog"]
+		if idx == nil || idx.partial || idx.estimatedBytes > 64000 {
+			t.Fatal("discarded entries exhausted the index")
+		}
+		hits := map[int]nameMatch{}
+		remaining := 8192
+		if !idx.match(t.Context(), []string{"velroia"}, hits, &remaining) || hits[31*groups].reason != "edit" || len(hits) != 1 {
+			t.Fatal(hits)
+		}
+		if term := idx.terms[idx.compact["common0"]]; term.frequency != 31 || len(term.postings) != 0 {
+			t.Fatal(term)
+		}
+	}
+}
+
+func TestNameIndexTwoWordFallback(t *testing.T) {
+	// Repeated stems are too common on their own. Retain the numbered
+	// models as distinct edit candidates when four-word spans do not fit.
+	const size = 60
+	for _, trie := range []bool{false, true} {
+		idx := indexNames(t.Context(), size, func(i int) namedFields {
+			return namedFields{domain: "catalog", primary: []string{"series", "nova", "veloria", fmt.Sprint(i)}}
+		}, trie, 43000)["catalog"]
+		if idx == nil || !idx.partial || idx.estimatedBytes > 43000 {
+			t.Fatal("unexpected admission")
+		}
+		hits := map[int]nameMatch{}
+		remaining := 8192
+		if !idx.match(t.Context(), []string{"velroia", "28"}, hits, &remaining) || hits[28].reason != "edit" || len(hits) != 1 {
+			t.Fatal(trie, hits)
 		}
 	}
 }

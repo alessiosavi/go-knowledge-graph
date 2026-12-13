@@ -93,7 +93,8 @@ func buildNameIndexes(ctx context.Context, rows []searchableProduct, trie bool, 
 }
 
 // Admit the smallest domains first. An oversized partition cannot evict
-// another domain. Fall back to individual observed words under pressure.
+// another domain. Try the two-word spans used for edits before
+// falling back to individual observed words under pressure.
 func indexNames(ctx context.Context, count int, get func(int) namedFields, trie bool, budget int) map[string]*nameIndex {
 	groups := map[string][]int{}
 	for i := range count {
@@ -107,10 +108,10 @@ func indexNames(ctx context.Context, count int, get func(int) namedFields, trie 
 	slices.SortStableFunc(domains, func(a, b string) int { return cmp.Compare(len(groups[a]), len(groups[b])) })
 	indexes := map[string]*nameIndex{}
 	for _, d := range domains {
-		for _, compact := range []bool{false, true} {
-			idx, left := indexPartition(ctx, groups[d], get, trie, budget, compact)
+		for _, width := range []int{4, 2, 1} {
+			idx, left := indexPartition(ctx, groups[d], get, trie, budget, width)
 			if idx != nil {
-				idx.partial = compact
+				idx.partial = width < 4
 				indexes[d] = idx
 				budget = left
 				break
@@ -128,50 +129,61 @@ func indexNames(ctx context.Context, count int, get func(int) namedFields, trie 
 	}
 	return indexes
 }
-func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, trie bool, budget int, compact bool) (*nameIndex, int) {
+func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, trie bool, budget, maxWidth int) (*nameIndex, int) {
 	initial := budget
 	budget -= 512
 	idx := &nameIndex{compact: map[string]int{}, seed: maphash.MakeSeed()}
-	for _, i := range ids {
-		row := get(i)
-		if ctx.Err() != nil || budget < 0 {
-			return nil, 0
-		}
-		for field, words := range append([][]string{row.primary, row.secondary}, row.aliases...) {
-			width := 4
-			if field == 1 {
-				width = 2
+	// Count rows before admitting postings. A high-frequency term remains
+	// visible for exact competition, but its first 30 rows must not consume
+	// the budget for other names even temporarily.
+	for _, postings := range []bool{false, true} {
+		for _, i := range ids {
+			if ctx.Err() != nil {
+				return nil, 0
 			}
-			if compact {
-				width = 1
-			}
-			for span, key := range nameSpans(words, width) {
-				if budget < 0 || ctx.Err() != nil {
-					return nil, 0
+			row := get(i)
+			for field, words := range append([][]string{row.primary, row.secondary}, row.aliases...) {
+				width := maxWidth
+				if field == 1 {
+					width = min(width, 2)
 				}
-				if utf8.RuneCountInString(key) < 3 || !strings.ContainsFunc(key, unicode.IsLetter) {
-					continue
+				for span, key := range nameSpans(words, width) {
+					if ctx.Err() != nil {
+						return nil, 0
+					}
+					id, ok := idx.compact[key]
+					if !postings {
+						if !ok {
+							if utf8.RuneCountInString(key) < 3 || !strings.ContainsFunc(key, unicode.IsLetter) {
+								continue
+							}
+							budget -= 208 + len(key)
+							if budget < 0 {
+								return nil, 0
+							}
+							id = len(idx.terms)
+							idx.compact[key] = id
+							idx.terms = append(idx.terms, nameTerm{key: key, last: -1})
+						}
+						t := &idx.terms[id]
+						if t.last != i {
+							t.last = i
+							t.frequency++
+						}
+						continue
+					}
+					if !ok || idx.terms[id].frequency > 30 {
+						continue
+					}
+					budget -= 80 + len(key)
+					if budget < 0 {
+						return nil, 0
+					}
+					t := &idx.terms[id]
+					approx := len(span) <= 2 && utf8.RuneCountInString(key) >= 4
+					t.approximate = t.approximate || approx
+					t.postings = append(t.postings, namePosting{i, strings.Join(span, " "), field != 1, approx, field >= 2})
 				}
-				id, ok := idx.compact[key]
-				if !ok {
-					budget -= 208 + len(key)
-					id = len(idx.terms)
-					idx.compact[key] = id
-					idx.terms = append(idx.terms, nameTerm{key: key, last: -1})
-				}
-				t := &idx.terms[id]
-				if t.last != i {
-					t.last = i
-					t.frequency++
-				}
-				if t.frequency > 30 {
-					t.postings = nil
-					continue
-				}
-				approx := len(span) <= 2 && utf8.RuneCountInString(key) >= 4
-				t.approximate = t.approximate || approx
-				budget -= 80 + len(key)
-				t.postings = append(t.postings, namePosting{i, strings.Join(span, " "), field != 1, approx, field >= 2})
 			}
 		}
 	}
