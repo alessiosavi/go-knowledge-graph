@@ -104,7 +104,8 @@ func TestToolSearch(t *testing.T) {
 	fx := seedAgentFixture(t, storedAgentEvidenceDate)
 	s := NewServer(config.Config{}, fx.st, nil)
 
-	res, err := s.execTool(context.Background(), "search", json.RawMessage(fmt.Sprintf(`{"query":%q}`, fx.token)))
+	ctx := s.evidenceContext(t.Context(), fx.token, nil)
+	res, err := s.execTool(ctx, "search", json.RawMessage(fmt.Sprintf(`{"query":%q}`, fx.token)))
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -130,7 +131,7 @@ func TestToolSearch(t *testing.T) {
 		t.Errorf("hits = %+v, want the seeded entity %s and chunk %s-c0", out.Hits, fx.entityID, fx.docID)
 	}
 
-	if _, err := s.execTool(context.Background(), "search", json.RawMessage(`{"query":"  "}`)); err == nil {
+	if _, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"  "}`)); err == nil {
 		t.Error("empty query: want an error")
 	}
 }

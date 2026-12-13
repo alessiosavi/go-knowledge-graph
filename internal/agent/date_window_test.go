@@ -15,7 +15,7 @@ import (
 func TestDateWindowAgentTools(t *testing.T) {
 	f := graphtest.DatedEvidence(t)
 	s := NewServer(config.Config{}, f.Store, nil)
-	ctx := withDomain(t.Context(), f.Domain)
+	ctx := s.evidenceContext(withDomain(t.Context(), f.Domain), f.Domain, nil)
 	for _, tool := range []struct {
 		name, field, idKey string
 		args               map[string]string

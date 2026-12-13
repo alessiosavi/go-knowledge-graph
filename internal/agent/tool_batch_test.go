@@ -248,6 +248,7 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	ctx = s.evidenceContext(ctx, "items", nil)
 	calls := make([]toolCall, total)
 	for i := range calls {
 		calls[i].Function.Name = "search"

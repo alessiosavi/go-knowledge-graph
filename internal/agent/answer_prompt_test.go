@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -110,11 +111,13 @@ func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
 	const question = "A dimmable desk lamp"
 	s, stub := newAnswerTestServer(t, nil, 2, contentReply("Here is a lamp."), contentReply("Here is a lamp."))
 	s.cfg.ProductText.Search = true
-	if _, err := s.runAnswer(t.Context(), AnswerRequest{
+	ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
+	defer cancel()
+	if _, err := s.runStructuredAnswer(ctx, AnswerRequest{
 		Question: question,
 		Domain:   answerTestDomain,
 		Context:  &AnswerContext{History: []HistoryTurn{{Role: "user", Text: "Find a garden hose."}}},
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Ask(t.Context(), AskRequest{Question: question, Domain: answerTestDomain}); err != nil {

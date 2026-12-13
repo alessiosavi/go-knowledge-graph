@@ -481,14 +481,12 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	scope := requestScope(ctx)
-	domain := scope.Root
 	productLimit := 0
 	if kind == "product" {
 		if strings.TrimSpace(args.Query) == "" {
 			return nil, argerr.New("search: empty query")
 		}
-		if domain != "" && !graph.ValidDomain(domain) {
+		if domain := requestScope(ctx).Root; domain != "" && !graph.ValidDomain(domain) {
 			return nil, argerr.Errorf("search: invalid domain slug %q", domain)
 		}
 		productLimit = limit
@@ -496,60 +494,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		productLimit = min(s.cfg.Agent.SearchProductSlots(), limit/2)
 	}
 
-	if e := evidenceFor(ctx); e != nil {
-		return s.coordinatedSearch(ctx, e, args.Query, kind, limit, productLimit, window)
-	}
-	emb := s.emb
-	var future *search.QueryEmbedding
-	var availability string
-	meaningEnabled := s.cfg.ProductText.Search
-	searchMeaning := meaningEnabled && productLimit > 0 && (domain == "" || graph.ValidDomain(domain)) && len(graph.TextQueryWords(args.Query)) > 0
-	if searchMeaning {
-		availability = search.ProductMeaningAvailability(true, emb)
-		if availability == "" {
-			future = search.NewQueryEmbedding(ctx, emb, args.Query)
-			emb = future
-		}
-	}
-
-	var regular []search.Hit
-	var bestPassage search.Hit
-	if kind != "product" {
-		opts := []search.Option{search.InScope(scope), search.InDateWindow(window)}
-		if kind == "auto" {
-			opts = append(opts, search.ReservePassage(func(hit search.Hit) { bestPassage = hit }))
-		}
-		regular, err = search.Query(ctx, s.store, emb, args.Query, kind, limit, evalSearchOptions(ctx, opts)...)
-		if err != nil {
-			return nil, err
-		}
-	}
-	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
-	out, err = s.productResults(ctx, args.Query, domain, kind, productLimit, searchMeaning, availability, future, out)
-	if err != nil {
-		return nil, err
-	}
-	if len(out.Hits) != 0 && kind == "auto" {
-		slots := limit - len(out.Hits)
-		regular = regular[:min(slots, len(regular))]
-		if bestPassage.ID != "" && !slices.ContainsFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" }) {
-			if len(regular) == slots {
-				regular[slots-1] = bestPassage
-			} else {
-				regular = append(regular, bestPassage)
-			}
-		}
-	}
-	for _, h := range regular {
-		out.Hits = append(out.Hits, searchHitOut{
-			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: &h.Score, Snippet: &h.Snippet, DocumentID: h.DocID, Domain: &h.Domain,
-			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
-		})
-	}
-	if kind == "auto" || kind == "product" || answerMode(ctx) != nil {
-		return fitSearchHits(out)
-	}
-	return out, nil
+	return s.coordinatedSearch(ctx, evidenceFor(ctx), args.Query, kind, limit, productLimit, window)
 }
 
 func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, error) {
