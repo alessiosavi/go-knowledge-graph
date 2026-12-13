@@ -178,6 +178,27 @@ const (
 	dateUntilDescription = "Inclusive upper bound on the effective document date. Use YYYY-MM-DD (end of the UTC day) or RFC 3339 with an offset."
 )
 
+// The four immutable wire schemas depend only on name search support and
+// the restricted answer tool list. Keep request data out of this cache.
+var modelTools = func() map[bool]map[bool]json.RawMessage {
+	schemas := make(map[bool]map[bool]json.RawMessage)
+	for _, names := range []bool{false, true} {
+		schemas[names] = make(map[bool]json.RawMessage)
+		defs := toolDefs(names)
+		for _, structured := range []bool{false, true} {
+			if structured {
+				defs = slices.DeleteFunc(defs, func(d toolDef) bool { return !answerToolAllowed(d.Function.Name) })
+			}
+			raw, err := json.Marshal(defs)
+			if err != nil {
+				panic(err)
+			}
+			schemas[names][structured] = raw
+		}
+	}
+	return schemas
+}()
+
 // toolDefs returns the read-only graph and product tools exposed to the model.
 func toolDefs(names bool) []toolDef {
 	nameHelp := ""
