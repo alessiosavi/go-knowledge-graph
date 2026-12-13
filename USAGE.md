@@ -550,7 +550,11 @@ differences** to find specs that vary across products and open **Sources**
 to read cited excerpts. Switch to **Data** to inspect, copy, or download the
 response as JSON.
 Tick **Use in follow-up** on up to ten cards to send them with the next question.
-The panel also sends recent turns from this conversation. **New conversation**
+The panel also sends recent turns from this conversation, keeping the start
+of long questions and the end of long answers so a closing clarification
+survives. If you reply with a short option from that clarification, the server
+can search for it together with your earlier request. A passage can explain
+a feature even when no product could be verified. **New conversation**
 clears the selections and history, as does changing the domain or mode.
 
 Open **Answer settings** in either mode to enter a **System prompt**

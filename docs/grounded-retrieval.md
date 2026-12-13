@@ -31,6 +31,27 @@ request ledger is in memory. Cancellation or completion ends its lifetime.
 No extra model call, persistent user vocabulary, data migration or new
 deployment option is required.
 
+## Following up without a selected card
+
+An explicit English or Italian request such as “Products with silver pulse”
+or “Prodotti con impulso argento” asks for the whole feature. A shared pair
+like “products with” cannot establish it. The fallback shows the matching
+sentence, omits overlapping copies and explains when no opened item could
+be verified. A proposed product must still pass the ordinary scope, visibility,
+coverage and ambiguity checks. Its title or a released, nonconflicting field
+must match the requested expression. Numeric values and variants are excluded
+from automatic field matching.
+
+The UI sends bounded inline history. Stored Responses replay can supply the
+same last pair of turns. When a short reply repeats an option from the
+server's clarification, the independent search combines the prior expression
+and that reply. The result requires both in a fresh sentence or matching
+product context. History supplies no factual support. A new question,
+selected card, reset, or unavailable history can prevent this resolution.
+A compacted summary alone cannot restore the pair. The product evidence log
+records the ask ID, counts, proposal format, follow-up and incomplete flags
+under the existing agent log policy. It contains no question or draft text.
+
 ## Boundaries and failure modes
 
 - A coordinator belongs to one request, scope and embedding provider. It
@@ -150,6 +171,37 @@ Both methods recovered 888 targets. The trie is used for its lower construction
 cost and memory at 1× and 10×. At 100× the compact fallback and frequency cap
 left no fuzzy accelerator. Title and identifier reads remain available. Full
 approximate coverage at this scale is an open issue.
+
+### Follow-up measurements against 594f781
+
+The frequency pass now counts distinct rows before allocating postings.
+Under pressure the index retries with two-word spans, then single words.
+In the same 132,700-row stress workload the trie kept 46,174 terms eligible
+for edit matching, up from zero. It built in 195 ms, with a 19,648,232-byte
+index estimate against the 32 MiB cap. Lookup p95 was 0.931 ms. All 500
+queries still reported partial coverage because longer spans were omitted.
+The 1× and 10× samples reported zero partial results. The 946-query replay
+retained 888 targets with no top-one, top-three or exact losses.
+
+The local HTTP benchmark alternated four blocks per revision, each with
+120 observations per group. It includes a loopback scripted model. The
+new implementation reuses the four encoded tool lists and avoids duplicate
+question normalization. Each group uses 480 observations per revision.
+
+| Group | Deployed p95 µs | Updated p95 µs |
+|---|---:|---:|
+| Answer | 2082 | 1853 |
+| Structured | 2030 | 1680 |
+| Follow-up | 2109 | 1735 |
+| Exact | 2056 | 1696 |
+| Approximate | 2085 | 1681 |
+| Terminology | 2188 | 1812 |
+
+These timings measure local overhead. They do not predict hosted model
+latency. The bilingual scripted holdout retained 311 supported citations
+on 286 of 350 questions. The two-turn HTTP tests cover clarification with
+and without storage, losing an unrelated result and retaining a verified
+product. Live paired quality remains unmeasured.
 
 ### Terminology experiment
 
