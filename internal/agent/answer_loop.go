@@ -63,13 +63,6 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
-// runAnswer runs an in-process answer within its own deadline.
-func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	return s.runStructuredAnswer(ctx, req, stores, nil)
-}
-
 func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) {
 		return answerRun{}, errors.New("a valid domain is required")

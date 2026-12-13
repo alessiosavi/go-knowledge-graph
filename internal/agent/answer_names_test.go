@@ -120,7 +120,9 @@ func TestAnswerNamedProductsQuestionBoundary(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, store, 1, toolCallReply("c1", "unknown", `{}`), contentReply("I can help."))
 			s.cfg.Agent.AnswerNamedProducts = true
 			s.cfg.ProductText.Search = true
-			if _, err := s.runAnswer(t.Context(), AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.context}, nil); err != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
+			defer cancel()
+			if _, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.context}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			stub.srv.Close()
@@ -258,7 +260,9 @@ func TestAnswerNamedProductsLookupFailure(t *testing.T) {
 			s.cfg.Agent.AnswerNamedProducts = true
 			const q = "Lamp a"
 			var o EvalObservation
-			state, err := s.runAnswer(WithEvalObservation(t.Context(), &o), AnswerRequest{Question: q, Domain: answerTestDomain}, nil)
+			ctx, cancel := context.WithTimeout(WithEvalObservation(t.Context(), &o), s.timeout)
+			defer cancel()
+			state, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: q, Domain: answerTestDomain}, nil, nil)
 			stub.srv.Close()
 			if err != nil || state.Text != "I can help." || state.Steps != 0 || len(state.Tools) != 0 {
 				t.Fatalf("state=%+v error=%v", state, err)

@@ -65,8 +65,9 @@ func meaningSearchHit(id, text string) graph.ProductTextHit {
 	}
 }
 
-func meaningSearchResult(t *testing.T, ctx context.Context, s *Server, args string) (meaningSearchWire, []byte) {
+func meaningSearchResult(t *testing.T, ctx context.Context, s *Server, question, args string) (meaningSearchWire, []byte) {
 	t.Helper()
+	ctx = s.evidenceContext(ctx, question, nil)
 	result, err := s.execTool(ctx, "search", json.RawMessage(args))
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +82,7 @@ func meaningSearchResult(t *testing.T, ctx context.Context, s *Server, args stri
 func TestAgentSearchMeaningExcludesTitlesAndKeepsPassage(t *testing.T) {
 	st := &productSearchToolStore{
 		vectorIDs: []string{"t4-entity-0", "t4-entity-1", "t4-entity-2", "t4-entity-3", "t4-entity-4", "t4-entity-5"},
-		chunks:    []graph.ChunkSearchRow{{ID: "t4-passage", Text: "Ceramic kit passage."}},
+		chunks:    []graph.ChunkSearchRow{{ID: "t4-passage", DocID: "t4-doc", Domain: "dental", Text: "Ceramic kit passage."}},
 		products: func(_ context.Context, query, domain string, limit int) ([]graph.Product, error) {
 			if query != "ceramic kit" || domain != "dental" || limit != 3 {
 				t.Errorf("title lookup got query=%q domain=%q limit=%d", query, domain, limit)
@@ -103,7 +104,7 @@ func TestAgentSearchMeaningExcludesTitlesAndKeepsPassage(t *testing.T) {
 	}
 	emb := &meaningSearchEmbedder{}
 	s := &Server{store: st, emb: emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-	out, _ := meaningSearchResult(t, withDomain(t.Context(), "dental"), s, `{"query":"ceramic kit","limit":6}`)
+	out, _ := meaningSearchResult(t, withDomain(t.Context(), "dental"), s, "ceramic kit", `{"query":"ceramic kit","limit":6}`)
 	if len(out.Hits) != 6 || out.MeaningError != "" || out.ProductsError != "" {
 		t.Fatalf("want six hits and no errors, got %+v", out)
 	}
@@ -117,8 +118,8 @@ func TestAgentSearchMeaningExcludesTitlesAndKeepsPassage(t *testing.T) {
 	if h := out.Hits[2]; h.ExcerptCut == nil || !*h.ExcerptCut || h.TextTruncated == nil || *h.TextTruncated {
 		t.Errorf("want excerpt_cut=true and text_truncated=false for the agent's 160-rune cut, got %+v", h)
 	}
-	if h := out.Hits[5]; h.Kind != "chunk" || h.ID != "t4-passage" || st.chunkRead.Load() != 1 {
-		t.Fatalf("want one lookup and a reserved passage, got %+v in %d reads", h, st.chunkRead.Load())
+	if h := out.Hits[3]; h.Kind != "chunk" || h.ID != "t4-passage" || st.chunkRead.Load() != 1 {
+		t.Fatalf("want one lookup and a passage after the products, got %+v in %d reads", h, st.chunkRead.Load())
 	}
 	if n := emb.calls.Load(); n != 1 {
 		t.Fatalf("EmbedQuery calls = %d, want 1", n)
@@ -146,7 +147,7 @@ func TestAgentSearchMeaningCompletenessWithoutHits(t *testing.T) {
 				},
 			}
 			s := &Server{store: st, emb: &meaningSearchEmbedder{}, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-			_, raw := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","kind":"product"}`)
+			_, raw := meaningSearchResult(t, t.Context(), s, "ceramic", `{"query":"ceramic","kind":"product"}`)
 			if string(raw) != tc.want {
 				t.Errorf("search result = %s, want %s", raw, tc.want)
 			}
@@ -175,7 +176,7 @@ func TestAgentSearchMeaningPreservesMatchTruncation(t *testing.T) {
 				},
 			}
 			s := &Server{store: st, emb: &meaningSearchEmbedder{}, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-			out, _ := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","kind":"product"}`)
+			out, _ := meaningSearchResult(t, t.Context(), s, "ceramic", `{"query":"ceramic","kind":"product"}`)
 			if len(out.Hits) != 1 {
 				t.Fatalf("want one meaning hit, got %+v", out)
 			}
@@ -207,14 +208,14 @@ func TestAgentSearchMeaningTitleSaturation(t *testing.T) {
 				}
 				emb := &meaningSearchEmbedder{}
 				s := &Server{store: st, emb: emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-				out, _ := meaningSearchResult(t, t.Context(), s, fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":4}`, kind))
+				out, _ := meaningSearchResult(t, t.Context(), s, "ceramic", fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":4}`, kind))
 				synctest.Wait()
-				want, calls := 2, int32(1)
+				want := 2
 				if kind == "product" {
-					want, calls = 4, 0
+					want = 4
 				}
-				if len(out.Hits) != want || out.MeaningError != "" || emb.calls.Load() != calls {
-					t.Fatalf("want %d title hits and %d embeddings, got %+v and %d embeddings", want, calls, out, emb.calls.Load())
+				if len(out.Hits) != want || out.MeaningError != "" || emb.calls.Load() != 1 {
+					t.Fatalf("want %d title hits and one embedding for independent retrieval, got %+v and %d embeddings", want, out, emb.calls.Load())
 				}
 				for _, h := range out.Hits {
 					if h.Match != "title" {
@@ -240,7 +241,7 @@ func TestAgentSearchMeaningSkipsPunctuationOnlyQuery(t *testing.T) {
 				}
 				emb := &meaningSearchEmbedder{}
 				s := &Server{store: st, emb: emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-				_, raw := meaningSearchResult(t, t.Context(), s, fmt.Sprintf(`{"query":"?!…","kind":%q}`, kind))
+				_, raw := meaningSearchResult(t, t.Context(), s, "?!…", fmt.Sprintf(`{"query":"?!…","kind":%q}`, kind))
 				synctest.Wait()
 				if n := emb.calls.Load(); n != 0 {
 					t.Errorf("EmbedQuery calls = %d, want 0", n)
@@ -266,20 +267,20 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 		wantElapsed, wantGraphBudget  time.Duration
 		wantVectorEntity              bool
 	}{
-		{"entity wait expires first", "auto", "", 400, 260, 100, 0, false, 0, 0, 260, 140, false},
-		{"embedding finishes before entity cutoff", "auto", "", 400, 150, 100, 0, false, 0, 0, 150, 250, true},
-		{"auto wait and graph share the default deadline", "auto", "timeout", 2000, 1080, 0, 20, true, 0, 0, 1320, 240, false},
-		{"auto override includes remaining embedding", "auto", "timeout", 2000, 1060, 0, 20, true, 100, 0, 1120, 60, false},
-		{"auto times out awaiting the embedding", "auto", "timeout", 2000, 1500, 0, 20, false, 0, 0, 1320, 0, false},
+		{"entity wait expires first", "auto", "", 400, 260, 100, 0, false, 0, 0, 260, 40, false},
+		{"embedding finishes before entity cutoff", "auto", "", 400, 150, 100, 0, false, 0, 0, 150, 150, true},
+		{"auto wait and graph share the default deadline", "auto", "timeout", 2000, 80, 0, 20, true, 0, 0, 320, 240, true},
+		{"auto override includes remaining embedding", "auto", "timeout", 2000, 60, 0, 20, true, 100, 0, 120, 60, true},
+		{"auto times out awaiting the embedding", "auto", "timeout", 2000, 500, 0, 20, false, 0, 0, 320, 0, false},
 		{"product times out awaiting the embedding", "product", "timeout", 2000, 1900, 0, 100, false, 0, 0, 1500, 0, false},
-		{"product override includes title and embedding", "product", "timeout", 2000, 260, 0, 100, true, 0, 400, 400, 40, false},
+		{"product override includes title and shared embedding", "product", "timeout", 2000, 260, 0, 100, true, 0, 400, 400, 140, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				var graphBudget time.Duration
 				st := &productSearchToolStore{
-					chunks:         []graph.ChunkSearchRow{{ID: "t4-passage", Text: "Ceramic kit passage."}},
+					chunks:         []graph.ChunkSearchRow{{ID: "t4-passage", DocID: "t4-doc", Text: "Ceramic kit passage."}},
 					entityLag:      tc.lexical * time.Millisecond,
 					vectorIDs:      []string{vectorEntityID},
 					vectorEntities: []graph.EntitySearchRow{{ID: vectorEntityID, Name: "Ceramic", Domain: "dental"}},
@@ -297,14 +298,11 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 						return graph.ProductTextSearchResult{Hits: []graph.ProductTextHit{meaningSearchHit("t4-meaning", "Ceramic")}}, nil
 					},
 				}
-				ended := make(chan error, 1)
 				emb := &meaningSearchEmbedder{embed: func(ctx context.Context, q string) ([]float64, error) {
 					select {
 					case <-time.After(tc.embed * time.Millisecond):
-						ended <- nil
 						return graphtest.ProductTextEmbedder{}.EmbedQuery(ctx, q)
 					case <-ctx.Done():
-						ended <- ctx.Err()
 						return nil, ctx.Err()
 					}
 				}}
@@ -312,7 +310,9 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 					Search: true, SearchTimeout: tc.productOverride * time.Millisecond, AutoTimeout: tc.autoOverride * time.Millisecond,
 				}}
 				s := &Server{store: st, emb: emb, cfg: cfg}
-				out, _ := meaningSearchResult(t, t.Context(), s, fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":4}`, tc.kind))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				out, _ := meaningSearchResult(t, ctx, s, "ceramic", fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":4}`, tc.kind))
 				if elapsed := time.Since(start); elapsed != tc.wantElapsed*time.Millisecond {
 					t.Errorf("search elapsed %s, want %dms", elapsed, tc.wantElapsed)
 				}
@@ -333,9 +333,6 @@ func TestAgentSearchMeaningDeadlines(t *testing.T) {
 				}
 				if n := emb.calls.Load(); n != 1 {
 					t.Errorf("EmbedQuery calls = %d, want 1", n)
-				}
-				if err := <-ended; tc.embed > tc.wantElapsed && !errors.Is(err, context.Canceled) {
-					t.Errorf("outstanding embedding at tool return got %v, want cancellation", err)
 				}
 			})
 		})
@@ -365,6 +362,7 @@ func TestAgentSearchMeaningParentCancellation(t *testing.T) {
 			}
 			cancel()
 		}()
+		ctx = s.evidenceContext(ctx, "ceramic", nil)
 		_, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"ceramic","kind":"product"}`))
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("search error = %v, want context.Canceled", err)
@@ -400,7 +398,7 @@ func TestAgentSearchMeaningErrors(t *testing.T) {
 				},
 			}
 			s := &Server{store: st, emb: tc.emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-			out, _ := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","kind":"product"}`)
+			out, _ := meaningSearchResult(t, t.Context(), s, "ceramic", `{"query":"ceramic","kind":"product"}`)
 			if out.MeaningError != tc.status || out.ProductsError != "index_too_large" || len(out.Hits) != 0 {
 				t.Errorf("want independent title and meaning errors, got %+v", out)
 			}
@@ -408,27 +406,36 @@ func TestAgentSearchMeaningErrors(t *testing.T) {
 	}
 }
 
-func TestAgentSearchMeaningFlagOffGolden(t *testing.T) {
+func TestAgentSearchMeaningFlagOff(t *testing.T) {
 	st := &productSearchToolStore{
 		chunks: []graph.ChunkSearchRow{{ID: "t4-passage", DocID: "t4-doc", Domain: "dental", Title: "Guide", Text: "Ceramic kit passage."}},
 		products: func(context.Context, string, string, int) ([]graph.Product, error) {
 			return []graph.Product{{ID: "t4-title", Domain: "dental", Store: "t4.test", ProductID: "t4.test:1", Title: "Ceramic", Brand: "Acme"}}, nil
 		},
 	}
-	emb := &meaningSearchEmbedder{}
-	s := &Server{store: st, emb: emb}
-	_, auto := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","limit":2}`)
-	_, product := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","kind":"product"}`)
 	const title = `{"domain":"dental","kind":"product","id":"t4-title","title":"Ceramic","store":"t4.test","product_id":"t4.test:1","brand":"Acme"}`
-	const passage = `{"domain":"dental","kind":"chunk","id":"t4-passage","title":"Guide","score":0.016666666666666666,"snippet":"Ceramic kit passage.","document_id":"t4-doc"}`
-	if want := `{"hits":[` + title + `,` + passage + `]}`; string(auto) != want {
-		t.Errorf("auto search bytes\ngot  %s\nwant %s", auto, want)
-	}
-	if want := `{"hits":[` + title + `]}`; string(product) != want {
-		t.Errorf("product search bytes\ngot  %s\nwant %s", product, want)
-	}
-	if n := emb.calls.Load(); n != 1 {
-		t.Errorf("flag-off calls = %d, want only the regular auto embedding", n)
+	const passage = `{"direct":true,"domain":"dental","kind":"chunk","id":"t4-passage","title":"Guide","score":0.016666666666666666,"snippet":"Ceramic kit passage.","document_id":"t4-doc"}`
+	for _, tc := range []struct {
+		kind string
+		want string
+	}{
+		{"auto", `{"hits":[` + title + `,` + passage + `]}`},
+		{"product", `{"context":[` + passage + `],"hits":[` + title + `]}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			emb := &meaningSearchEmbedder{}
+			s := &Server{store: st, emb: emb}
+			_, raw := meaningSearchResult(t, t.Context(), s, "ceramic", fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":2}`, tc.kind))
+			if string(raw) != tc.want {
+				t.Errorf("search result bytes\ngot  %s\nwant %s", raw, tc.want)
+			}
+			if st.textSearchCalled.Load() {
+				t.Error("flag-off search reached the product text store")
+			}
+			if n := emb.calls.Load(); n != 1 {
+				t.Errorf("flag-off calls = %d, want one embedding for independent retrieval", n)
+			}
+		})
 	}
 }
 
@@ -454,7 +461,7 @@ func TestAgentSearchMeaningFitsEncodedMixedResult(t *testing.T) {
 		st.entities = append(st.entities, graph.EntitySearchRow{ID: fmt.Sprintf("t4-entity-%03d", i), Name: wide})
 	}
 	s := &Server{store: st, emb: &meaningSearchEmbedder{}, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
-	out, raw := meaningSearchResult(t, t.Context(), s, `{"query":"ceramic","limit":100}`)
+	out, raw := meaningSearchResult(t, t.Context(), s, "ceramic", `{"query":"ceramic","limit":100}`)
 	if len(raw) > toolResultCap || len(out.Hits) < 3 || out.HitsOmitted <= 0 || len(out.Hits)+out.HitsOmitted != 100 {
 		t.Fatalf("got %d encoded bytes, %d hits, %d omitted", len(raw), len(out.Hits), out.HitsOmitted)
 	}

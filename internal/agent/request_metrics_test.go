@@ -73,7 +73,7 @@ func TestAgentToolRequestMetrics(t *testing.T) {
 	m := obs.New()
 	s := NewServer(config.Config{}, &graph.Store{}, nil)
 	s.SetMetrics(m)
-	ctx := context.Background()
+	ctx := s.evidenceContext(t.Context(), "!!!", nil)
 	for _, tc := range []struct {
 		name, args string
 		wantError  bool

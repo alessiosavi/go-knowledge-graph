@@ -31,7 +31,7 @@ type productSearchToolStore struct {
 	chunkRead        atomic.Int32
 }
 
-func TestAgentDensePassageSurvivesEntityLedByteFitting(t *testing.T) {
+func TestAgentDensePassageSurvivesSearchByteFitting(t *testing.T) {
 	st := &densePassageToolStore{productSearchToolStore: productSearchToolStore{
 		entities: []graph.EntitySearchRow{
 			{ID: "entity", Name: "exact lookup", Domain: "dental", Type: strings.Repeat("x", 3000)},
@@ -41,13 +41,20 @@ func TestAgentDensePassageSurvivesEntityLedByteFitting(t *testing.T) {
 	}}
 	server := &Server{store: st, emb: densePassageEmbedder{}}
 	ctx := WithEvalSearchLegOverrides(withDomain(t.Context(), "dental"), map[string]bool{"chunk_dense": true})
+	ctx = server.evidenceContext(ctx, "What should I look up?", nil)
 	value, err := server.toolSearch(ctx, json.RawMessage(`{"query":"exact lookup","kind":"auto","limit":3}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hits := value.(searchOut).Hits
-	if len(hits) != 2 || hits[0].ID != "entity" || hits[1].ID != "dense-only" {
-		t.Fatalf("got %d hits, want entity followed by dense-only passage", len(hits))
+	if len(hits) != 2 {
+		t.Fatalf("got %d hits, want the exact-match entity followed by the dense passage", len(hits))
+	}
+	if h := hits[0]; h.Kind != "entity" || h.ID != "entity" {
+		t.Errorf("first hit = %s %q, want the exact-match entity", h.Kind, h.ID)
+	}
+	if h := hits[1]; h.Kind != "chunk" || h.ID != "dense-only" || h.Snippet == nil || *h.Snippet != "Dense passage" {
+		t.Errorf("second hit = %s %q, want dense-only chunk with its passage text", h.Kind, h.ID)
 	}
 	raw, err := json.Marshal(value)
 	if err != nil || len(raw) > toolResultCap {
@@ -65,14 +72,16 @@ func (*densePassageToolStore) ChunkDenseEligible(_ context.Context, override *bo
 	return override != nil && *override, nil
 }
 func (*densePassageToolStore) ChunkDenseRound(context.Context, []float64, int, graph.Scope, graph.DateWindow, string) ([]graph.ChunkDenseHit, error) {
-	return []graph.ChunkDenseHit{{ChunkSearchRow: graph.ChunkSearchRow{ID: "dense-only", Title: strings.Repeat("é", toolResultCap), Text: "Dense passage"}}}, nil
+	return []graph.ChunkDenseHit{{ChunkSearchRow: graph.ChunkSearchRow{
+		ID: "dense-only", DocID: "doc", Domain: "dental", Title: strings.Repeat("é", toolResultCap), Text: "Dense passage",
+	}}}, nil
 }
 
 func TestAgentEvalSearchLegsReadPassageOnce(t *testing.T) {
 	st := &productSearchToolStore{
 		vectorIDs: []string{"entity-a", "entity-b"},
 		entities:  []graph.EntitySearchRow{{ID: "entity-a", Domain: "dental"}, {ID: "entity-b", Domain: "dental"}},
-		chunks:    []graph.ChunkSearchRow{{ID: "passage", Text: "The implant kit includes a drill."}},
+		chunks:    []graph.ChunkSearchRow{{ID: "passage", DocID: "doc", Domain: "dental", Text: "The implant kit includes a drill."}},
 		products: func(context.Context, string, string, int) ([]graph.Product, error) {
 			return []graph.Product{{ID: "one", ProductID: "example.com:1"}}, nil
 		},
@@ -80,6 +89,7 @@ func TestAgentEvalSearchLegsReadPassageOnce(t *testing.T) {
 	server := &Server{store: st, emb: productSearchTestEmbedder{}}
 	var observation EvalObservation
 	ctx := WithEvalObservation(withDomain(t.Context(), "dental"), &observation)
+	ctx = server.evidenceContext(ctx, "implant kit", nil)
 	result, err := server.toolSearch(ctx, json.RawMessage(`{"query":"implant kit","kind":"auto","limit":2}`))
 	if err != nil {
 		t.Fatal(err)
@@ -156,13 +166,13 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 		wantTotalHits    int
 		wantKinds        []string
 	}{
-		{"limit one", "auto", 1, true, 0, 1, []string{"entity"}},
+		{"limit one", "auto", 1, true, 0, 1, []string{"chunk"}},
 		{"limit two with fused entities", "auto", 2, true, 1, 2, []string{"product", "chunk"}},
-		{"limit twenty", "auto", 20, true, 3, 20, []string{"product", "product", "product", "entity"}},
+		{"limit twenty", "auto", 20, true, 3, 20, []string{"product", "product", "product", "chunk"}},
 		{"limit twenty no passages", "auto", 20, false, 3, 20, []string{"product", "product", "product", "entity"}},
 		{"products only", "product", 20, true, 20, 5, []string{"product", "product", "product", "product", "product"}},
-		{"entity only", "entity", 20, true, 0, 20, []string{"entity"}},
-		{"chunk only", "chunk", 20, true, 0, 1, []string{"chunk"}},
+		{"entity hits", "entity", 20, true, 3, 20, []string{"entity"}},
+		{"chunk hits", "chunk", 20, true, 3, 1, []string{"chunk"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &productSearchToolStore{vectorIDs: []string{"entity-00", "entity-01"}}
@@ -170,7 +180,7 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 				st.entities = append(st.entities, graph.EntitySearchRow{ID: fmt.Sprintf("entity-%02d", i), Name: "Implant", Domain: "dental"})
 			}
 			if tc.passages {
-				st.chunks = []graph.ChunkSearchRow{{ID: "passage", Text: "The implant kit includes a drill."}}
+				st.chunks = []graph.ChunkSearchRow{{ID: "passage", DocID: "doc", Domain: "dental", Text: "The implant kit includes a drill."}}
 			}
 			calls := make(chan int, 1)
 			st.products = func(_ context.Context, query, domain string, limit int) ([]graph.Product, error) {
@@ -186,8 +196,9 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 				return products, nil
 			}
 			s := &Server{store: st, emb: productSearchTestEmbedder{}}
+			ctx := s.evidenceContext(withDomain(t.Context(), "dental"), "implant kit", nil)
 			args := fmt.Sprintf(`{"query":"implant kit","kind":%q,"limit":%d,"since":"2024-01-01","until":"2025-01-01"}`, tc.kind, tc.limit)
-			result, err := s.execTool(withDomain(t.Context(), "dental"), "search", json.RawMessage(args))
+			result, err := s.execTool(ctx, "search", json.RawMessage(args))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -203,6 +214,9 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 			if limit != tc.wantProductLimit {
 				t.Errorf("product leg requested %d hits, want %d", limit, tc.wantProductLimit)
 			}
+			if (tc.kind == "entity" || tc.kind == "chunk") && len(out.Catalogue) != tc.wantProductLimit {
+				t.Errorf("catalogue = %+v, want %d products", out.Catalogue, tc.wantProductLimit)
+			}
 			kinds := make([]string, len(out.Hits))
 			for i, hit := range out.Hits {
 				kinds[i] = hit.Kind
@@ -214,15 +228,11 @@ func TestAgentSearchProductPlacement(t *testing.T) {
 				}
 			}
 			if !slices.Equal(kinds[:len(tc.wantKinds)], tc.wantKinds) ||
-				slices.Contains(kinds, "chunk") != (tc.passages && tc.limit > 1 && tc.kind != "entity" && tc.kind != "product") {
+				slices.Contains(kinds, "chunk") != (tc.passages && (tc.kind == "auto" || tc.kind == "chunk")) {
 				t.Errorf("hit kinds=%v, want prefix %v and passage when appropriate", kinds, tc.wantKinds)
 			}
-			wantChunkReads := 0
-			if tc.kind == "auto" || tc.kind == "chunk" {
-				wantChunkReads = 1
-			}
-			if reads := int(st.chunkRead.Load()); reads != wantChunkReads {
-				t.Errorf("chunk reads=%d, want %d", reads, wantChunkReads)
+			if reads := st.chunkRead.Load(); reads != 1 {
+				t.Errorf("chunk reads=%d, want 1", reads)
 			}
 		})
 	}
@@ -246,7 +256,7 @@ func TestAgentSearchAutoProductSlots(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s/limit_%d", tc.kind, tc.limit), func(t *testing.T) {
 			st := &productSearchToolStore{
-				chunks: []graph.ChunkSearchRow{{ID: "passage", Text: "The implant kit includes a drill."}},
+				chunks: []graph.ChunkSearchRow{{ID: "passage", DocID: "doc", Text: "The implant kit includes a drill."}},
 				products: func(_ context.Context, _, _ string, limit int) ([]graph.Product, error) {
 					products := make([]graph.Product, min(limit, 6))
 					for i := range products {
@@ -262,7 +272,8 @@ func TestAgentSearchAutoProductSlots(t *testing.T) {
 				st.entities = append(st.entities, graph.EntitySearchRow{ID: fmt.Sprintf("entity-%02d", i), Name: "Implant"})
 			}
 			args := fmt.Sprintf(`{"query":"implant kit","kind":%q,"limit":%d}`, tc.kind, tc.limit)
-			result, err := s.execTool(t.Context(), "search", json.RawMessage(args))
+			ctx := s.evidenceContext(t.Context(), "implant kit", nil)
+			result, err := s.execTool(ctx, "search", json.RawMessage(args))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +313,7 @@ func TestAgentProductSearchFailureKeepsRegularHits(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &productSearchToolStore{chunks: []graph.ChunkSearchRow{{ID: "passage", Text: "Implant kit passage."}}}
+			st := &productSearchToolStore{chunks: []graph.ChunkSearchRow{{ID: "passage", DocID: "doc", Text: "Implant kit passage."}}}
 			st.products = func(ctx context.Context, _, _ string, _ int) ([]graph.Product, error) {
 				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 200*time.Millisecond {
 					t.Error("product request missing its 200 ms deadline")
@@ -310,12 +321,13 @@ func TestAgentProductSearchFailureKeepsRegularHits(t *testing.T) {
 				return nil, tc.search(ctx)
 			}
 			s := &Server{store: st}
-			result, err := s.execTool(t.Context(), "search", json.RawMessage(`{"query":"implant kit"}`))
+			ctx := s.evidenceContext(t.Context(), "implant kit", nil)
+			result, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"implant kit"}`))
 			if err != nil {
 				t.Fatal(err)
 			}
 			out := unmarshalResult[searchOut](t, result)
-			if out.ProductsError != tc.wantStatus || len(out.Hits) != 1 || out.Hits[0].ID != "passage" {
+			if out.ProductsError != tc.wantStatus || !out.Incomplete || len(out.Hits) != 1 || out.Hits[0].ID != "passage" {
 				t.Fatalf("out=%+v, want the passage and error %q", out, tc.wantStatus)
 			}
 		})
@@ -407,7 +419,8 @@ func TestAgentProductOnlySearchReportsOmittedHits(t *testing.T) {
 		},
 	}
 	s := &Server{store: st}
-	result, err := s.execTool(t.Context(), "search", json.RawMessage(`{"query":"implant kit","kind":"product","limit":100}`))
+	ctx := s.evidenceContext(t.Context(), "implant kit", nil)
+	result, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"implant kit","kind":"product","limit":100}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,14 +450,15 @@ func TestCompactSearchProductShortensEscapedTitle(t *testing.T) {
 
 func TestAgentProductSearchKeepsPassageWithOversizedProduct(t *testing.T) {
 	st := &productSearchToolStore{
-		chunks: []graph.ChunkSearchRow{{ID: "passage", Text: "Implant kit passage."}},
+		chunks: []graph.ChunkSearchRow{{ID: "passage", DocID: "doc", Text: "Implant kit passage."}},
 		products: func(context.Context, string, string, int) ([]graph.Product, error) {
 			return []graph.Product{{ID: "best", Domain: "dental", Store: strings.Repeat("s", toolResultCap),
 				ProductID: strings.Repeat("p", toolResultCap), Title: "Implant Kit", Brand: "Acme"}}, nil
 		},
 	}
 	s := &Server{store: st}
-	result, err := s.execTool(t.Context(), "search", json.RawMessage(`{"query":"implant kit","limit":2}`))
+	ctx := s.evidenceContext(t.Context(), "implant kit", nil)
+	result, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"implant kit","limit":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
