@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -15,15 +14,7 @@ import (
 
 // Search-only candidates never affect canonical keys or get-by-name selectors.
 // Each suggestion is checked against the live scoped entity and alias list.
-// Every partition has independent admission, timeout backoff and refresh.
-// Evict the least recently requested partition at the resident bound.
 type entityNameCache struct {
-	mu         sync.Mutex
-	partitions map[string]*entityPartition
-	generation uint64
-}
-type entityPartition struct {
-	used     uint64
 	current  atomic.Pointer[entityNames]
 	building sync.Mutex
 }
@@ -37,43 +28,9 @@ type entityNames struct {
 
 var errEntityDiscoveryBudget = errors.New("entity discovery time budget exhausted")
 
-func (c *entityNameCache) partition(domain string) *entityPartition {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.partitions == nil {
-		c.partitions = make(map[string]*entityPartition)
-	}
-	p := c.partitions[domain]
-	if p == nil {
-		if len(c.partitions) >= 4 {
-			var oldest string
-			var age uint64
-			for key, entry := range c.partitions {
-				if age == 0 || entry.used < age {
-					oldest, age = key, entry.used
-				}
-			}
-			delete(c.partitions, oldest)
-			slog.Debug("entity index eviction", "partitions", len(c.partitions))
-		}
-		p = &entityPartition{}
-		c.partitions[domain] = p
-	}
-	c.generation++
-	p.used = c.generation
-	return p
-}
-func (c *entityNameCache) invalidate() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	clear(c.partitions)
-}
-
-func (s *Store) entityNameSnapshot(ctx context.Context, domain string) (snapshot *entityNames) {
-	c := s.entityNames.partition(domain)
-	start := time.Now()
+func (s *Store) entityNameSnapshot(ctx context.Context) (snapshot *entityNames) {
+	c := &s.entityNames
 	if v := c.current.Load(); v != nil && time.Now().Before(v.until) {
-		slog.DebugContext(ctx, "entity name index reused", "fresh_for", time.Until(v.until), "labels", len(v.labels))
 		return v
 	}
 	if !c.building.TryLock() {
@@ -94,9 +51,9 @@ func (s *Store) entityNameSnapshot(ctx context.Context, domain string) (snapshot
 		return nil
 	}
 	const maxLabels = 16000
-	recs, err := s.runRead(ctx, `MATCH (e:Entity {domain:$domain})
+	recs, err := s.runRead(ctx, `MATCH (e:Entity)
  UNWIND [e.name] + coalesce(e.aliases, []) AS label
- RETURN e.id AS id,e.domain AS domain,left(label,257) AS value LIMIT $cap`, map[string]any{"cap": maxLabels + 1, "domain": domain})
+ RETURN e.id AS id,e.domain AS domain,left(label,257) AS value LIMIT $cap`, map[string]any{"cap": maxLabels + 1})
 	if err != nil || len(recs) > maxLabels {
 		return nil
 	}
@@ -119,17 +76,12 @@ func (s *Store) entityNameSnapshot(ctx context.Context, domain string) (snapshot
 		fields = append(fields, namedFields{domain: l.domain, primary: words})
 		v.labels = append(v.labels, l)
 	}
-	v.indexes = indexNames(ctx, len(fields), func(i int) namedFields { return fields[i] }, true, 8<<20)
+	v.indexes = indexNames(ctx, len(fields), func(i int) namedFields { return fields[i] }, s.vocabulary, 24<<20)
 	if ctx.Err() != nil {
 		return nil
 	}
 	v.until = time.Now().Add(time.Minute)
 	c.current.Store(v)
-	bytes := 0
-	if idx := v.indexes[domain]; idx != nil {
-		bytes = idx.estimatedBytes
-	}
-	slog.DebugContext(ctx, "entity name index", "estimated_matcher_bytes", bytes, "labels", len(v.labels), "build_duration", time.Since(start), "partial", v.indexes == nil)
 	return v
 }
 
@@ -140,57 +92,37 @@ func (s *Store) expandEntityNames(ctx context.Context, q string, scope Scope, ba
 	if len(words) == 0 || len(words) > 32 {
 		return base
 	}
-	domains := scope.Domains
-	if scope.All() {
-		// The domain directory is bounded. Never scan every entity to enumerate it.
-		rows, err := s.runRead(ctx, `MATCH (d:Domain) RETURN d.id AS domain ORDER BY domain LIMIT 64`, nil)
-		if err != nil {
-			return base
-		}
-		for _, r := range rows {
-			domains = append(domains, getString(r, "domain"))
-		}
-		for _, r := range base {
-			if !slices.Contains(domains, r.Domain) {
-				domains = append(domains, r.Domain)
-			}
-		}
-	}
-	type choice struct {
-		match nameMatch
-		label entityLabel
-	}
-	var candidates []choice
-	for _, domain := range domains {
-		if ctx.Err() != nil {
-			break
-		}
-		v := s.entityNameSnapshot(ctx, domain)
-		if v == nil || v.exact == nil {
-			continue
-		}
-		hits := map[int]nameMatch{}
-		for _, i := range v.exact[strings.Join(words, " ")] {
-			hits[i] = nameMatch{row: i, rank: 4}
-		}
-		if idx := v.indexes[domain]; idx != nil {
-			remaining := 4096
-			idx.match(ctx, words, hits, &remaining)
-		}
-		for hit := range maps.Values(hits) {
-			candidates = append(candidates, choice{hit, v.labels[hit.row]})
-		}
-	}
-	if len(candidates) == 0 {
+	v := s.entityNameSnapshot(ctx)
+	if v == nil || v.exact == nil {
 		return base
 	}
-	slices.SortFunc(candidates, func(a, b choice) int {
-		return cmp.Or(a.match.compare(b.match), cmp.Compare(a.label.id, b.label.id), cmp.Compare(a.label.text, b.label.text))
+	hits := map[int]nameMatch{}
+	for _, i := range v.exact[strings.Join(words, " ")] {
+		if scope.Contains(v.labels[i].domain) {
+			hits[i] = nameMatch{row: i, rank: 4}
+		}
+	}
+	domains := scope.Domains
+	if scope.All() {
+		domains = slices.Sorted(maps.Keys(v.indexes))
+	}
+	remaining := 4096
+	for _, domain := range domains {
+		if idx := v.indexes[domain]; idx != nil && !idx.match(ctx, words, hits, &remaining) {
+			return base
+		}
+	}
+	if len(hits) == 0 {
+		return base
+	}
+	candidates := slices.Collect(maps.Values(hits))
+	slices.SortFunc(candidates, func(a, b nameMatch) int {
+		return cmp.Or(a.compare(b), cmp.Compare(v.labels[a.row].id, v.labels[b.row].id), cmp.Compare(a.row, b.row))
 	})
 	lookups := make([]map[string]any, 0, min(len(candidates), 60))
 	for _, hit := range candidates[:min(len(candidates), 60)] {
-		l := hit.label
-		lookups = append(lookups, map[string]any{"id": l.id, "domain": l.domain, "value": l.text, "rank": hit.match.rank})
+		l := v.labels[hit.row]
+		lookups = append(lookups, map[string]any{"id": l.id, "domain": l.domain, "value": l.text, "rank": hit.rank})
 	}
 	recs, err := s.runRead(ctx, `UNWIND $labels AS l
  MATCH (e:Entity {id:l.id})
@@ -220,7 +152,6 @@ func (s *Store) expandEntityNames(ctx context.Context, q string, scope Scope, ba
 	}
 	live := entitySearchRows(recs)
 	for _, r := range live[:split] {
-		r.VerifiedName = true
 		add(r)
 	}
 	if len(base) > 0 {

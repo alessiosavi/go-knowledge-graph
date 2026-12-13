@@ -5,8 +5,8 @@
       {
         "role": "system",
         "content": {
-          "sha256": "a90f9c9c49899de27808cf29678c838ac96af6fdbefe8dc11ecfa54c6235a533",
-          "bytes": 6258
+          "sha256": "1c9a8a3f8b22ab0654918b6822dc045c8f32625788c1930859e665acd69be2fd",
+          "bytes": 5526
         }
       },
       {
@@ -251,8 +251,8 @@
       {
         "role": "system",
         "content": {
-          "sha256": "a90f9c9c49899de27808cf29678c838ac96af6fdbefe8dc11ecfa54c6235a533",
-          "bytes": 6258
+          "sha256": "1c9a8a3f8b22ab0654918b6822dc045c8f32625788c1930859e665acd69be2fd",
+          "bytes": 5526
         }
       },
       {
@@ -279,7 +279,7 @@
       },
       {
         "role": "user",
-        "content": "Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. Use [[product_id]] for a product that answers the request. When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so. Use at most 10 product markers. This cap takes precedence over the other product marker rules. If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers. Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, even if they do not meet the request, unless the shopper excludes them. Place each product marker right after its name, using the full store-prefixed product_id (for example Example Lamp [[shop.example:123]]); if a product_id contains brackets, commas, spaces or a line break, use its id instead. Mark each passage you rely on as [[chunk id]], one marker per id. Write no other ids, hashes or links.\n- Example with placeholder ids (not real products): \"Example Lamp [[shop.example:123]] is dimmable.\"\n- Preserve competing interpretations. Search for the expression itself. Similarity and co-occurrence are leads only. Open suggested products and require independent context. Use every supporting edge for a chain.\n- For terminology, ambiguous names, technical attributes or chains, return private JSON {\"evidence_sections\":[{\"kind\":\"excerpt\",\"sources\":[\"chunk id\"]}],\"clarify\":false,\"language\":\"en\"}. Use kind identity with product, attribute with product, field, exact value including unit and optional variant, agreement with independent sources and identical value, or chain with ordered sources (reverse_second=true for edges sharing a target). Include only permitted details. Keep ordinary presentation rules for other answers.\n- Do not say a product lacks a feature unless what you read says so.\n- When the user message contains conversation context, everything after the first line that is exactly \"New question:\" is the shopper's current request. Use products on screen and conversation history only to resolve references such as \"this\", \"these\", or \"the second one\".\n- Answer in the language of the shopper's current question.\n- If a point asked was not in the evidence you read, say it could not be verified."
+        "content": "Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. Use [[product_id]] for a product that answers the request. When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products, answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so. Use at most 10 product markers. This cap takes precedence over the other product marker rules. If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers. Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, even if they do not meet the request, unless the shopper excludes them. Place each product marker right after its name, using the full store-prefixed product_id (for example Example Lamp [[shop.example:123]]); if a product_id contains brackets, commas, spaces or a line break, use its id instead. Mark each passage you rely on as [[chunk id]], one marker per id. Write no other ids, hashes or links.\n- Example with placeholder ids (not real products): \"Example Lamp [[shop.example:123]] is dimmable.\"\n- Do not say a product lacks a feature unless what you read says so.\n- When the user message contains conversation context, everything after the first line that is exactly \"New question:\" is the shopper's current request. Use products on screen and conversation history only to resolve references such as \"this\", \"these\", or \"the second one\".\n- Answer in the language of the shopper's current question.\n- If a point asked was not in the evidence you read, say it could not be verified."
       }
     ],
     "temperature": 0

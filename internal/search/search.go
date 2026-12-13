@@ -45,12 +45,7 @@ type Hit struct {
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
 
-	verifiedName   bool
-	mentions       int
-	Direct         bool        `json:"-"`
-	Provenance     *Provenance `json:"-"`
-	tier, coverage int
-	repeated       bool
+	mentions int
 }
 
 const rrfK = 60
@@ -84,8 +79,6 @@ type options struct {
 	window         graph.DateWindow
 	observeLeg     func(string, int)
 	legOverrides   map[string]bool
-	contextual     bool
-	entityLimit    int
 	reservePassage bool
 	observePassage func(Hit)
 }
@@ -201,17 +194,9 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	if err != nil {
 		return nil, err
 	}
-	// Keep a small margin to fuse completed lexical rows if the
-	// optional embedding or vector read uses the rest of the budget.
-	optional := ctx
-	if deadline, ok := ctx.Deadline(); ok && opt.contextual && emb != nil {
-		var cancel context.CancelFunc
-		optional, cancel = context.WithDeadline(ctx, deadline.Add(-12*time.Millisecond))
-		defer cancel()
-	}
 	var vectors queryVectorLegs
 	if emb != nil && ctx.Err() == nil {
-		vectorCtx, cancel := context.WithCancel(optional)
+		vectorCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		vectors = prepareQueryVectors(vectorCtx, st, emb, q, kind, opt)
 	}
@@ -222,7 +207,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		if vectors.entity {
 			entityFuture = vectors.future
 		}
-		entities = entityCandidates(optional, st, entityRows, entityFuture, limit, opt)
+		entities = entityCandidates(ctx, st, entityRows, entityFuture, limit, opt)
 	}
 
 	if kind == "entity" {
@@ -231,7 +216,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(optional, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
+	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -352,7 +337,7 @@ func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRo
 	for id, score := range fused {
 		row := rows[id]
 		hits = append(hits, Hit{
-			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount, verifiedName: row.VerifiedName,
+			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount,
 		})
 	}
 	return hits
@@ -459,9 +444,6 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
 			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
-	}
-	if opt.contextual {
-		return contextualHits(topHits(hits, len(hits)), byID, q, limit), len(semantic) > 0
 	}
 	hits = topHits(hits, limit)
 	words := snippetQuery(q)

@@ -77,7 +77,7 @@ func TestAnswerSeenIndexFromEachTool(t *testing.T) {
 	}
 	results := answerToolResults(t, stub, 1)
 	seen := run.Seen
-	for _, p := range []graph.Product{titleProduct, foundProduct, detailProduct} {
+	for _, p := range []graph.Product{titleProduct, foundProduct, detailProduct, linkedProduct} {
 		for _, token := range []string{p.ID, p.ProductID} {
 			if got, ok := seen.Product(token); !ok || got != p.ProductID {
 				t.Errorf("Product(%q) = %q, %v", token, got, ok)
@@ -125,12 +125,8 @@ func TestAnswerSeenIndexFromEachTool(t *testing.T) {
 		}
 	}
 	links := seen.Links("chunk-00")
-	for _, token := range []string{linkedProduct.ID, linkedProduct.ProductID} {
-		if _, ok := seen.Product(token); ok {
-			t.Errorf("code outside the visible excerpt established %q", token)
-		}
-	}
-	if len(links) != 1 || links[0].Kind != "page" {
+	if len(links) != 2 || links[0].Kind != "page" || links[1].ProductID != linkedProduct.ProductID || links[1].Kind != "" ||
+		!links[1].OutsideReturnedText || !slices.Equal(links[1].Via, []string{"code"}) {
 		t.Errorf("chunk links = %+v", links)
 	}
 }

@@ -46,7 +46,7 @@ func TestProductLinkCacheCatalogueLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	warm, rebuilt := []int{1}, []int{1, 4}
+	warm, rebuilt := []int{1}, []int{1, 3}
 	f.snapshot(pushA, 1, "imported",
 		pushRecord(pushOne, "Original", "null", `{"scalar":"AA12345", "list":"CC-12345/AM12345/AA-12345"}`),
 		pushRecord(pushTwo, "Ambiguous", "null", `{"scalar":"AM-12345"}`))
@@ -78,13 +78,13 @@ func TestProductLinkCacheCatalogueLifecycle(t *testing.T) {
 	f.activate(pushB)
 	read("different release activated without import", rebuilt)
 	require(f.store.DeleteProductStore(ctx, pushStore))
-	read("wipe", []int{1, 3})
+	read("wipe", rebuilt)
 	require(f.store.UnbindProductStore(ctx, pushStore))
 	read("unbind", []int{1, 1})
 	require(f.store.runProductWrite(ctx, func(tx neo4j.ManagedTransaction) error {
 		return txBindProductStore(ctx, tx, pushStore, "push-rebound")
 	}))
-	read("rebind", []int{1, 3})
+	read("rebind", rebuilt)
 }
 
 func TestProductLinkCacheNewerTokenDuringBuild(t *testing.T) {

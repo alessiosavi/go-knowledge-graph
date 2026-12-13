@@ -11,7 +11,6 @@ type EvidenceRequest struct {
 
 type EvidenceEdge struct {
 	From, To  string
-	Type      string
 	Passage   ChunkSearchRow
 	Hop       int
 	Confirmed bool

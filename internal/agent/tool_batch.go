@@ -74,7 +74,6 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 	limit := s.cfg.Agent.ToolCallLimit()
 	outcomes := make([]toolOutcome, len(calls))
 	admitted := 0
-	evidence := evidenceFor(ctx)
 	for i, tc := range calls {
 		call := &outcomes[i].call
 		*call = obs.AgentToolCall{Step: step, Call: i + 1, Tool: tc.Function.Name, Arguments: tc.Function.Arguments}
@@ -88,14 +87,6 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		case response != nil && response.executed+admitted >= response.maxToolCalls:
 			call.Err, call.Refused = errors.New("tool-call budget for this response exceeded"), obs.RefusedResponseCap
 		default:
-			if evidence != nil {
-				switch call.Tool {
-				case "search":
-					evidence.searchPlanned = true
-				case "find_products":
-					evidence.findPlanned = true
-				}
-			}
 			admitted++
 		}
 	}
@@ -166,8 +157,11 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				answer.Tools = append(answer.Tools, call.Tool)
 				if call.Truncated {
 					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
+				} else if call.Err == nil && encErr == nil {
+					answer.Seen.record(call.Tool, outcome.result)
 				}
 			}
+			outcome.result = nil
 			item := EvidenceItem{Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), Result: raw}
 			if answer == nil {
 				transcript.evidence = append(transcript.evidence, item)
@@ -189,17 +183,6 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 					call.Truncated, transcript.clipped = true, true
 				}
 			}
-			if e := evidenceFor(ctx); e != nil {
-				v := visibleTool{name: call.Tool}
-				if call.Err == nil && encErr == nil && !call.Truncated && result == string(raw) {
-					v.result = outcome.result
-				}
-				e.visible = append(e.visible, v)
-				e.clipped = e.clipped || call.Truncated
-			} else if answer != nil && !call.Truncated && call.Err == nil && encErr == nil {
-				answer.Seen.record(call.Tool, outcome.result)
-			}
-			outcome.result = nil
 			transcript.bytes += len(result)
 			visible[call.Call-1] = result
 			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]

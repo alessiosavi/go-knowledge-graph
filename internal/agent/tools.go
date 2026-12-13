@@ -21,18 +21,16 @@ import (
 // Result shapes mirror the REST/MCP wire vocabulary so the model, the
 // evidence array and the UI share one language.
 type searchHitOut struct {
-	Direct     bool               `json:"direct,omitempty"`
-	Provenance *search.Provenance `json:"provenance,omitempty"`
-	Domain     *string            `json:"domain,omitempty"`
-	Kind       string             `json:"kind"`
-	ID         string             `json:"id"`
-	Title      string             `json:"title"`
-	Score      *float64           `json:"score,omitempty"`
-	Snippet    *string            `json:"snippet,omitempty"`
-	DocumentID string             `json:"document_id,omitempty"`
-	Store      string             `json:"store,omitempty"`
-	ProductID  string             `json:"product_id,omitempty"`
-	Brand      string             `json:"brand,omitempty"`
+	Domain     *string  `json:"domain,omitempty"`
+	Kind       string   `json:"kind"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Score      *float64 `json:"score,omitempty"`
+	Snippet    *string  `json:"snippet,omitempty"`
+	DocumentID string   `json:"document_id,omitempty"`
+	Store      string   `json:"store,omitempty"`
+	ProductID  string   `json:"product_id,omitempty"`
+	Brand      string   `json:"brand,omitempty"`
 
 	NameReason    string  `json:"name_reason,omitempty"`
 	NameSpan      string  `json:"name_span,omitempty"`
@@ -49,12 +47,6 @@ type searchHitOut struct {
 }
 
 type searchOut struct {
-	Suggestions      []searchHitOut `json:"suggestions,omitempty"`
-	independent      bool
-	Context          []searchHitOut `json:"context,omitempty"`
-	Entities         []searchHitOut `json:"entities,omitempty"`
-	Catalogue        []searchHitOut `json:"catalogue,omitempty"`
-	Incomplete       bool           `json:"incomplete,omitempty"`
 	NameGuidance     string         `json:"name_guidance,omitempty"`
 	NamesPartial     bool           `json:"names_partial,omitempty"`
 	Hits             []searchHitOut `json:"hits"`
@@ -182,7 +174,7 @@ const (
 func toolDefs(names bool) []toolDef {
 	nameHelp := ""
 	if names {
-		nameHelp = " Exact codes carry match=code. A separate suggestions list carries unverified name_reason, name_span and ambiguous. Follow name_guidance. names_partial means the candidate search was incomplete."
+		nameHelp = " Catalogue hits can also carry match=code or match=name with name_reason (separator, edit or phonetic), name_span and ambiguous. Follow name_guidance. names_partial means the candidate search was incomplete."
 	}
 	return []toolDef{
 		functionTool("search",
@@ -410,10 +402,6 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	req.ProductsLimit = limit
-	if e := evidenceFor(ctx); e != nil {
-		// A conversation may request a known document without a search.
-		e.resolved()
-	}
 	return chunkread.Read(ctx, s.store, req)
 }
 
@@ -475,9 +463,6 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		productLimit = min(s.cfg.Agent.SearchProductSlots(), limit/2)
 	}
 
-	if e := evidenceFor(ctx); e != nil {
-		return s.coordinatedSearch(ctx, e, args.Query, kind, limit, productLimit, window)
-	}
 	emb := s.emb
 	var future *search.QueryEmbedding
 	var availability string
@@ -504,9 +489,47 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 	}
 	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
-	out, err = s.productResults(ctx, args.Query, domain, kind, productLimit, searchMeaning, availability, future, out)
-	if err != nil {
-		return nil, err
+	if productLimit > 0 {
+		meaningCtx := ctx
+		if future != nil && kind == "product" {
+			var cancel context.CancelFunc
+			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
+			defer cancel()
+		}
+		discovery, issue := s.searchProductHits(ctx, args.Query, domain, productLimit)
+		out.ProductsError = issue
+		out.NamesPartial = discovery.Partial
+		for _, h := range discovery.Base {
+			hit := productSuggestionHit(h)
+			if hit.Match != "code" {
+				hit.Match = ""
+			}
+			out.Hits = append(out.Hits, hit)
+		}
+		if meaningEnabled {
+			for i := range out.Hits {
+				if out.Hits[i].Match == "" {
+					out.Hits[i].Match = "title"
+				}
+			}
+			if searchMeaning && len(out.Hits) < productLimit {
+				out.MeaningError = availability
+				if future != nil {
+					if kind == "auto" {
+						var cancel context.CancelFunc
+						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
+						defer cancel()
+					}
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
+				}
+			}
+		}
+		if len(discovery.Names) > 0 {
+			out.mergeNames(discovery, productLimit)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
 		slots := limit - len(out.Hits)

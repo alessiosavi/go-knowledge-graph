@@ -882,7 +882,6 @@ SET e.aliases = $aliases`,
 	if err != nil {
 		return fmt.Errorf("graph: set entity aliases: %w", err)
 	}
-	s.entityNames.invalidate()
 	return nil
 }
 

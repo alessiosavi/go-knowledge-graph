@@ -22,14 +22,14 @@ func TestNameEvidenceJourney(t *testing.T) {
 		t.Fatal("discovery tool descriptions")
 	}
 	server := Server{store: &discoveryStore{}}
-
+	server.cfg.Discovery.WordLists = "fixture"
 	ctx := withDomain(t.Context(), "shop")
 	result, err := server.toolSearch(ctx, json.RawMessage(`{"query":"stone","kind":"product","limit":3}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	o := result.(searchOut)
-	if len(o.Hits) != 1 || o.Hits[0].ID != "other" || len(o.Suggestions) != 1 || !o.Suggestions[0].Ambiguous || o.NameGuidance == "" {
+	if len(o.Hits) != 2 || o.Hits[0].ID != "other" || !o.Hits[1].Ambiguous || o.NameGuidance == "" {
 		t.Fatal(o)
 	}
 	s := newSeenIndex()

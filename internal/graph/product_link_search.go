@@ -16,7 +16,6 @@ import (
 var ErrProductLinkSearchTooLarge = errors.New("product link search index too large")
 
 type searchableProduct struct {
-	aliases     [][]string
 	product     Product
 	title       []string
 	titlePhrase string

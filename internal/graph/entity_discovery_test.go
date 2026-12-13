@@ -2,7 +2,6 @@ package graph
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,15 +14,15 @@ func TestEntityNameRetryBudget(t *testing.T) {
 		defer stop()
 		child, cancel := context.WithTimeoutCause(parent, time.Second, errEntityDiscoveryBudget)
 		defer cancel()
-		if st.entityNameSnapshot(child, "shop") != nil || st.entityNames.partition("shop").current.Load() != nil {
+		if st.entityNameSnapshot(child) != nil || st.entityNames.current.Load() != nil {
 			t.Fatal("caller deadline suppressed other callers")
 		}
 		timeout, release := context.WithTimeoutCause(t.Context(), 0, errEntityDiscoveryBudget)
 		defer release()
-		if st.entityNameSnapshot(timeout, "shop") != nil {
+		if st.entityNameSnapshot(timeout) != nil {
 			t.Fatal("unexpected snapshot")
 		}
-		cached := st.entityNameSnapshot(t.Context(), "shop")
+		cached := st.entityNameSnapshot(t.Context())
 		if cached == nil || cached.exact != nil || time.Until(cached.until) != 30*time.Second {
 			t.Fatalf("missing retry backoff: %+v", cached)
 		}
@@ -32,11 +31,12 @@ func TestEntityNameRetryBudget(t *testing.T) {
 
 func TestScopedEntityDiscovery(t *testing.T) {
 	st := foldIntegrationStore(t)
+	st.vocabulary = &nameVocabulary{words: map[string]bool{"the": true}}
 	foldTestWrite(t, st, `CREATE (:Entity {id:'a',key:'a',domain:'shop',name:'Orbelux',aliases:['Heliokit']}),
  (:Entity {id:'b',key:'b',domain:'other',name:'Orbelux',aliases:['Heliokit']})`, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if st.entityNameSnapshot(ctx, "shop") != nil || st.entityNames.partition("shop").current.Load() != nil {
+	if st.entityNameSnapshot(ctx) != nil || st.entityNames.current.Load() != nil {
 		t.Fatal("cancelled caller poisoned name cache")
 	}
 	for _, q := range []string{"heliokit", "helioikt", "orbelxu"} {
@@ -51,25 +51,5 @@ func TestScopedEntityDiscovery(t *testing.T) {
 	rows, err := st.EntityTextSearchIn(t.Context(), "heliokit", Exact("shop"), 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatal("stale alias", rows, err)
-	}
-}
-
-func TestNamePartitionsDoNotEvictSmallerDomain(t *testing.T) {
-	var c entityNameCache
-	first := c.partition("first")
-	for _, key := range []string{"second", "third", "fourth", "fifth"} {
-		c.partition(key)
-	}
-	if len(c.partitions) != 4 || c.partitions["first"] == first {
-		t.Fatal("unbounded entity cache")
-	}
-	indexes := indexNames(t.Context(), 500, func(i int) namedFields {
-		if i == 0 {
-			return namedFields{domain: "small", primary: []string{"lumora"}}
-		}
-		return namedFields{domain: "large", primary: []string{fmt.Sprintf("label%d", i)}}
-	}, true, 4096)
-	if indexes["small"] == nil || indexes["large"] != nil {
-		t.Fatal("oversized domain changed small domain eligibility")
 	}
 }

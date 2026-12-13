@@ -559,7 +559,7 @@ func TestFindProductsQueryEncodedBudget(t *testing.T) {
 			},
 		})
 	}
-	fitted, err := fitProductQueryResult(meaningProductsOut{ProductQueryResult: out})
+	fitted, err := fitProductQueryResult(out)
 	wire, marshalErr := json.Marshal(fitted)
 	if err != nil || marshalErr != nil || len(wire) > agentResultBudget || len(fitted.Hits) == 0 ||
 		len(fitted.Hits) >= len(out.Hits) {

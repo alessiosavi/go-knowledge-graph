@@ -24,7 +24,7 @@ func (s *Server) searchProductHits(ctx context.Context, query, domain string, li
 	results := make(chan result, 1)
 	go func() {
 		var r result
-		if st, ok := s.store.(search.ProductNames); ok {
+		if st, ok := s.store.(search.ProductNames); ok && s.cfg.Discovery.WordLists != "" {
 			r.discovery, r.err = st.DiscoverProducts(ctx, query, domain, limit)
 		} else {
 			var products []graph.Product
@@ -58,8 +58,6 @@ func productSuggestionHit(h graph.ProductSuggestion) searchHitOut {
 	hit := searchHitOut{Kind: "product", ID: p.ID, Domain: &p.Domain, Store: p.Store, ProductID: p.ProductID,
 		Title: truncateSearchRunes(p.Title, 200), Brand: truncateSearchRunes(p.Brand, 80), Match: h.Match}
 	switch h.Match {
-	case "code":
-		hit.NameSpan = h.Span
 	case "separator", "edit", "phonetic":
 		hit.Match = "name"
 		hit.NameReason = h.Match
@@ -71,28 +69,24 @@ func productSuggestionHit(h graph.ProductSuggestion) searchHitOut {
 
 const nameGuidance = "Name suggestions are unverified. Open get_product before citing. For ambiguous terms keep the ordinary interpretation and require independent context or a matching code from get_chunks. Ask for clarification if unsure."
 
-func (out *searchOut) suggest(query string, candidates []graph.ProductSuggestion) {
-	ids := make([]string, len(out.Hits))
+func (out *searchOut) mergeNames(d graph.ProductDiscovery, limit int) {
+	base := slices.Clone(d.Base)
+	previous := map[string]searchHitOut{}
 	for i, h := range out.Hits {
-		ids[i] = h.ID
-		if h.Match == "code" {
-			continue
-		}
-		for _, candidate := range candidates {
-			if candidate.Product.ID == h.ID && (h.Match == "meaning" || !containsWords(terms(query), terms(candidate.Product.Title))) {
-				out.Hits[i].NameSpan = candidate.Span
-				out.Hits[i].NameReason = candidate.Match
-				out.Hits[i].Ambiguous = true
-				out.NameGuidance = nameGuidance
-			}
+		previous[h.ID] = h
+		if i >= len(d.Base) {
+			base = append(base, graph.ProductSuggestion{Product: graph.Product{ID: h.ID}, Match: "meaning"})
 		}
 	}
-	if extra, ok := graph.AdditionalName(query, candidates, ids); ok {
-		hit := productSuggestionHit(extra)
-		if size, err := searchHitSize(hit); err == nil && size <= 4096 {
-			out.Suggestions = []searchHitOut{hit}
+	out.Hits = out.Hits[:0]
+	for _, h := range graph.MergeProductNames(base, d.Names, limit) {
+		hit := productSuggestionHit(h)
+		if hit.Match == "name" {
 			out.NameGuidance = nameGuidance
+		} else {
+			hit = previous[hit.ID]
 		}
+		out.Hits = append(out.Hits, hit)
 	}
 }
 
@@ -280,50 +274,4 @@ func compactSearchProduct(hit searchHitOut, budget int) (searchHitOut, int, erro
 	compact.Title = truncateSearchRunes(hit.Title, (budget-emptySize)/6)
 	size, err = searchHitSize(compact)
 	return compact, size, err
-}
-
-func (s *Server) productResults(ctx context.Context, query, domain, kind string, productLimit int, searchMeaning bool, availability string, future *search.QueryEmbedding, out searchOut) (searchOut, error) {
-	if productLimit > 0 {
-		meaningCtx := ctx
-		if future != nil && kind == "product" {
-			var cancel context.CancelFunc
-			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
-			defer cancel()
-		}
-		discovery, issue := s.searchProductHits(ctx, query, domain, productLimit)
-		out.ProductsError = issue
-		out.NamesPartial = discovery.Partial
-		for _, h := range discovery.Base {
-			hit := productSuggestionHit(h)
-			if hit.Match != "code" {
-				hit.Match = ""
-			}
-			out.Hits = append(out.Hits, hit)
-		}
-		if s.cfg.ProductText.Search {
-			for i := range out.Hits {
-				if out.Hits[i].Match == "" {
-					out.Hits[i].Match = "title"
-				}
-			}
-			if searchMeaning && len(out.Hits) < productLimit {
-				out.MeaningError = availability
-				if future != nil {
-					if kind == "auto" {
-						var cancel context.CancelFunc
-						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
-						defer cancel()
-					}
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
-				}
-			}
-		}
-		if len(discovery.Names) > 0 {
-			out.suggest(query, discovery.Names)
-		}
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-	}
-	return out, nil
 }

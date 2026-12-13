@@ -171,8 +171,8 @@ func TestProductPagePrecedenceChunksAndReportUnion(t *testing.T) {
 
 	count := countProductReadStatements(t, f.store)
 	out := getLinkedProduct(t, f.store, pushOne, "")
-	if !slices.Equal(count.statements, []int{3, 1, 4, 2, 1}) || count.queries[len(count.queries)-1] != productPageChunksQuery {
-		t.Fatalf("cold read statements = %v, want direct, token, four index statements, two page statements, one chunk batch", count.statements)
+	if !slices.Equal(count.statements, []int{3, 1, 3, 2, 1}) || count.queries[len(count.queries)-1] != productPageChunksQuery {
+		t.Fatalf("cold read statements = %v, want direct, token, three index statements, two page statements, one chunk batch", count.statements)
 	}
 	if out.PagesMissing || out.PagesPartial != "" || len(out.Pages) != 3 {
 		t.Fatalf("pages = %+v, missing = %t, partial = %q", out.Pages, out.PagesMissing, out.PagesPartial)

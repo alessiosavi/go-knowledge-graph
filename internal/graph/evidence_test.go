@@ -67,23 +67,3 @@ func TestEvidenceNeighborhood(t *testing.T) {
 		}
 	}
 }
-
-func TestPassageOnlyDirectedEvidence(t *testing.T) {
-	st := foldIntegrationStore(t)
-	foldTestWrite(t, st, `CREATE (a:Entity {id:'a',domain:'shop'}),(b:Entity {id:'b',domain:'shop'}),
- (d:Document {id:'doc',domain:'shop',status:'done'}),
- (d)-[:HAS_CHUNK]->(c:Chunk {id:'seed',domain:'shop',doc_id:'doc',text:'alert signal on B'}),
- (c)-[:MENTIONS]->(b),(a)-[:DRIVES {doc_id:'doc',chunk_id:'seed',judge:'confirmed'}]->(b)`, nil)
-	for _, domain := range []string{"shop", "other"} {
-		edges, err := st.SearchEvidence(t.Context(), EvidenceRequest{Scope: Exact(domain), Passages: []string{"seed"}, Hops: 2, Limit: 200})
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := slices.ContainsFunc(edges, func(e EvidenceEdge) bool {
-			return e.From == "a" && e.To == "b" && e.Type == "DRIVES" && e.Confirmed && e.Passage.ID == "seed"
-		})
-		if found != (domain == "shop") || domain == "other" && len(edges) > 0 {
-			t.Fatal(domain, edges)
-		}
-	}
-}

@@ -197,7 +197,7 @@ func TestAnswerPromptMarkerRuleIsFirst(t *testing.T) {
 			}
 		})
 	}
-	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + evidencePolicy + answerEvidenceRules + answerLanguageRule
+	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + answerEvidenceRules + answerLanguageRule
 	if !strings.HasPrefix(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), wantFinal) {
 		t.Error("budget-final prompt must place the marker rule and bulleted example before the evidence rules, immediately after the opening")
 	}

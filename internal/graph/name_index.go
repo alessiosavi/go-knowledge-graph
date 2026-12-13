@@ -1,11 +1,14 @@
 package graph
 
 import (
+	"bufio"
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"hash/maphash"
 	"iter"
-	"maps"
+	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,6 +16,50 @@ import (
 
 	"github.com/alessiosavi/GoGPUtils/stringutil"
 )
+
+// A lexicon is local to the process. No requests, catalogue terms or
+// dictionaries leave it. Never silently enable edits with an empty word list.
+type nameVocabulary struct {
+	words   map[string]bool
+	italian bool
+}
+
+func loadNameVocabulary(paths, locale string) (*nameVocabulary, error) {
+	if strings.TrimSpace(paths) == "" {
+		return nil, nil
+	}
+	v := &nameVocabulary{words: make(map[string]bool), italian: locale == "it"}
+	remaining := 24 << 20
+	for _, path := range strings.Split(paths, ",") {
+		f, err := os.Open(strings.TrimSpace(path))
+		if err != nil {
+			return nil, err
+		}
+		scan := bufio.NewScanner(f)
+		for scan.Scan() {
+			remaining -= len(scan.Bytes()) + 1
+			if remaining < 0 || len(v.words) >= 1200000 {
+				f.Close()
+				return nil, errors.New("name word lists exceed 24 MiB or 1.2 million words")
+			}
+			for w := range strings.FieldsSeq(scan.Text()) {
+				v.words[FoldProductSearchText(w)] = true
+				break
+			}
+		}
+		if err := errors.Join(scan.Err(), f.Close()); err != nil {
+			return nil, err
+		}
+	}
+	if len(v.words) == 0 {
+		return nil, fmt.Errorf("empty name word lists")
+	}
+	return v, nil
+}
+
+func (v *nameVocabulary) ordinary(w string) bool {
+	return IsProductSearchStopword(w) || v != nil && v.words[w]
+}
 
 func nameSpans(words []string, width int) iter.Seq2[[]string, string] {
 	return func(yield func([]string, string) bool) {
@@ -37,13 +84,11 @@ func nameSpans(words []string, width int) iter.Seq2[[]string, string] {
 // The deletion index is a sorted array of (prefix fingerprint, term ID).
 // Collisions only nominate a candidate. The full string must still verify.
 type nameIndex struct {
-	partial        bool
-	estimatedBytes int
-	tree           nameTrie
-
+	lex     *nameVocabulary
+	vocab   map[string]bool
 	terms   []nameTerm
 	compact map[string]int
-
+	sounds  map[string][]int
 	seed    maphash.Seed
 	deletes []uint64
 }
@@ -56,9 +101,9 @@ type nameTerm struct {
 	last        int
 }
 type namePosting struct {
-	row                  int
-	phrase               string
-	title, approx, alias bool
+	row           int
+	phrase        string
+	title, approx bool
 }
 
 func (idx *nameIndex) prefixKeys(key string, edits int, visit func(uint64)) {
@@ -79,77 +124,63 @@ func (idx *nameIndex) prefixKeys(key string, edits int, visit func(uint64)) {
 	}
 }
 
+var italianSounds = strings.NewReplacer("ph", "f", "th", "t", "ck", "c", "qu", "cu", "k", "c", "y", "i", "w", "v", "x", "s", "h", "")
+
+func italianSound(key string) string {
+	var r []rune
+	for _, c := range italianSounds.Replace(key) {
+		if len(r) == 0 || r[len(r)-1] != c || !unicode.IsLetter(c) {
+			r = append(r, c)
+		}
+	}
+	if len(r) > 0 && strings.ContainsRune("aeiou", r[len(r)-1]) {
+		r = r[:len(r)-1]
+	}
+	return string(r)
+}
+
 type namedFields struct {
 	domain             string
 	primary, secondary []string
-	aliases            [][]string
 }
 
-func buildNameIndexes(ctx context.Context, rows []searchableProduct, trie bool, budget int) map[string]*nameIndex {
+func buildNameIndexes(ctx context.Context, rows []searchableProduct, lex *nameVocabulary, budget int) map[string]*nameIndex {
 	return indexNames(ctx, len(rows), func(i int) namedFields {
 		row := rows[i]
-		return namedFields{row.product.Domain, row.title, strings.Fields(row.brandPhrase), row.aliases}
-	}, trie, budget)
+		return namedFields{row.product.Domain, row.title, strings.Fields(row.brandPhrase)}
+	}, lex, budget)
 }
 
-// Admit the smallest domains first. An oversized partition cannot evict
-// another domain. Fall back to individual observed words under pressure.
-func indexNames(ctx context.Context, count int, get func(int) namedFields, trie bool, budget int) map[string]*nameIndex {
-	groups := map[string][]int{}
+// Keep a separate vocabulary per domain. The budget covers postings,
+// dictionary entries and deletion keys. If exceeded, exact reads still work.
+func indexNames(ctx context.Context, count int, get func(int) namedFields, lex *nameVocabulary, budget int) map[string]*nameIndex {
+	indexes := map[string]*nameIndex{}
 	for i := range count {
+		row := get(i)
 		if ctx.Err() != nil {
 			return nil
 		}
-		d := get(i).domain
-		groups[d] = append(groups[d], i)
-	}
-	domains := slices.Sorted(maps.Keys(groups))
-	slices.SortStableFunc(domains, func(a, b string) int { return cmp.Compare(len(groups[a]), len(groups[b])) })
-	indexes := map[string]*nameIndex{}
-	for _, d := range domains {
-		for _, compact := range []bool{false, true} {
-			idx, left := indexPartition(ctx, groups[d], get, trie, budget, compact)
-			if idx != nil {
-				idx.partial = compact
-				indexes[d] = idx
-				budget = left
-				break
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
+		domain := row.domain
+		idx := indexes[domain]
+		if idx == nil {
+			budget -= 512
+			idx = &nameIndex{lex: lex, vocab: map[string]bool{}, compact: map[string]int{}, sounds: map[string][]int{}, seed: maphash.MakeSeed()}
+			indexes[domain] = idx
 		}
-		if indexes[d] == nil {
-			if len(domains) == 1 {
-				return nil
-			}
-			indexes[d] = nil
-		}
-	}
-	return indexes
-}
-func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, trie bool, budget int, compact bool) (*nameIndex, int) {
-	initial := budget
-	budget -= 512
-	idx := &nameIndex{compact: map[string]int{}, seed: maphash.MakeSeed()}
-	for _, i := range ids {
-		row := get(i)
-		if ctx.Err() != nil || budget < 0 {
-			return nil, 0
-		}
-		for field, words := range append([][]string{row.primary, row.secondary}, row.aliases...) {
-			width := 4
-			if field == 1 {
-				width = 2
-			}
-			if compact {
-				width = 1
-			}
-			for span, key := range nameSpans(words, width) {
-				if budget < 0 || ctx.Err() != nil {
-					return nil, 0
+		for field, words := range [][]string{row.primary, row.secondary} {
+			for _, w := range words {
+				if !idx.vocab[w] {
+					budget -= 72
+					idx.vocab[w] = true
 				}
-				if utf8.RuneCountInString(key) < 3 || !strings.ContainsFunc(key, unicode.IsLetter) {
+			}
+			for span, key := range nameSpans(words, 4-field*2) {
+				if budget < 0 || ctx.Err() != nil {
+					return nil
+				}
+				if utf8.RuneCountInString(key) < 3 || !slices.ContainsFunc(span, func(w string) bool {
+					return utf8.RuneCountInString(w) >= 3 && strings.ContainsFunc(w, unicode.IsLetter) && !lex.ordinary(w)
+				}) {
 					continue
 				}
 				id, ok := idx.compact[key]
@@ -168,52 +199,42 @@ func indexPartition(ctx context.Context, ids []int, get func(int) namedFields, t
 					t.postings = nil
 					continue
 				}
-				approx := len(span) <= 2 && utf8.RuneCountInString(key) >= 4
+				approx := lex != nil && len(span) <= 2
 				t.approximate = t.approximate || approx
 				budget -= 80 + len(key)
-				t.postings = append(t.postings, namePosting{i, strings.Join(span, " "), field != 1, approx, field >= 2})
+				t.postings = append(t.postings, namePosting{i, strings.Join(span, " "), field == 0, approx})
 			}
 		}
 	}
-	{
+	for _, idx := range indexes {
 		count := 0
 		for _, t := range idx.terms {
 			if t.approximate && len(t.postings) > 0 {
 				count++
 			}
 		}
-		if !trie {
-			budget -= count * 29 * 8
-		}
+		budget -= count * (29*8 + 104)
 		if budget < 0 {
-			return nil, 0
+			return nil
 		}
-		if !trie {
-			idx.deletes = make([]uint64, 0, count*29)
-		}
+		idx.deletes = make([]uint64, 0, count*29)
 		for id, t := range idx.terms {
 			if ctx.Err() != nil {
-				return nil, 0
+				return nil
 			}
 			if !t.approximate || len(t.postings) == 0 {
 				continue
 			}
-			if trie {
-				before := cap(idx.tree)
-				idx.tree.insert(t.key, id)
-				budget -= 16 * (cap(idx.tree) - before)
-				if budget < 0 {
-					return nil, 0
-				}
-			} else {
-				idx.prefixKeys(t.key, 2, func(h uint64) { idx.deletes = append(idx.deletes, h|uint64(id)) })
+			idx.prefixKeys(t.key, 2, func(h uint64) { idx.deletes = append(idx.deletes, h|uint64(id)) })
+			if lex.italian {
+				s := italianSound(t.key)
+				idx.sounds[s] = append(idx.sounds[s], id)
 			}
 		}
 		slices.Sort(idx.deletes)
 		idx.deletes = slices.Compact(idx.deletes)
 	}
-	idx.estimatedBytes = initial - budget
-	return idx, budget
+	return indexes
 }
 
 type nameMatch struct {
@@ -237,23 +258,24 @@ func nameDigits(s string) string {
 func (idx *nameIndex) match(ctx context.Context, words []string, hits map[int]nameMatch, remaining *int) bool {
 	for span, key := range nameSpans(words, 4) {
 		n := utf8.RuneCountInString(key)
-		if n < 3 {
+		if n < 5 {
 			continue
 		}
 		if ctx.Err() != nil || *remaining <= 0 {
 			return false
 		}
 		phrase := strings.Join(span, " ")
+		ordinary := idx.lex == nil || !slices.ContainsFunc(span, func(w string) bool { return !idx.lex.ordinary(w) })
 		add := func(t nameTerm, match string, rank int) {
 			for _, p := range t.postings {
 				if match == "separator" {
-					if !p.title || phrase == p.phrase && !p.alias {
+					if !p.title || phrase == p.phrase {
 						continue
 					}
 				} else if !p.approx {
 					continue
 				}
-				hit := nameMatch{p.row, rank, t.frequency, match, phrase, true}
+				hit := nameMatch{p.row, rank, t.frequency, match, phrase, ordinary}
 				if old, ok := hits[p.row]; !ok || hit.compare(old) < 0 {
 					hits[p.row] = hit
 				}
@@ -262,7 +284,7 @@ func (idx *nameIndex) match(ctx context.Context, words []string, hits map[int]na
 		if id, ok := idx.compact[key]; ok {
 			add(idx.terms[id], "separator", 3)
 		}
-		if n < 5 || len(span) > 2 {
+		if len(span) > 2 || idx.lex == nil || !slices.ContainsFunc(span, func(w string) bool { return !idx.vocab[w] && !idx.lex.ordinary(w) }) {
 			continue
 		}
 		distance := 1
@@ -270,27 +292,18 @@ func (idx *nameIndex) match(ctx context.Context, words []string, hits map[int]na
 			distance = 2
 		}
 		digits := nameDigits(key)
-		if len(idx.tree) > 0 {
-			if !idx.tree.walk(ctx, key, distance, func(id, d int) bool {
-				*remaining--
-				t := idx.terms[id]
-				if d > 0 && digits == nameDigits(t.key) {
-					add(t, "edit", 3-d)
-				}
-				return *remaining > 0
-			}) {
-				return false
-			}
-			continue
-		}
 		checked := map[int]bool{}
-		verify := func(id int) {
+		verify := func(id int, phonetic bool) {
 			if *remaining <= 0 || ctx.Err() != nil {
 				return
 			}
 			*remaining--
 			term := idx.terms[id]
 			if key == term.key || digits != nameDigits(term.key) {
+				return
+			}
+			if phonetic {
+				add(term, "phonetic", 1)
 				return
 			}
 			if checked[id] {
@@ -301,13 +314,21 @@ func (idx *nameIndex) match(ctx context.Context, words []string, hits map[int]na
 				add(term, "edit", 3-d)
 			}
 		}
+		if len(span) == 1 && idx.lex.italian {
+			for _, id := range idx.sounds[italianSound(key)] {
+				verify(id, true)
+				if *remaining <= 0 {
+					return false
+				}
+			}
+		}
 		idx.prefixKeys(key, distance, func(h uint64) {
 			pos, _ := slices.BinarySearch(idx.deletes, h)
 			for _, v := range idx.deletes[pos:] {
 				if v>>32 != h>>32 || *remaining <= 0 || ctx.Err() != nil {
 					break
 				}
-				verify(int(uint32(v)))
+				verify(int(uint32(v)), false)
 			}
 		})
 	}
