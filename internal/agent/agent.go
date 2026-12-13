@@ -14,7 +14,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -343,7 +342,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	answer := answerMode(ctx)
 	turn := s.chatRequest(ask.Generation, nil)
-	turn.Tools, turn.ToolChoice = toolDefs(), "auto"
+	turn.Tools, turn.ToolChoice = modelTools[answer != nil], "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt
@@ -359,7 +358,6 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 		}
 	} else {
-		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
 		response = answer.responses
 		if response == nil {
 			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
