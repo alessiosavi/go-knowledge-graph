@@ -94,9 +94,7 @@ func newAnswerTestServer(t *testing.T, store graphStore, steps int, replies ...s
 
 func runTestAnswer(t *testing.T, s *Server, stub *llmStub, stores []string) answerRun {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(withDomain(t.Context(), answerTestDomain), s.timeout)
-	defer cancel()
-	run, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, stores, nil)
+	run, err := s.runAnswer(withDomain(t.Context(), answerTestDomain), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, stores)
 	stub.srv.Close() // Wait for all requests to be recorded.
 	if err != nil {
 		t.Fatal(err)
@@ -153,9 +151,7 @@ func TestAnswerToolAllowlist(t *testing.T) {
 
 func TestAnswerNoPlannerFallback(t *testing.T) {
 	s, stub := newAnswerTestServer(t, nil, 2, stubResponse{status: http.StatusBadRequest, body: "tools not supported"})
-	ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-	defer cancel()
-	_, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, nil, nil)
+	_, err := s.runAnswer(t.Context(), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain}, nil)
 	stub.srv.Close()
 	if err == nil || len(stub.requests) != 1 {
 		t.Fatalf("requests = %d, err = %v, want one provider error", len(stub.requests), err)
@@ -382,9 +378,7 @@ New question:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, stub := newAnswerTestServer(t, nil, 2, contentReply("Both dim."))
-			ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-			defer cancel()
-			run, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: question, Domain: answerTestDomain, Context: &tc.ctx}, nil, nil)
+			run, err := s.runAnswer(t.Context(), AnswerRequest{Question: question, Domain: answerTestDomain, Context: &tc.ctx}, nil)
 			stub.srv.Close()
 			if err != nil {
 				t.Fatal(err)
@@ -406,9 +400,7 @@ New question:
 func runAnswerWithBudgetFinal(t *testing.T, response stubResponse, generation *GenerationSettings) (answerRun, error) {
 	t.Helper()
 	s, stub := newAnswerTestServer(t, nil, 1, toolCallReply("c1", "unknown", `{}`), response)
-	ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-	defer cancel()
-	run, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain, Generation: generation}, nil, nil)
+	run, err := s.runAnswer(t.Context(), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain, Generation: generation}, nil)
 	stub.srv.Close()
 	if len(stub.requests) != 2 || stub.requests[1]["tools"] != nil || stub.requests[1]["tool_choice"] != nil {
 		t.Fatal("expected two requests and a tools-less final turn")
@@ -484,9 +476,7 @@ func TestAnswerGenerationRejection(t *testing.T) {
 	}
 	t.Run("normal", func(t *testing.T) {
 		s, stub := newAnswerTestServer(t, nil, 2, response)
-		ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-		defer cancel()
-		_, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain, Generation: settings}, nil, nil)
+		_, err := s.runAnswer(t.Context(), AnswerRequest{Question: "Find a lamp.", Domain: answerTestDomain, Generation: settings}, nil)
 		stub.srv.Close()
 		assertRejected(t, err)
 		if len(stub.requests) != 1 {

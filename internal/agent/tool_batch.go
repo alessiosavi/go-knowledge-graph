@@ -196,6 +196,8 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 				e.visible = append(e.visible, v)
 				e.clipped = e.clipped || call.Truncated
+			} else if answer != nil && !call.Truncated && call.Err == nil && encErr == nil {
+				answer.Seen.record(call.Tool, outcome.result)
 			}
 			outcome.result = nil
 			transcript.bytes += len(result)

@@ -23,7 +23,7 @@ func TestNameEvidenceJourney(t *testing.T) {
 	}
 	server := Server{store: &discoveryStore{}}
 
-	ctx := server.evidenceContext(withDomain(t.Context(), "shop"), "stone", nil)
+	ctx := withDomain(t.Context(), "shop")
 	result, err := server.toolSearch(ctx, json.RawMessage(`{"query":"stone","kind":"product","limit":3}`))
 	if err != nil {
 		t.Fatal(err)
