@@ -299,5 +299,4 @@ for the model to apply. At v4, `get_entity` names use `EntityKey` folding
 (possessives and edge punctuation), including document-scoped entities.
 Older graphs use case folding. Unscoped ambiguous names return `candidates`,
 one per domain.
-Scoped entity vector search starts at 5× depth and widens up to
-640 candidates, filtering in each read. Sparse scopes can still yield fewer hits.
+Scoped vector search over-fetches 5× then filters, which can yield fewer hits.
