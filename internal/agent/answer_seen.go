@@ -53,6 +53,8 @@ type seenIndex struct {
 	covered, incomplete, risky bool
 	question                   []string
 	rawQuestion                string
+	titleOwner                 string
+	titleCollision             bool
 	reference                  string
 	referenceTitle             []string
 	pending                    map[string]*nameEvidence
@@ -137,6 +139,7 @@ func (s *seenIndex) recordProductStore(productID string) {
 
 func (s *seenIndex) recordProducts(products []graph.Product) {
 	for _, product := range products {
+		s.observeTitle(product.ProductID, product.Title)
 		s.addProduct(product.ID, product.ProductID)
 	}
 }
@@ -224,6 +227,28 @@ func (s *seenIndex) matchesIdentifier(features []graph.ProductEvidence) bool {
 	return false
 }
 
+// Only a whole, punctuation-preserving title can stand on its own as
+// an identity request. A second visible owner blocks automatic selection,
+// even if the model opens only one of the records.
+func (s *seenIndex) observeTitle(id, title string) {
+	if id == "" || title == "" || !strings.EqualFold(strings.TrimSpace(s.rawQuestion), strings.TrimSpace(title)) {
+		return
+	}
+	if s.titleOwner != "" && s.titleOwner != id {
+		s.titleCollision = true
+	}
+	s.titleOwner = id
+}
+
+func (s *seenIndex) exactTitleRequest() bool {
+	if s.titleOwner == "" || s.titleCollision || len(s.constraint.expression) > 0 {
+		return false
+	}
+	record, ok := s.opened[s.titleOwner]
+	return ok && record.SelectedVariant == "" && record.selectedVariant == "" &&
+		strings.EqualFold(strings.TrimSpace(s.rawQuestion), strings.TrimSpace(record.Title))
+}
+
 // record indexes typed entries after fitting and the verified variant that resolved a product lookup.
 func (s *seenIndex) record(tool string, result any) {
 	switch out := result.(type) {
@@ -234,6 +259,7 @@ func (s *seenIndex) record(tool string, result any) {
 			s.evidenceHit(hit)
 			switch hit.Kind {
 			case "product":
+				s.observeTitle(hit.ProductID, hit.Title)
 				if hit.Match == "name" || hit.Ambiguous {
 					// A suggestion alone must never enter graph ID, variant, prefix
 					// recovery, or persisted conversation evidence maps.
@@ -303,6 +329,7 @@ func (s *seenIndex) record(tool string, result any) {
 		s.recordProductContext(tool, out.productContext)
 		for _, hit := range out.Hits {
 			id := hit.Product.ProductID
+			s.observeTitle(id, hit.Product.Title)
 			if id != "" && len(out.Hits) == 1 && !out.continuation && out.Cursor == "" && !hit.EvidenceTruncated && s.matchesIdentifier(hit.Evidence) {
 				s.exact[id] = true
 				if pending := s.pending[id]; pending != nil {
@@ -315,6 +342,7 @@ func (s *seenIndex) record(tool string, result any) {
 		s.recordProductContext(tool, out.productContext)
 		for _, hit := range out.Hits {
 			s.risky = true
+			s.observeTitle(hit.ProductID, hit.Title)
 			s.addProduct(hit.ID, hit.ProductID)
 			for _, match := range hit.Matched {
 				s.addProductText(hit.ProductID, answerCardText{
@@ -323,6 +351,7 @@ func (s *seenIndex) record(tool string, result any) {
 			}
 		}
 	case productDetailOut:
+		s.observeTitle(out.ProductID, out.Title)
 		s.recordProductContext(tool, out.productContext)
 		if out.ProductID == "" {
 			return

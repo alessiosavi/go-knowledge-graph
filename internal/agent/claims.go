@@ -409,7 +409,7 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 	malformed := strings.Contains(draft, `"evidence_sections"`) && !private
 	// Ordinary answers retain the established marker and caller formatting path.
 	// Ambiguous retrieval must not fall through to unverified free-form prose.
-	if len(s.constraint.expression) == 0 && !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && (len(s.direct) == 0 || !structured && s.citedVerbatim(draft)) && !(e.clipped && strings.Contains(draft, "[[")) && !s.unsupportedSpec(draft) {
+	if !s.titleCollision && len(s.constraint.expression) == 0 && !private && !malformed && !s.incomplete && !s.risky && len(s.pending) == 0 && (len(s.direct) == 0 || !structured && s.citedVerbatim(draft)) && !(e.clipped && strings.Contains(draft, "[[")) && !s.unsupportedSpec(draft) {
 		return draft
 	}
 	var lines []string
@@ -449,17 +449,25 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 			add(a)
 		}
 	}
-	if !private && structured && !malformed && s.constraint.product && !e.clipped {
+	// Risky neighbours or document hits can force validation even for
+	// a bare catalogue title. Recover only the verified identity.
+	ordinary := structured && !private && !malformed && !e.clipped
+	if ordinary && !e.customInstructions && strings.TrimSpace(draft) != "" && s.exactTitleRequest() {
+		add(assertion{Kind: "identity", Product: s.titleOwner})
+	}
+	recoveredTitle := ordinary && acceptedProducts > 0
+	if ordinary && s.constraint.product {
 		for _, id := range resolveResponseMarks(draft, s, maxAnswerCitations).Products {
 			add(assertion{Kind: "identity", Product: id})
 		}
 	}
-	if len(lines) == 0 || len(s.direct) > 1 && (!s.constraint.product || acceptedProducts == 0) {
+	if len(lines) == 0 || len(s.direct) > 1 && !recoveredTitle && (!s.constraint.product || acceptedProducts == 0) {
 		for _, id := range s.fallbackPassages(cited) {
 			add(assertion{Kind: "excerpt", Sources: []string{id}})
 		}
 	}
-	clarify := len(lines) == 0 || p.Clarify || acceptedProducts == 0 && (!private || len(p.Sections) == 0) && len(s.direct) > 1 || len(s.pending) > 0 || rejected > 0
+	competing := acceptedProducts == 0 && (!private || len(p.Sections) == 0) && len(s.direct) > 1
+	clarify := len(lines) == 0 || p.Clarify || competing || len(s.pending) > 0 && !recoveredTitle || rejected > 0
 	insufficient := len(lines) == 0
 	if s.constraint.product && acceptedProducts == 0 {
 		note := "I couldn't verify a specific product with that feature."
@@ -482,7 +490,7 @@ func (e *requestEvidence) validate(ctx context.Context, draft string, structured
 		}
 		lines = append(lines, question)
 	}
-	if structured && s.constraint.product {
+	if structured && (s.constraint.product || len(s.opened) > 0) {
 		obs.AgentAsk(ctx).ProductEvidence(len(s.constraint.qualifier) > 0, private, s.incomplete, len(s.opened), len(s.direct), proposedProducts, acceptedProducts)
 	}
 	slog.DebugContext(ctx, "answer evidence", "proposed", len(p.Sections), "rejected", rejected, "direct", len(s.direct), "clarification", clarify, "insufficient", insufficient, "distinct_documents", len(docs), "proposed_products", proposedProducts, "supported_products", acceptedProducts, "rejected_products", proposedProducts-acceptedProducts)

@@ -16,15 +16,16 @@ import (
 
 type evidenceKey struct{}
 type requestEvidence struct {
-	visible       []visibleTool
-	clipped       bool
-	searchPlanned bool // Set before launching any workers in the batch.
-	findPlanned   bool
-	jsonOutput    bool
-	seen          *seenIndex
-	coordinator   *search.Coordinator
-	products      sync.Map
-	resolved      func() string
+	visible            []visibleTool
+	clipped            bool
+	searchPlanned      bool // Set before launching any workers in the batch.
+	findPlanned        bool
+	jsonOutput         bool
+	customInstructions bool
+	seen               *seenIndex
+	coordinator        *search.Coordinator
+	products           sync.Map
+	resolved           func() string
 }
 
 func evidenceFor(ctx context.Context) *requestEvidence {

@@ -121,3 +121,63 @@ func TestClarificationOverlappingWindows(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestResponsesExactTitleWithOtherEvidence(t *testing.T) {
+	for _, draft := range []string{"Lamp a [[" + lampA + "]] weighs 997 kg.", "I found a product."} {
+		st := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
+		st.chunks = []graph.ChunkSearchRow{{ID: responseChunkA, DocID: "doc-a", Domain: "catalog", Text: "Lamp A appears in our spring catalogue."}, {ID: responseChunkB, DocID: "doc-b", Domain: "catalog", Text: "Do not confuse Lamp A with other models."}}
+		s, stub := newAnswerHTTPServer(t, st, 3, toolCallsReply(scriptedCall{"search", "search", lampSearch}, scriptedCall{"open", "get_product", `{"id":"a"}`}), contentReply(draft))
+		defer stub.srv.Close()
+		r := checkResponse(t, postResponse(s, `{"input":"Lamp A","domain":"catalog","include":["all"]}`))
+		if text := string(r["output_text"]); !strings.Contains(string(r["products"]), lampA) || !strings.EqualFold(strings.Trim(text, "\" "), "Lamp A") {
+			t.Fatalf("answer %s products %.120s", text, r["products"])
+		}
+	}
+}
+
+func TestExactTitleDoesNotRecoverAmbiguousOrUnverifiedCard(t *testing.T) {
+	for _, tc := range []string{"coverage", "collision", "pending", "unopened", "partial", "model", "variant", "clipped", "malformed", "clarify", "empty", "caller"} {
+		t.Run(tc, func(t *testing.T) {
+			s := newSeenIndex()
+			e := &requestEvidence{seen: s}
+			s.rawQuestion = "Alpha-7"
+			if tc == "partial" {
+				s.rawQuestion = "Alpha-7 with silver pulse"
+			}
+			if tc == "model" {
+				s.rawQuestion = "Alpha 7"
+			}
+			s.question = terms(s.rawQuestion)
+			p := productDetailOut{ProductDetailWithMentions: answerJourneyStore().detail}
+			p.Title = "Alpha-7"
+			if tc == "variant" {
+				p.SelectedVariant = "x"
+			}
+			hits := []searchHitOut{{Kind: "product", Match: "meaning", ProductID: lampA, Title: p.Title}}
+			if tc == "collision" {
+				hits = append(hits, searchHitOut{Kind: "product", Match: "title", ProductID: lampB, Title: "ALPHA-7"})
+			}
+			if tc == "pending" {
+				hits[0].Ambiguous = true
+			}
+			s.record("search", searchOut{Hits: hits, independent: true, Incomplete: tc == "coverage"})
+			if tc != "unopened" {
+				s.record("get_product", p)
+			}
+			e.clipped = tc == "clipped"
+			e.customInstructions = tc == "caller"
+			draft := "Alpha-7 [[" + lampA + "]]"
+			switch tc {
+			case "malformed":
+				draft = `{"evidence_sections":`
+			case "clarify":
+				draft = `{"evidence_sections":[],"clarify":true}`
+			case "empty":
+				draft = ""
+			}
+			if text := e.validate(t.Context(), draft, true); strings.Contains(text, "[[") {
+				t.Fatal(text)
+			}
+		})
+	}
+}

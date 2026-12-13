@@ -52,6 +52,14 @@ A compacted summary alone cannot restore the pair. The product evidence log
 records the ask ID, counts, proposal format, follow-up and incomplete flags
 under the existing agent log policy. It contains no question or draft text.
 
+When validation would replace an ordinary Structured draft with passages,
+a request matching one complete, opened title can retain its card. Matching
+ignores case and outer whitespace, preserves model punctuation and excludes
+variants and duplicate visible owners. Only the identity is rendered.
+This recovery skips custom caller instructions, incomplete searches, clipped
+tool output and private proposals. A description of a need alone does not
+prove that any semantically similar item satisfies it.
+
 ## Boundaries and failure modes
 
 - A coordinator belongs to one request, scope and embedding provider. It
