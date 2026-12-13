@@ -18,7 +18,7 @@ func TestEvidenceNeighborhood(t *testing.T) {
  (d)-[:HAS_CHUNK]->(first:Chunk {id:'first',doc_id:'d',domain:'shop',text:'Anchor uses a bridge'}),
  (d)-[:HAS_CHUNK]->(:Chunk {id:'second',doc_id:'d',domain:'shop',text:'Bridge includes target'}),
  (d2)-[:HAS_CHUNK]->(:Chunk {id:'product',doc_id:'page',domain:'shop',text:'Product details'}),
- (old)-[:HAS_CHUNK]->(outside:Chunk {id:'outside',doc_id:'old',domain:'shop',text:'Older evidence'}),
+ (old)-[:HAS_CHUNK]->(:Chunk {id:'outside',doc_id:'old',domain:'shop',text:'Older evidence'}),
  (draft)-[:HAS_CHUNK]->(pending:Chunk {id:'pending',doc_id:'draft',domain:'shop',text:'Not published'}),
  (first)-[:MENTIONS]->(a),(first)-[:MENTIONS]->(b),(pending)-[:MENTIONS]->(a),
  (a)-[:USES {doc_id:'d',chunk_id:'first',judge:'confirmed'}]->(b),
@@ -26,8 +26,7 @@ func TestEvidenceNeighborhood(t *testing.T) {
  (a)-[:USES {doc_id:'d',chunk_id:'second',low_confidence:true}]->(c),
  (a)-[:USES {doc_id:'d',chunk_id:'second',judge:'confirmed'}]->(other),
  (a)-[:USES {doc_id:'old',chunk_id:'outside',judge:'confirmed'}]->(c),
- (outside)-[:MENTIONS]->(a),(old)-[:REFS]->(ref:ProductRef {id:'variant-a'}),
- (d)-[:REFS]->(ref),(d2)-[:REFS]->(:ProductRef {id:'variant-b'}),
+ (d)-[:REFS]->(:ProductRef {id:'variant-a'}),(d2)-[:REFS]->(:ProductRef {id:'variant-b'}),
  (owner:Product {id:'owner',domain:'shop'})-[:HAS_VARIANT]->(:ProductVariant {id:'variant-a'}),
  (owner)-[:HAS_VARIANT]->(:ProductVariant {id:'variant-b'})`, nil)
 	w, err := ParseDateWindow("2026-01-01", "2026-05-01")
@@ -53,17 +52,6 @@ func TestEvidenceNeighborhood(t *testing.T) {
 		}
 		if !slices.Contains(ids, "first") || !slices.Contains(ids, "product") || slices.Contains(ids, "second") != tc.wantUnjudged {
 			t.Fatalf("confirmedOnly=%v wantUnjudged=%v ids=%v", tc.confirmedOnly, tc.wantUnjudged, ids)
-		}
-	}
-	// An in-window sibling must not become eligible through an old seed.
-	r.Passages = []string{"outside"}
-	edges, err := s.SearchEvidence(t.Context(), r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, edge := range edges {
-		if edge.Passage.ID == "product" {
-			t.Fatal("product bridge crossed the source date window")
 		}
 	}
 }

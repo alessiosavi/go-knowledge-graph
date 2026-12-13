@@ -94,37 +94,23 @@ func (s *Store) SearchEvidence(ctx context.Context, r EvidenceRequest) ([]Eviden
  WHERE e.id IN $ids AND e.id<>o.id AND e.domain=d.domain AND o.domain=d.domain`, `e.id AS source,o.id AS target,false AS confirmed`, share/8, true); err != nil {
 					return err
 				}
-				if r.Hops == 2 && share >= 8 {
-					// Resolve only actual references before planning the inverse
-					// variant traversal. Keep both reads in the same snapshot.
-					params["ownerLimit"] = r.Limit
-					rows, err := txRows(ctx, tx, `UNWIND $passages AS seed
+				if r.Hops == 2 {
+					// Use the canonical owner of an explicit product reference on a
+					// seed document. The other page must reference that same owner.
+					if err := read(`UNWIND $passages AS seed
  MATCH (e:Entity)<-[:MENTIONS]-(start:Chunk {id:seed})<-[:HAS_CHUNK]-(sourceDoc:Document)-[:REFS]->(ref:ProductRef)
- WHERE e.id IN $ids AND start.domain=e.domain AND start.doc_id=sourceDoc.id AND sourceDoc.domain=e.domain AND sourceDoc.status='done'
- AND ($all OR e.domain IN $domains)`+sourceDates+`
+ WHERE e.id IN $ids AND start.domain=e.domain AND start.doc_id=sourceDoc.id AND sourceDoc.domain=e.domain AND sourceDoc.status='done'`+sourceDates+`
  WITH e,sourceDoc,ref.id AS lookup_id`+resolveProductID+`
  WHERE p.domain=e.domain
- RETURN DISTINCT e.id AS anchor, sourceDoc.id AS doc, p.id AS product, e.domain AS domain
- ORDER BY anchor,doc,product LIMIT $ownerLimit`, params)
-					if err != nil {
-						return err
-					}
-					if len(rows) > 0 {
-						owners := make([]map[string]any, 0, len(rows))
-						for _, row := range rows {
-							owners = append(owners, row.AsMap())
-						}
-						params["owners"] = owners
-						if err := read(`UNWIND $owners AS seed
+ WITH DISTINCT e,sourceDoc,p AS product
  CALL {
-  WITH seed
-  WITH seed.product AS owner_id`+productOwnerRefs+`
+  WITH product
+  WITH product.id AS owner_id`+productOwnerRefs+`
   RETURN a AS relatedRef
  }
  MATCH (relatedRef)<-[:REFS]-(d:Document)-[:HAS_CHUNK]->(c:Chunk)
- WHERE d.id<>seed.doc AND d.domain=seed.domain`, `seed.anchor AS source,'product:'+seed.product AS target,false AS confirmed`, share/8, false); err != nil {
-							return err
-						}
+ WHERE d.id<>sourceDoc.id AND d.domain=e.domain`, `e.id AS source,'product:'+product.id AS target,false AS confirmed`, share/8, false); err != nil {
+						return err
 					}
 				}
 			}
