@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -111,13 +110,11 @@ func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
 	const question = "A dimmable desk lamp"
 	s, stub := newAnswerTestServer(t, nil, 2, contentReply("Here is a lamp."), contentReply("Here is a lamp."))
 	s.cfg.ProductText.Search = true
-	ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-	defer cancel()
-	if _, err := s.runStructuredAnswer(ctx, AnswerRequest{
+	if _, err := s.runAnswer(t.Context(), AnswerRequest{
 		Question: question,
 		Domain:   answerTestDomain,
 		Context:  &AnswerContext{History: []HistoryTurn{{Role: "user", Text: "Find a garden hose."}}},
-	}, nil, nil); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Ask(t.Context(), AskRequest{Question: question, Domain: answerTestDomain}); err != nil {
@@ -200,7 +197,7 @@ func TestAnswerPromptMarkerRuleIsFirst(t *testing.T) {
 			}
 		})
 	}
-	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + evidencePolicy + answerEvidenceRules + answerLanguageRule
+	wantFinal := finalPromptOpening + fmt.Sprintf(answerMarkerRule, config.MaxAnswerProducts) + "\n- " + answerMarkerExample + "\n" + answerEvidenceRules + answerLanguageRule
 	if !strings.HasPrefix(answerFinalPrompt(answerEvidenceRules+answerLanguageRule, config.MaxAnswerProducts, finalPromptOpening), wantFinal) {
 		t.Error("budget-final prompt must place the marker rule and bulleted example before the evidence rules, immediately after the opening")
 	}

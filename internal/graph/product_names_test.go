@@ -182,8 +182,6 @@ type nameSnapshotTx struct {
 
 func (tx nameSnapshotTx) Run(_ context.Context, query string, _ map[string]any) (neo4j.Result, error) {
 	switch {
-	case strings.Contains(query, "RETURN p.id AS owner,v.title AS label"):
-		return &nameSnapshotRows{}, nil
 	case query == allProductLinksQuery:
 		return tx.rows, nil
 	case strings.HasPrefix(query, productStoresMatch):

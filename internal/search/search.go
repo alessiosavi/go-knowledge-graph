@@ -15,7 +15,6 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
-	"golang.org/x/sync/errgroup"
 )
 
 // QueryEmbedder embeds a query text (structurally satisfied by the embed
@@ -45,12 +44,7 @@ type Hit struct {
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
 
-	verifiedName   bool
-	mentions       int
-	Direct         bool        `json:"-"`
-	Provenance     *Provenance `json:"-"`
-	tier, coverage int
-	repeated       bool
+	mentions int
 }
 
 const rrfK = 60
@@ -84,8 +78,6 @@ type options struct {
 	window         graph.DateWindow
 	observeLeg     func(string, int)
 	legOverrides   map[string]bool
-	contextual     bool
-	entityLimit    int
 	reservePassage bool
 	observePassage func(Hit)
 }
@@ -160,58 +152,28 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 
 	// Complete required reads before optional probes compete for connections.
 	var chunkRows []graph.ChunkSearchRow
-	var entityRows []graph.EntitySearchRow
-	readChunks := func(c context.Context) error {
-		var err error
-		chunkRows, err = st.ChunkTextSearchInWindow(c, q, opt.scope, limit, opt.window)
-		if err != nil {
-			chunkRows = nil
-			return fmt.Errorf("search: chunk text leg: %w", err)
-		}
-		return nil
-	}
-	readEntities := func(c context.Context) error {
-		var err error
-		entityRows, err = st.EntityTextSearchIn(c, q, opt.scope, limit)
-		if err != nil {
-			entityRows = nil
-			return fmt.Errorf("search: entity text leg: %w", err)
-		}
-		return nil
-	}
-	var err error
-	switch kind {
-	case "entity":
-		err = readEntities(ctx)
-	case "chunk":
-		err = readChunks(ctx)
-	default:
-		reads, readCtx := errgroup.WithContext(ctx)
-		reads.Go(func() error { return readChunks(readCtx) })
-		reads.Go(func() error { return readEntities(readCtx) })
-		err = reads.Wait()
-	}
-	// Observation callbacks need not be concurrency-safe.
 	if kind != "entity" {
+		var err error
+		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
+		if err != nil {
+			opt.recordLeg("chunk_bm25", 0)
+			return nil, fmt.Errorf("search: chunk text leg: %w", err)
+		}
 		opt.recordLeg("chunk_bm25", len(chunkRows))
 	}
+	var entityRows []graph.EntitySearchRow
 	if kind != "chunk" {
+		var err error
+		entityRows, err = st.EntityTextSearchIn(ctx, q, opt.scope, limit)
+		if err != nil {
+			opt.recordLeg("entity_text", 0)
+			return nil, fmt.Errorf("search: entity text leg: %w", err)
+		}
 		opt.recordLeg("entity_text", len(entityRows))
-	}
-	if err != nil {
-		return nil, err
-	}
-	// Keep a small margin to fuse completed lexical rows if the
-	// optional embedding or vector read uses the rest of the budget.
-	optional := ctx
-	if deadline, ok := ctx.Deadline(); ok && opt.contextual && emb != nil {
-		var cancel context.CancelFunc
-		optional, cancel = context.WithDeadline(ctx, deadline.Add(-12*time.Millisecond))
-		defer cancel()
 	}
 	var vectors queryVectorLegs
 	if emb != nil && ctx.Err() == nil {
-		vectorCtx, cancel := context.WithCancel(optional)
+		vectorCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		vectors = prepareQueryVectors(vectorCtx, st, emb, q, kind, opt)
 	}
@@ -222,7 +184,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		if vectors.entity {
 			entityFuture = vectors.future
 		}
-		entities = entityCandidates(optional, st, entityRows, entityFuture, limit, opt)
+		entities = entityCandidates(ctx, st, entityRows, entityFuture, limit, opt)
 	}
 
 	if kind == "entity" {
@@ -231,18 +193,14 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(optional, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
+	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if kind == "chunk" {
 		return chunks, nil
 	}
-	chunks, expanded := graphPassages(ctx, st, entities, chunks, q, limit, opt)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return mixedHits(entities, chunks, q, limit, denseUsed || expanded, opt), nil
+	return mixedHits(entities, chunks, q, limit, denseUsed, opt), nil
 }
 
 type queryVectorLegs struct {
@@ -352,49 +310,13 @@ func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRo
 	for id, score := range fused {
 		row := rows[id]
 		hits = append(hits, Hit{
-			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount, verifiedName: row.VerifiedName,
+			Domain: row.Domain, Kind: "entity", ID: id, Title: row.Name, Score: score, Snippet: row.Type, mentions: row.MentionCount,
 		})
 	}
 	return hits
 }
 
-type entityVectorStore interface {
-	EntityVectorRound(context.Context, []float64, int, graph.Scope, int) ([]graph.EntitySearchRow, error)
-}
-
 func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, scope graph.Scope, rows map[string]graph.EntitySearchRow) []string {
-	if rounds, ok := st.(entityVectorStore); ok {
-		depth := limit
-		if !scope.All() {
-			depth = 5 * min(limit, maxChunkANNDepth/5)
-		}
-		var best []graph.EntitySearchRow
-		for {
-			batch, err := rounds.EntityVectorRound(ctx, vec, depth, scope, limit)
-			if err != nil {
-				slog.DebugContext(ctx, "search: entity ANN round failed", "depth", depth, "err", err)
-				break
-			}
-			if ctx.Err() != nil {
-				break
-			}
-			if len(batch) > len(best) {
-				best = batch
-			}
-			if scope.All() || len(best) >= limit || depth >= maxChunkANNDepth {
-				break
-			}
-			depth = min(depth*2, maxChunkANNDepth)
-		}
-		kept := make([]string, 0, len(best))
-		for _, r := range best {
-			if scope.Contains(r.Domain) {
-				rows[r.ID] = r
-				kept = append(kept, r.ID)
-			}
-		}
-		return kept
-	}
 	vectorLimit := limit
 	if !scope.All() {
 		vectorLimit *= 5
@@ -453,22 +375,15 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 	}
 	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
+	words := snippetQuery(q)
 	for id, score := range fused {
 		r := byID[id]
 		hits = append(hits, Hit{
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
-			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
+			Snippet: Snippet(r.Text, words), DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
 	}
-	if opt.contextual {
-		return contextualHits(topHits(hits, len(hits)), byID, q, limit), len(semantic) > 0
-	}
-	hits = topHits(hits, limit)
-	words := snippetQuery(q)
-	for i, h := range hits {
-		hits[i].Snippet = Snippet(byID[h.ID].Text, words)
-	}
-	return hits, len(semantic) > 0
+	return topHits(hits, limit), len(semantic) > 0
 }
 
 // snippetQuery returns the query's search words, longest first, so the

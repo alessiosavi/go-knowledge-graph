@@ -29,9 +29,8 @@ const (
 // ProductLinkIndex is the catalogue snapshot shared by product reads. The
 // name index is built once on demand from the immutable search rows.
 type ProductLinkIndex struct {
-	fieldsPartial bool
-	code          *ProductMentionIndex
-	codeErr       error
+	code    *ProductMentionIndex
+	codeErr error
 
 	urlOwners     map[string]map[string][]productURLOwner // domain -> canonical URL -> ordered owners
 	pageOwners    map[string]map[string]string            // domain -> unambiguous page key -> product ID
@@ -42,8 +41,6 @@ type ProductLinkIndex struct {
 	products    map[string]Product // display metadata shared by the index legs
 	productsOff bool
 
-	discovery  map[string]*nameIndex
-	postings   map[string][]int
 	searchRows []searchableProduct
 	searchOff  bool
 	names      productNameIndex
@@ -76,8 +73,8 @@ func (index *ProductLinkIndex) WithProductDisplaysCappedForTest() *ProductLinkIn
 		code: index.code, codeErr: index.codeErr,
 		urlOwners: index.urlOwners, urlOff: index.urlOff,
 		pageOwners: index.pageOwners, pageOff: index.pageOff, pageAmbiguous: index.pageAmbiguous,
-		productsOff:   true,
-		fieldsPartial: index.fieldsPartial, discovery: index.discovery, postings: index.postings, searchRows: index.searchRows, searchOff: index.searchOff,
+		productsOff: true,
+		searchRows:  index.searchRows, searchOff: index.searchOff,
 	}
 }
 
@@ -161,18 +158,18 @@ UNWIND $bindings AS binding
 MATCH (p:Product {store:binding.store})
 WHERE p.product_id IS NOT NULL
 RETURN p.id AS id, p.store AS store, p.product_id AS product_id, p.domain AS domain, binding.domain AS store_domain,
-       p.title AS title, p.brand AS brand, p.category AS category, p.subcategory AS subcategory, p.link AS link`
+       p.title AS title, p.brand AS brand, p.link AS link`
 
 func readProductLinkRow(row *neo4j.Record) Product {
 	return Product{
 		ID: getString(row, "id"), Store: getString(row, "store"), ProductID: getString(row, "product_id"),
-		Domain: getString(row, "domain"), Title: getString(row, "title"), Brand: getString(row, "brand"), Category: getString(row, "category"), Subcategory: getString(row, "subcategory"),
+		Domain: getString(row, "domain"), Title: getString(row, "title"), Brand: getString(row, "brand"),
 		Link: getString(row, "link"),
 	}
 }
 
 func (p Product) linkRowBytes() int {
-	return len(p.ID) + len(p.Store) + len(p.ProductID) + len(p.Domain) + len(p.Title) + len(p.Brand) + len(p.Category) + len(p.Subcategory) + len(p.Link)
+	return len(p.ID) + len(p.Store) + len(p.ProductID) + len(p.Domain) + len(p.Title) + len(p.Brand) + len(p.Link)
 }
 
 type productURLOwner struct {

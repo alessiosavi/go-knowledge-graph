@@ -131,9 +131,7 @@ SET v.embedding=[1.0] + [i IN range(1, 767) | 0.0]`, params)
 		t.Fatalf("MCP query: %+v, %v", result, err)
 	}
 	check("MCP after wipe", result.StructuredContent.(productReadJSON), store)
-	// A semantic hit from find_products reaches the model but the stub
-	// never opens the record or proposes support for a product.
-	results := askProductCallsWithEmbedder(t, st, domain, emb, "I couldn’t verify that. Which item or context do you mean?", agentProductCall{"find_products", productReadJSON{"query": "ceramic"}})
+	results := askProductCallsWithEmbedder(t, st, domain, emb, agentProductCall{"find_products", productReadJSON{"query": "ceramic"}})
 	check("agent after wipe", results[0], store)
 }
 

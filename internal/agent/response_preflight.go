@@ -217,9 +217,6 @@ func (s *Server) trimResponseFinal(ctx context.Context, req chatRequest, roundSt
 		}
 		obs.AgentAsk(ctx).ReachContextBudget()
 		req.Messages = req.Messages[:start]
-		if e := evidenceFor(ctx); e != nil {
-			e.retain(req.Messages)
-		}
 	}
 	return req
 }

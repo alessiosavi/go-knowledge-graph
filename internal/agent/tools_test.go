@@ -104,8 +104,7 @@ func TestToolSearch(t *testing.T) {
 	fx := seedAgentFixture(t, storedAgentEvidenceDate)
 	s := NewServer(config.Config{}, fx.st, nil)
 
-	ctx := s.evidenceContext(t.Context(), fx.token, nil)
-	res, err := s.execTool(ctx, "search", json.RawMessage(fmt.Sprintf(`{"query":%q}`, fx.token)))
+	res, err := s.execTool(context.Background(), "search", json.RawMessage(fmt.Sprintf(`{"query":%q}`, fx.token)))
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
@@ -131,7 +130,7 @@ func TestToolSearch(t *testing.T) {
 		t.Errorf("hits = %+v, want the seeded entity %s and chunk %s-c0", out.Hits, fx.entityID, fx.docID)
 	}
 
-	if _, err := s.execTool(ctx, "search", json.RawMessage(`{"query":"  "}`)); err == nil {
+	if _, err := s.execTool(context.Background(), "search", json.RawMessage(`{"query":"  "}`)); err == nil {
 		t.Error("empty query: want an error")
 	}
 }
@@ -435,7 +434,7 @@ func TestToolGetChunksWithProducts(t *testing.T) {
 }
 
 func TestToolGetChunksProductsSchema(t *testing.T) {
-	for _, def := range toolDefs(false) {
+	for _, def := range toolDefs() {
 		if def.Function.Name != "get_chunks" {
 			continue
 		}
@@ -493,7 +492,7 @@ func TestToolResultSizeGuidance(t *testing.T) {
 		"search": "Start with limit 10.", "traverse": "Start with limit 10.", "list_documents": "Start with limit 10.",
 		"get_chunks": "Read chunk text, up to 4 KiB per chunk; `truncated` marks a cut, by id (ids from search hits), optionally with up to 2 neighbouring chunks of the same document. Use this instead of cypher to read chunk text. omitted_for_budget may also list neighbour ids.",
 	}
-	for _, def := range toolDefs(false) {
+	for _, def := range toolDefs() {
 		if desc, ok := want[def.Function.Name]; ok {
 			if def.Function.Name == "get_chunks" && !strings.Contains(def.Function.Description, "document_date and document_date_source") {
 				t.Error("get_chunks description does not explain the document date fields")

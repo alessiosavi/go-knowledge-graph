@@ -15,7 +15,7 @@ import (
 func TestDateWindowAgentTools(t *testing.T) {
 	f := graphtest.DatedEvidence(t)
 	s := NewServer(config.Config{}, f.Store, nil)
-	ctx := s.evidenceContext(withDomain(t.Context(), f.Domain), f.Domain, nil)
+	ctx := withDomain(t.Context(), f.Domain)
 	for _, tool := range []struct {
 		name, field, idKey string
 		args               map[string]string
@@ -71,7 +71,7 @@ func TestDateWindowAgentTools(t *testing.T) {
 }
 
 func TestDateWindowAgentToolSchemas(t *testing.T) {
-	defs := toolDefs(false)
+	defs := toolDefs()
 	for _, name := range []string{"search", "get_entity", "traverse", "list_documents"} {
 		t.Run(name, func(t *testing.T) {
 			i := slices.IndexFunc(defs, func(d toolDef) bool { return d.Function.Name == name })

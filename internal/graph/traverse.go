@@ -396,7 +396,6 @@ ORDER BY source_id, rank`
 
 // EntitySearchRow holds the fields needed to render and rank an entity hit.
 type EntitySearchRow struct {
-	VerifiedName bool `json:"-"`
 	Domain       string
 	ID           string
 	Name         string
@@ -404,14 +403,13 @@ type EntitySearchRow struct {
 	MentionCount int
 }
 
-// EntityTextSearch runs the name index. Observed domain labels add
-// scope-checked, live-verified alias and spelling candidates.
+// EntityTextSearch runs the Tantivy entity_text_v2 index. Entity search is
+// name-only by design; aliases are excluded (docs/known-limitations.md).
 func (s *Store) EntityTextSearch(ctx context.Context, q string, limit int) ([]EntitySearchRow, error) {
 	return s.EntityTextSearchIn(ctx, q, Scope{}, limit)
 }
 
 func (s *Store) EntityTextSearchIn(ctx context.Context, q string, scope Scope, limit int) ([]EntitySearchRow, error) {
-	original := q
 	call, q, err := scopedTextQuery("entity_text_v2", "name", q, scope)
 	if err != nil {
 		return nil, err
@@ -430,11 +428,7 @@ LIMIT $limit`,
 	if err != nil {
 		return nil, fmt.Errorf("graph: entity text search: %w", err)
 	}
-	rows := entitySearchRows(recs)
-	if limit > 0 {
-		rows = s.expandEntityNames(ctx, original, scope, rows, limit)
-	}
-	return rows, ctx.Err()
+	return entitySearchRows(recs), nil
 }
 
 // EntitySearchRowsByID resolves entity ids in one read. Missing ids are

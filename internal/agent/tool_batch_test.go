@@ -18,11 +18,11 @@ import (
 )
 
 type toolBatchSearchStore struct {
-	productSearchToolStore
+	graphStore
 	search func(context.Context, string) ([]graph.EntitySearchRow, error)
 }
 
-func (s *toolBatchSearchStore) EntityTextSearchIn(ctx context.Context, query string, _ graph.Scope, _ int) ([]graph.EntitySearchRow, error) {
+func (s toolBatchSearchStore) EntityTextSearchIn(ctx context.Context, query string, _ graph.Scope, _ int) ([]graph.EntitySearchRow, error) {
 	return s.search(ctx, query)
 }
 
@@ -38,7 +38,7 @@ func TestAskInstructionsParallelTranscriptBudget(t *testing.T) {
 				toolCallsReply(askInstructionChunkCall, second), contentReply("Desk lamps."))
 			ctx := t.Context()
 			req := s.chatRequest(nil, []chatMessage{{Role: "user", Content: "Desk lamps?"}})
-			req.Tools, req.ToolChoice = modelTools[false][false], "auto"
+			req.Tools, req.ToolChoice = modelTools[false], "auto"
 			reply, err := s.runTurn(ctx, req, false)
 			if err != nil {
 				t.Fatal(err)
@@ -132,7 +132,7 @@ func TestToolBatchSerialParallelParity(t *testing.T) {
 					firstWave := make(chan struct{})
 					secondReturned := make(chan struct{})
 					completion := make(chan string, len(calls))
-					s.store = &toolBatchSearchStore{search: func(ctx context.Context, query string) ([]graph.EntitySearchRow, error) {
+					s.store = toolBatchSearchStore{search: func(ctx context.Context, query string) ([]graph.EntitySearchRow, error) {
 						n := active.Add(1)
 						for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
 						}
@@ -232,11 +232,9 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 	cfg.Agent.MaxCallsPerStep = total
 	cfg.Limits.ReadTimeoutMS = 3000
 	s := NewServer(cfg, nil, nil)
-	metrics := obs.New()
-	s.SetMetrics(metrics)
 	firstWave := make(chan struct{})
 	var started, active, enteredCanceled atomic.Int32
-	s.store = &toolBatchSearchStore{search: func(ctx context.Context, _ string) ([]graph.EntitySearchRow, error) {
+	s.store = toolBatchSearchStore{search: func(ctx context.Context, _ string) ([]graph.EntitySearchRow, error) {
 		if ctx.Err() != nil {
 			enteredCanceled.Add(1)
 		}
@@ -250,7 +248,6 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx = s.evidenceContext(ctx, "items", nil)
 	calls := make([]toolCall, total)
 	for i := range calls {
 		calls[i].Function.Name = "search"
@@ -279,26 +276,5 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 	}
 	if got := started.Load(); got != workers {
 		t.Fatalf("store starts=%d, starts with canceled context=%d, want %d starts and zero after cancel", got, enteredCanceled.Load(), workers)
-	}
-	families, err := metrics.Registry().Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Count executions even when cancellation stops a call before its store read.
-	var executions uint64
-	for _, family := range families {
-		if family.GetName() != "gkg_request_duration_seconds" {
-			continue
-		}
-		for _, metric := range family.GetMetric() {
-			for _, label := range metric.GetLabel() {
-				if label.GetName() == "surface" && label.GetValue() == "agent_tool" {
-					executions += metric.GetHistogram().GetSampleCount()
-				}
-			}
-		}
-	}
-	if executions != workers {
-		t.Errorf("agent_tool executions = %d, want %d", executions, workers)
 	}
 }

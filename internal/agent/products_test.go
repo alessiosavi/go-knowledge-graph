@@ -21,7 +21,7 @@ import (
 
 func TestProductToolSchemas(t *testing.T) {
 	defs := make(map[string]toolDef)
-	for _, def := range toolDefs(false) {
+	for _, def := range toolDefs() {
 		defs[def.Function.Name] = def
 	}
 	for _, tc := range []struct {
@@ -58,7 +58,7 @@ func TestProductToolSchemas(t *testing.T) {
 }
 
 func TestGetProductMentionsSchema(t *testing.T) {
-	for _, def := range toolDefs(false) {
+	for _, def := range toolDefs() {
 		if def.Function.Name != "get_product" {
 			continue
 		}
@@ -559,7 +559,7 @@ func TestFindProductsQueryEncodedBudget(t *testing.T) {
 			},
 		})
 	}
-	fitted, err := fitProductQueryResult(meaningProductsOut{ProductQueryResult: out})
+	fitted, err := fitProductQueryResult(out)
 	wire, marshalErr := json.Marshal(fitted)
 	if err != nil || marshalErr != nil || len(wire) > agentResultBudget || len(fitted.Hits) == 0 ||
 		len(fitted.Hits) >= len(out.Hits) {

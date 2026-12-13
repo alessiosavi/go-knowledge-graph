@@ -21,22 +21,17 @@ import (
 // Result shapes mirror the REST/MCP wire vocabulary so the model, the
 // evidence array and the UI share one language.
 type searchHitOut struct {
-	Direct     bool               `json:"direct,omitempty"`
-	Provenance *search.Provenance `json:"provenance,omitempty"`
-	Domain     *string            `json:"domain,omitempty"`
-	Kind       string             `json:"kind"`
-	ID         string             `json:"id"`
-	Title      string             `json:"title"`
-	Score      *float64           `json:"score,omitempty"`
-	Snippet    *string            `json:"snippet,omitempty"`
-	DocumentID string             `json:"document_id,omitempty"`
-	Store      string             `json:"store,omitempty"`
-	ProductID  string             `json:"product_id,omitempty"`
-	Brand      string             `json:"brand,omitempty"`
+	Domain     *string  `json:"domain,omitempty"`
+	Kind       string   `json:"kind"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Score      *float64 `json:"score,omitempty"`
+	Snippet    *string  `json:"snippet,omitempty"`
+	DocumentID string   `json:"document_id,omitempty"`
+	Store      string   `json:"store,omitempty"`
+	ProductID  string   `json:"product_id,omitempty"`
+	Brand      string   `json:"brand,omitempty"`
 
-	NameReason    string  `json:"name_reason,omitempty"`
-	NameSpan      string  `json:"name_span,omitempty"`
-	Ambiguous     bool    `json:"ambiguous,omitempty"`
 	Match         string  `json:"match,omitempty"`
 	Key           *string `json:"key,omitempty"`
 	Checked       *bool   `json:"checked,omitempty"`
@@ -49,14 +44,6 @@ type searchHitOut struct {
 }
 
 type searchOut struct {
-	Suggestions      []searchHitOut `json:"suggestions,omitempty"`
-	independent      bool
-	Context          []searchHitOut `json:"context,omitempty"`
-	Entities         []searchHitOut `json:"entities,omitempty"`
-	Catalogue        []searchHitOut `json:"catalogue,omitempty"`
-	Incomplete       bool           `json:"incomplete,omitempty"`
-	NameGuidance     string         `json:"name_guidance,omitempty"`
-	NamesPartial     bool           `json:"names_partial,omitempty"`
 	Hits             []searchHitOut `json:"hits"`
 	ProductsError    string         `json:"products_error,omitempty"`
 	MeaningError     string         `json:"meaning_error,omitempty"`
@@ -178,40 +165,33 @@ const (
 	dateUntilDescription = "Inclusive upper bound on the effective document date. Use YYYY-MM-DD (end of the UTC day) or RFC 3339 with an offset."
 )
 
-// The four immutable wire schemas depend only on name search support and
-// the restricted answer tool list. Keep request data out of this cache.
-var modelTools = func() map[bool]map[bool]json.RawMessage {
-	schemas := make(map[bool]map[bool]json.RawMessage)
-	for _, names := range []bool{false, true} {
-		schemas[names] = make(map[bool]json.RawMessage)
-		defs := toolDefs(names)
-		for _, structured := range []bool{false, true} {
-			if structured {
-				defs = slices.DeleteFunc(defs, func(d toolDef) bool { return !answerToolAllowed(d.Function.Name) })
-			}
-			raw, err := json.Marshal(defs)
-			if err != nil {
-				panic(err)
-			}
-			schemas[names][structured] = raw
+// The two immutable wire schemas depend only on the restricted answer tool
+// list. Keep request data out of this cache.
+var modelTools = func() map[bool]json.RawMessage {
+	schemas := make(map[bool]json.RawMessage, 2)
+	for _, structured := range []bool{false, true} {
+		defs := toolDefs()
+		if structured {
+			defs = slices.DeleteFunc(defs, func(d toolDef) bool { return !answerToolAllowed(d.Function.Name) })
 		}
+		raw, err := json.Marshal(defs)
+		if err != nil {
+			panic(err)
+		}
+		schemas[structured] = raw
 	}
 	return schemas
 }()
 
 // toolDefs returns the read-only graph and product tools exposed to the model.
-func toolDefs(names bool) []toolDef {
-	nameHelp := ""
-	if names {
-		nameHelp = " Exact codes carry match=code. A separate suggestions list carries unverified name_reason, name_span and ambiguous. Follow name_guidance. names_partial means the candidate search was incomplete."
-	}
+func toolDefs() []toolDef {
 	return []toolDef{
 		functionTool("search",
 			"Search entity names, chunk text, product titles and, when enabled, product attribute meaning. Auto can list products first. Open a product hit with get_product using its id. Use kind=product for products only. "+
 				"A products_error such as timeout or index_unavailable means title matches are unknown. "+
 				"Product hits can carry match=title|meaning, with key (matched attribute), checked (whether the store and key belong to the active release) and excerpt (matched text) for meaning hits, and meaning_error=timeout|unavailable means meaning matches are unknown. "+
 				"A true meaning_partial or meaning_truncated means meaning results may be incomplete, so treat a missing product as inconclusive. "+
-				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10."+nameHelp,
+				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10.",
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -431,10 +411,6 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	req.ProductsLimit = limit
-	if e := evidenceFor(ctx); e != nil {
-		// A conversation may request a known document without a search.
-		e.resolved()
-	}
 	return chunkread.Read(ctx, s.store, req)
 }
 
@@ -481,12 +457,14 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	scope := requestScope(ctx)
+	domain := scope.Root
 	productLimit := 0
 	if kind == "product" {
 		if strings.TrimSpace(args.Query) == "" {
 			return nil, argerr.New("search: empty query")
 		}
-		if domain := requestScope(ctx).Root; domain != "" && !graph.ValidDomain(domain) {
+		if domain != "" && !graph.ValidDomain(domain) {
 			return nil, argerr.Errorf("search: invalid domain slug %q", domain)
 		}
 		productLimit = limit
@@ -494,7 +472,81 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		productLimit = min(s.cfg.Agent.SearchProductSlots(), limit/2)
 	}
 
-	return s.coordinatedSearch(ctx, evidenceFor(ctx), args.Query, kind, limit, productLimit, window)
+	emb := s.emb
+	var future *search.QueryEmbedding
+	var availability string
+	meaningEnabled := s.cfg.ProductText.Search
+	searchMeaning := meaningEnabled && productLimit > 0 && (domain == "" || graph.ValidDomain(domain)) && len(graph.TextQueryWords(args.Query)) > 0
+	if searchMeaning {
+		availability = search.ProductMeaningAvailability(true, emb)
+		if availability == "" {
+			future = search.NewQueryEmbedding(ctx, emb, args.Query)
+			emb = future
+		}
+	}
+
+	var regular []search.Hit
+	var bestPassage search.Hit
+	if kind != "product" {
+		opts := []search.Option{search.InScope(scope), search.InDateWindow(window)}
+		if kind == "auto" {
+			opts = append(opts, search.ReservePassage(func(hit search.Hit) { bestPassage = hit }))
+		}
+		regular, err = search.Query(ctx, s.store, emb, args.Query, kind, limit, evalSearchOptions(ctx, opts)...)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
+	if productLimit > 0 {
+		meaningCtx := ctx
+		if future != nil && kind == "product" {
+			var cancel context.CancelFunc
+			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
+			defer cancel()
+		}
+		out.Hits, out.ProductsError = s.searchProductHits(ctx, out.Hits, args.Query, domain, productLimit)
+		if meaningEnabled {
+			for i := range out.Hits {
+				out.Hits[i].Match = "title"
+			}
+			if searchMeaning && len(out.Hits) < productLimit {
+				out.MeaningError = availability
+				if future != nil {
+					if kind == "auto" {
+						var cancel context.CancelFunc
+						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
+						defer cancel()
+					}
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(out.Hits) != 0 && kind == "auto" {
+		slots := limit - len(out.Hits)
+		regular = regular[:min(slots, len(regular))]
+		if bestPassage.ID != "" && !slices.ContainsFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" }) {
+			if len(regular) == slots {
+				regular[slots-1] = bestPassage
+			} else {
+				regular = append(regular, bestPassage)
+			}
+		}
+	}
+	for _, h := range regular {
+		out.Hits = append(out.Hits, searchHitOut{
+			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: &h.Score, Snippet: &h.Snippet, DocumentID: h.DocID, Domain: &h.Domain,
+			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
+		})
+	}
+	if kind == "auto" || kind == "product" || answerMode(ctx) != nil {
+		return fitSearchHits(out)
+	}
+	return out, nil
 }
 
 func (s *Server) toolGetEntity(ctx context.Context, raw json.RawMessage) (any, error) {

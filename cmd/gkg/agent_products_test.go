@@ -34,10 +34,10 @@ type agentProductCall struct {
 // search's cursor to the next search when its cursor argument is null.
 func askProductCalls(t *testing.T, st *graph.Store, domain string, calls ...agentProductCall) []productReadJSON {
 	t.Helper()
-	return askProductCallsWithEmbedder(t, st, domain, nil, "Product results.", calls...)
+	return askProductCallsWithEmbedder(t, st, domain, nil, calls...)
 }
 
-func askProductCallsWithEmbedder(t *testing.T, st *graph.Store, domain string, emb search.QueryEmbedder, wantAnswer string, calls ...agentProductCall) []productReadJSON {
+func askProductCallsWithEmbedder(t *testing.T, st *graph.Store, domain string, emb search.QueryEmbedder, calls ...agentProductCall) []productReadJSON {
 	t.Helper()
 	var modelResults []json.RawMessage
 	turn := 0
@@ -91,7 +91,7 @@ func askProductCallsWithEmbedder(t *testing.T, st *graph.Store, domain string, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Answer != wantAnswer || len(response.Evidence) != len(calls) || len(modelResults) != len(calls) {
+	if response.Answer != "Product results." || len(response.Evidence) != len(calls) || len(modelResults) != len(calls) {
 		t.Fatalf("answer=%q, evidence=%d, model results=%d, calls=%d", response.Answer, len(response.Evidence), len(modelResults), len(calls))
 	}
 	results := make([]productReadJSON, 0, len(calls))
@@ -152,9 +152,7 @@ CREATE (:Product {id:row.id, store:$store, product_id:$store+':'+row.id, domain:
 CREATE (v:TextVec {id:row.id, vec_id:row.id, space:$space})
 SET v.embedding=[1.0] + [i IN range(1, 767) | 0.0]`, params)
 
-	// This script never opens the semantic candidate or supplies a
-	// supported section. It must still receive both hits, then clarify.
-	results := askProductCallsWithEmbedder(t, st, domain, graphtest.ProductTextEmbedder{}, "I couldn’t verify that. Which item or context do you mean?",
+	results := askProductCallsWithEmbedder(t, st, domain, graphtest.ProductTextEmbedder{},
 		agentProductCall{"search", productReadJSON{"query": "ceramic", "kind": "product", "limit": 2}})
 	hits, _ := results[0]["hits"].([]any)
 	if len(hits) != 2 || results[0]["products_error"] != nil || results[0]["meaning_error"] != nil {

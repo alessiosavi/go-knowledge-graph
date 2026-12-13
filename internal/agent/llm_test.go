@@ -176,7 +176,7 @@ func TestClientChatSendsRequestAndParsesReply(t *testing.T) {
 	reply, err := c.chat(context.Background(), chatRequest{
 		Model:      "stub-model",
 		Messages:   []chatMessage{{Role: "user", Content: "hi"}},
-		Tools:      modelTools[false][false],
+		Tools:      modelTools[false],
 		ToolChoice: "auto",
 	})
 	if err != nil {
@@ -649,18 +649,16 @@ func TestChatStreamRawByteBound(t *testing.T) {
 }
 
 func TestModelToolSchemas(t *testing.T) {
-	for _, names := range []bool{false, true} {
-		for _, structured := range []bool{false, true} {
-			var expected []toolDef
-			for _, d := range toolDefs(names) {
-				if !structured || answerToolAllowed(d.Function.Name) {
-					expected = append(expected, d)
-				}
+	for _, structured := range []bool{false, true} {
+		var expected []toolDef
+		for _, d := range toolDefs() {
+			if !structured || answerToolAllowed(d.Function.Name) {
+				expected = append(expected, d)
 			}
-			raw, err := json.Marshal(expected)
-			if err != nil || string(modelTools[names][structured]) != string(raw) {
-				t.Fatalf("schema mismatch for names=%v structured=%v, err=%v", names, structured, err)
-			}
+		}
+		raw, err := json.Marshal(expected)
+		if err != nil || string(modelTools[structured]) != string(raw) {
+			t.Fatalf("schema mismatch for structured=%v, err=%v", structured, err)
 		}
 	}
 }

@@ -64,8 +64,8 @@ func TestAnswerJourneyNamedProducts(t *testing.T) {
 				// Pin the flag-off prompts so a change to the shared constants
 				// cannot move both the actual and expected bytes.
 				for _, prompt := range []struct{ name, text, sha256 string }{
-					{"system", system, "5fd6edb9bc4405d79fbbd2f48a6592103c783d9a3778bc0be9432a7adf59a4d1"},
-					{"final", finalText, "6248b3238d38ae1270716272791949887c95ead5dbe737c3541bcdc100c816b3"},
+					{"system", system, "24f7808e72d39326a613286fbb309ecf1a83329584350181aeca019b72b50465"},
+					{"final", finalText, "0461fa5a50e60ba095a4f276734c90d4547a1def388f24aba94aaf27525ea28e"},
 				} {
 					if got := fmt.Sprintf("%x", sha256.Sum256([]byte(prompt.text))); got != prompt.sha256 {
 						t.Errorf("flag-off %s prompt SHA-256 = %s, want %s", prompt.name, got, prompt.sha256)
@@ -120,9 +120,7 @@ func TestAnswerNamedProductsQuestionBoundary(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, store, 1, toolCallReply("c1", "unknown", `{}`), contentReply("I can help."))
 			s.cfg.Agent.AnswerNamedProducts = true
 			s.cfg.ProductText.Search = true
-			ctx, cancel := context.WithTimeout(t.Context(), s.timeout)
-			defer cancel()
-			if _, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.context}, nil, nil); err != nil {
+			if _, err := s.runAnswer(t.Context(), AnswerRequest{Question: question, Domain: answerTestDomain, Context: tc.context}, nil); err != nil {
 				t.Fatal(err)
 			}
 			stub.srv.Close()
@@ -260,9 +258,7 @@ func TestAnswerNamedProductsLookupFailure(t *testing.T) {
 			s.cfg.Agent.AnswerNamedProducts = true
 			const q = "Lamp a"
 			var o EvalObservation
-			ctx, cancel := context.WithTimeout(WithEvalObservation(t.Context(), &o), s.timeout)
-			defer cancel()
-			state, err := s.runStructuredAnswer(ctx, AnswerRequest{Question: q, Domain: answerTestDomain}, nil, nil)
+			state, err := s.runAnswer(WithEvalObservation(t.Context(), &o), AnswerRequest{Question: q, Domain: answerTestDomain}, nil)
 			stub.srv.Close()
 			if err != nil || state.Text != "I can help." || state.Steps != 0 || len(state.Tools) != 0 {
 				t.Fatalf("state=%+v error=%v", state, err)

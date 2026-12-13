@@ -14,27 +14,22 @@ import (
 
 const productSearchTimeout = 200 * time.Millisecond
 
-func (s *Server) searchProductHits(ctx context.Context, query, domain string, limit int) (graph.ProductDiscovery, string) {
+func (s *Server) searchProductHits(ctx context.Context, hits []searchHitOut, query, domain string, limit int) ([]searchHitOut, string) {
 	ctx, cancel := context.WithTimeout(ctx, productSearchTimeout)
 	defer cancel()
 	type result struct {
-		discovery graph.ProductDiscovery
-		err       error
+		products []graph.Product
+		err      error
 	}
 	results := make(chan result, 1)
 	go func() {
-		var r result
-		if st, ok := s.store.(search.ProductNames); ok {
-			r.discovery, r.err = st.DiscoverProducts(ctx, query, domain, limit)
-		} else {
-			var products []graph.Product
-			products, r.err = s.store.SearchProductLinks(ctx, query, domain, limit)
-			for _, p := range products[:min(limit, len(products))] {
-				r.discovery.Base = append(r.discovery.Base, graph.ProductSuggestion{Product: p, Match: "title"})
-			}
+		products, err := s.store.SearchProductLinks(ctx, query, domain, limit)
+		if ctx.Err() != nil {
+			err = ctx.Err()
 		}
-		results <- r
+		results <- result{products, err}
 	}()
+
 	var found result
 	select {
 	case found = <-results:
@@ -42,58 +37,21 @@ func (s *Server) searchProductHits(ctx context.Context, query, domain string, li
 		found.err = ctx.Err()
 	}
 	switch {
-	case ctx.Err() != nil || graph.IsQueryTimeout(ctx, found.err):
-		return graph.ProductDiscovery{}, "timeout"
+	case graph.IsQueryTimeout(ctx, found.err):
+		return hits, "timeout"
 	case errors.Is(found.err, graph.ErrProductLinkSearchTooLarge):
-		return graph.ProductDiscovery{}, "index_too_large"
+		return hits, "index_too_large"
 	case found.err != nil:
 		slog.WarnContext(ctx, "agent: product search unavailable", "err", found.err)
-		return graph.ProductDiscovery{}, "index_unavailable"
+		return hits, "index_unavailable"
 	}
-	return found.discovery, ""
-}
-
-func productSuggestionHit(h graph.ProductSuggestion) searchHitOut {
-	p := h.Product
-	hit := searchHitOut{Kind: "product", ID: p.ID, Domain: &p.Domain, Store: p.Store, ProductID: p.ProductID,
-		Title: truncateSearchRunes(p.Title, 200), Brand: truncateSearchRunes(p.Brand, 80), Match: h.Match}
-	switch h.Match {
-	case "code":
-		hit.NameSpan = h.Span
-	case "separator", "edit", "phonetic":
-		hit.Match = "name"
-		hit.NameReason = h.Match
-		hit.NameSpan = h.Span
-		hit.Ambiguous = h.Ambiguous
+	for _, p := range found.products[:min(limit, len(found.products))] {
+		hits = append(hits, searchHitOut{
+			Kind: "product", ID: p.ID, Domain: &p.Domain, Store: p.Store, ProductID: p.ProductID,
+			Title: truncateSearchRunes(p.Title, 200), Brand: truncateSearchRunes(p.Brand, 80),
+		})
 	}
-	return hit
-}
-
-const nameGuidance = "Name suggestions are unverified. Open get_product before citing. For ambiguous terms keep the ordinary interpretation and require independent context or a matching code from get_chunks. Ask for clarification if unsure."
-
-func (out *searchOut) suggest(query string, candidates []graph.ProductSuggestion) {
-	ids := make([]string, len(out.Hits))
-	for i, h := range out.Hits {
-		ids[i] = h.ID
-		if h.Match == "code" {
-			continue
-		}
-		for _, candidate := range candidates {
-			if candidate.Product.ID == h.ID && (h.Match == "meaning" || !containsWords(terms(query), terms(candidate.Product.Title))) {
-				out.Hits[i].NameSpan = candidate.Span
-				out.Hits[i].NameReason = candidate.Match
-				out.Hits[i].Ambiguous = true
-				out.NameGuidance = nameGuidance
-			}
-		}
-	}
-	if extra, ok := graph.AdditionalName(query, candidates, ids); ok {
-		hit := productSuggestionHit(extra)
-		if size, err := searchHitSize(hit); err == nil && size <= 4096 {
-			out.Suggestions = []searchHitOut{hit}
-			out.NameGuidance = nameGuidance
-		}
-	}
+	return hits, ""
 }
 
 func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbedding, out *searchOut, domain string, limit int) {
@@ -280,50 +238,4 @@ func compactSearchProduct(hit searchHitOut, budget int) (searchHitOut, int, erro
 	compact.Title = truncateSearchRunes(hit.Title, (budget-emptySize)/6)
 	size, err = searchHitSize(compact)
 	return compact, size, err
-}
-
-func (s *Server) productResults(ctx context.Context, query, domain, kind string, productLimit int, searchMeaning bool, availability string, future *search.QueryEmbedding, out searchOut) (searchOut, error) {
-	if productLimit > 0 {
-		meaningCtx := ctx
-		if future != nil && kind == "product" {
-			var cancel context.CancelFunc
-			meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.SearchBudget())
-			defer cancel()
-		}
-		discovery, issue := s.searchProductHits(ctx, query, domain, productLimit)
-		out.ProductsError = issue
-		out.NamesPartial = discovery.Partial
-		for _, h := range discovery.Base {
-			hit := productSuggestionHit(h)
-			if hit.Match != "code" {
-				hit.Match = ""
-			}
-			out.Hits = append(out.Hits, hit)
-		}
-		if s.cfg.ProductText.Search {
-			for i := range out.Hits {
-				if out.Hits[i].Match == "" {
-					out.Hits[i].Match = "title"
-				}
-			}
-			if searchMeaning && len(out.Hits) < productLimit {
-				out.MeaningError = availability
-				if future != nil {
-					if kind == "auto" {
-						var cancel context.CancelFunc
-						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
-						defer cancel()
-					}
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
-				}
-			}
-		}
-		if len(discovery.Names) > 0 {
-			out.suggest(query, discovery.Names)
-		}
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-	}
-	return out, nil
 }

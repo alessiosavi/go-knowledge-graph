@@ -56,11 +56,6 @@ func TestAnswerV1PromptGolden(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	if *update {
-		if err := os.WriteFile(fixture, got.Bytes(), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	want, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatal(err)

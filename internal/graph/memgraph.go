@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -20,26 +19,21 @@ import (
 
 // Store is the Memgraph-backed graph store.
 type Store struct {
-	driver       neo4j.Driver
-	evidenceMode string
-	confirmFacts bool
+	driver neo4j.Driver
 	// mu serializes document upserts and extraction merges: their
 	// pre-read/write pairs cannot share one transaction, and concurrent
 	// transactions that MERGE the same entity key abort at commit with a
 	// unique-constraint violation the driver does not retry. Multiple
 	// processes against one database are out of scope for v0 (one gkg
 	// process owns the store).
-	mu                 sync.Mutex
-	chunkInputRevision uint64 // guarded by mu
-	writeLockWait      func(time.Duration)
-	productLinks       productLinkCache
-	entityNames        entityNameCache
-
+	mu                  sync.Mutex
+	chunkInputRevision  uint64 // guarded by mu
+	writeLockWait       func(time.Duration)
+	productLinks        productLinkCache
 	productTextFloor    float64
 	productTextCoverage productTextCoverageCache
 	chunkVectors        chunkVectorRuntime
 	chunkReadiness      chunkReadinessCache
-	entityReadiness     atomic.Pointer[entityReady]
 }
 
 // SetWriteLockWaitObserver registers the optional lock wait observer.
@@ -67,13 +61,7 @@ func Open(ctx context.Context, cfg config.Config) (*Store, error) {
 		_ = drv.Close(ctx)
 		return nil, fmt.Errorf("graph: connect %s: %w", cfg.Memgraph.URI, err)
 	}
-	return &Store{
-		driver: drv,
-
-		evidenceMode:     cfg.Facts.EvidenceMode,
-		confirmFacts:     cfg.Facts.RequireConfirmation,
-		productTextFloor: cfg.ProductText.SimilarityFloor(),
-	}, nil
+	return &Store{driver: drv, productTextFloor: cfg.ProductText.SimilarityFloor()}, nil
 }
 
 // Close releases the driver's resources.
