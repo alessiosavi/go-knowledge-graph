@@ -176,7 +176,7 @@ func TestClientChatSendsRequestAndParsesReply(t *testing.T) {
 	reply, err := c.chat(context.Background(), chatRequest{
 		Model:      "stub-model",
 		Messages:   []chatMessage{{Role: "user", Content: "hi"}},
-		Tools:      []toolDef{functionTool("search", "search the graph", map[string]any{"type": "object"})},
+		Tools:      modelTools[false][false],
 		ToolChoice: "auto",
 	})
 	if err != nil {
@@ -645,5 +645,22 @@ func TestChatStreamRawByteBound(t *testing.T) {
 	_, err := c.chatStream(context.Background(), chatRequest{Messages: []chatMessage{{Role: "user", Content: "hi"}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "cap") {
 		t.Errorf("err = %v, want the cap error once the raw byte bound is exhausted", err)
+	}
+}
+
+func TestModelToolSchemas(t *testing.T) {
+	for _, names := range []bool{false, true} {
+		for _, structured := range []bool{false, true} {
+			var expected []toolDef
+			for _, d := range toolDefs(names) {
+				if !structured || answerToolAllowed(d.Function.Name) {
+					expected = append(expected, d)
+				}
+			}
+			raw, err := json.Marshal(expected)
+			if err != nil || string(modelTools[names][structured]) != string(raw) {
+				t.Fatalf("schema mismatch for names=%v structured=%v, err=%v", names, structured, err)
+			}
+		}
 	}
 }

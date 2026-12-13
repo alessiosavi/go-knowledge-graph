@@ -95,7 +95,6 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 		stores:       stores,
 		responses:    responses,
 	}
-	state.Seen.question = graph.ProductSearchTokens(graph.FoldProductSearchText(req.Question))
 	ctx = ensureAnswerScope(ctx, req.Domain)
 	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, askEvents{})
 	if ctx.Err() != nil {
