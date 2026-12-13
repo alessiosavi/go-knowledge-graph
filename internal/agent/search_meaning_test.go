@@ -413,17 +413,24 @@ func TestAgentSearchMeaningFlagOff(t *testing.T) {
 			return []graph.Product{{ID: "t4-title", Domain: "dental", Store: "t4.test", ProductID: "t4.test:1", Title: "Ceramic", Brand: "Acme"}}, nil
 		},
 	}
-	for _, kind := range []string{"auto", "product"} {
-		t.Run(kind, func(t *testing.T) {
+	const title = `{"domain":"dental","kind":"product","id":"t4-title","title":"Ceramic","store":"t4.test","product_id":"t4.test:1","brand":"Acme"}`
+	const passage = `{"direct":true,"domain":"dental","kind":"chunk","id":"t4-passage","title":"Guide","score":0.016666666666666666,"snippet":"Ceramic kit passage.","document_id":"t4-doc"}`
+	for _, tc := range []struct {
+		kind string
+		want string
+	}{
+		{"auto", `{"hits":[` + title + `,` + passage + `]}`},
+		{"product", `{"context":[` + passage + `],"hits":[` + title + `]}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
 			emb := &meaningSearchEmbedder{}
 			s := &Server{store: st, emb: emb}
-			out, raw := meaningSearchResult(t, t.Context(), s, "ceramic", fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":2}`, kind))
-			want := []meaningSearchWireHit{{ID: "t4-title", Kind: "product", ProductID: "t4.test:1"}}
-			if kind == "auto" {
-				want = append(want, meaningSearchWireHit{ID: "t4-passage", Kind: "chunk", Snippet: "Ceramic kit passage."})
+			_, raw := meaningSearchResult(t, t.Context(), s, "ceramic", fmt.Sprintf(`{"query":"ceramic","kind":%q,"limit":2}`, tc.kind))
+			if string(raw) != tc.want {
+				t.Errorf("search result bytes\ngot  %s\nwant %s", raw, tc.want)
 			}
-			if !slices.Equal(out.Hits, want) || out.MeaningError != "" || out.MeaningPartial || out.MeaningTruncated || st.textSearchCalled.Load() {
-				t.Errorf("want title results without meaning evidence, got %s", raw)
+			if st.textSearchCalled.Load() {
+				t.Error("flag-off search reached the product text store")
 			}
 			if n := emb.calls.Load(); n != 1 {
 				t.Errorf("flag-off calls = %d, want one embedding for independent retrieval", n)

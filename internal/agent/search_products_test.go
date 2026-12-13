@@ -41,14 +41,20 @@ func TestAgentDensePassageSurvivesSearchByteFitting(t *testing.T) {
 	}}
 	server := &Server{store: st, emb: densePassageEmbedder{}}
 	ctx := WithEvalSearchLegOverrides(withDomain(t.Context(), "dental"), map[string]bool{"chunk_dense": true})
-	ctx = server.evidenceContext(ctx, "exact lookup", nil)
+	ctx = server.evidenceContext(ctx, "What should I look up?", nil)
 	value, err := server.toolSearch(ctx, json.RawMessage(`{"query":"exact lookup","kind":"auto","limit":3}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hits := value.(searchOut).Hits
-	if len(hits) != 2 || hits[0].ID != "dense-only" || hits[1].ID != "entity" {
-		t.Fatalf("got %d hits, want dense-only passage followed by the entity", len(hits))
+	if len(hits) != 2 {
+		t.Fatalf("got %d hits, want the exact-match entity followed by the dense passage", len(hits))
+	}
+	if h := hits[0]; h.Kind != "entity" || h.ID != "entity" {
+		t.Errorf("first hit = %s %q, want the exact-match entity", h.Kind, h.ID)
+	}
+	if h := hits[1]; h.Kind != "chunk" || h.ID != "dense-only" || h.Snippet == nil || *h.Snippet != "Dense passage" {
+		t.Errorf("second hit = %s %q, want dense-only chunk with its passage text", h.Kind, h.ID)
 	}
 	raw, err := json.Marshal(value)
 	if err != nil || len(raw) > toolResultCap {
