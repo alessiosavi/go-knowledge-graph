@@ -173,9 +173,8 @@ type JudgeConfig struct {
 
 // FactsConfig controls fact confirmation and read visibility.
 type FactsConfig struct {
-	EvidenceMode         string `yaml:"evidence_mode"`
-	RequireConfirmation  bool   `yaml:"require_confirmation"`
-	AllowUnverifiedReads bool   `yaml:"allow_unverified_reads"`
+	RequireConfirmation  bool `yaml:"require_confirmation"`
+	AllowUnverifiedReads bool `yaml:"allow_unverified_reads"`
 }
 
 // DomainConfig configures automatic domain assignment and migration seeding.
@@ -604,11 +603,6 @@ func Load(path string) (Config, error) {
 		if cfg.Facts.RequireConfirmation {
 			return Config{}, errors.New("judge.store_inputs is incompatible with facts.require_confirmation")
 		}
-	}
-	switch cfg.Facts.EvidenceMode {
-	case "", "graph_one_hop", "graph_two_hop", "graph_ppr":
-	default:
-		return Config{}, errors.New("config: GKG_FACTS_EVIDENCE_MODE must be empty, graph_one_hop, graph_two_hop or graph_ppr")
 	}
 	if cfg.Facts.RequireConfirmation && cfg.Judge.Mode != "all" {
 		return Config{}, errors.New("facts.require_confirmation needs judge.mode=all")
