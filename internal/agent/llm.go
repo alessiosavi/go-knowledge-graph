@@ -125,7 +125,7 @@ type toolCall struct {
 type chatRequest struct {
 	Model            string            `json:"model"`
 	Messages         []chatMessage     `json:"messages"`
-	Tools            json.RawMessage   `json:"tools,omitempty"`
+	Tools            []toolDef         `json:"tools,omitempty"`
 	ToolChoice       string            `json:"tool_choice,omitempty"`
 	ResponseFormat   map[string]string `json:"response_format,omitempty"`
 	Temperature      float64           `json:"temperature"`

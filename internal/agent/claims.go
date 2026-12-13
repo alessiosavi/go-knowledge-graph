@@ -383,9 +383,7 @@ func (s *seenIndex) citedVerbatim(draft string) bool {
 
 // Escape marker delimiters in untrusted source data before adding references
 // ourselves. Never allow a quoted passage to mint its own card.
-var markerEscaper = strings.NewReplacer("[", "［", "]", "］")
-
-func literal(s string) string { return markerEscaper.Replace(s) }
+func literal(s string) string { return strings.NewReplacer("[", "［", "]", "］").Replace(s) }
 func (e *requestEvidence) validate(ctx context.Context, draft string, structured bool) string {
 	e.commitVisible()
 	s := e.seen
