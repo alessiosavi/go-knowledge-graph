@@ -91,13 +91,13 @@ func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts
 	if cfg.ProductText.Search {
 		meaningSearch = fmt.Sprintf(describedProductRule, querySource) + "\n"
 	}
-	system := answerSystemPrompt(ctx, rules, maxProducts, callLimit, style, meaningSearch)
+	system := answerSystemPrompt(ctx, evidencePolicy+rules, maxProducts, callLimit, style, meaningSearch)
 	return system + systemRule, answerFinalPrompt(rules, maxProducts, opening)
 }
 
 func answerFinalPrompt(evidenceRules string, maxProducts int, opening string) string {
 	return opening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
-		evidenceRules + answerFinalPromptSuffix
+		evidencePolicy + evidenceRules + answerFinalPromptSuffix
 }
 
 func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int, style, meaningSearch string) string {

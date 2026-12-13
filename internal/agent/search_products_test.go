@@ -128,6 +128,9 @@ func (s *productSearchToolStore) EntitySearchRowsByID(_ context.Context, ids []s
 }
 
 func (s *productSearchToolStore) SearchProductLinks(ctx context.Context, query, domain string, limit int) ([]graph.Product, error) {
+	if s.products == nil {
+		return nil, nil
+	}
 	return s.products(ctx, query, domain, limit)
 }
 

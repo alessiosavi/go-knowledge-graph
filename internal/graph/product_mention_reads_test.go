@@ -447,7 +447,7 @@ func TestProductMentionReadLifecycle(t *testing.T) {
 	read("Original", "AA12345", old)
 	// The short link has no page key and the fixture has no associated
 	// pages. The build's third statement now streams product link data.
-	if !slices.Equal(count.statements, []int{3, 1, 3, 2}) || count.queries[6] != allProductLinksQuery {
+	if !slices.Equal(count.statements, []int{3, 1, 4, 2}) || count.queries[6] != allProductLinksQuery {
 		t.Fatalf("cold read (product, token, combined index build, candidates): statements=%v", count.statements)
 	}
 	if count.deadlines[1].IsZero() || !count.deadlines[1].Equal(count.deadlines[3]) || !count.deadlines[2].After(count.deadlines[1]) {

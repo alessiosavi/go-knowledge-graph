@@ -396,6 +396,7 @@ ORDER BY source_id, rank`
 
 // EntitySearchRow holds the fields needed to render and rank an entity hit.
 type EntitySearchRow struct {
+	VerifiedName bool `json:"-"`
 	Domain       string
 	ID           string
 	Name         string
@@ -403,7 +404,7 @@ type EntitySearchRow struct {
 	MentionCount int
 }
 
-// EntityTextSearch runs the name index. Configured word lists add
+// EntityTextSearch runs the name index. Observed domain labels add
 // scope-checked, live-verified alias and spelling candidates.
 func (s *Store) EntityTextSearch(ctx context.Context, q string, limit int) ([]EntitySearchRow, error) {
 	return s.EntityTextSearchIn(ctx, q, Scope{}, limit)
@@ -430,7 +431,7 @@ LIMIT $limit`,
 		return nil, fmt.Errorf("graph: entity text search: %w", err)
 	}
 	rows := entitySearchRows(recs)
-	if s.vocabulary != nil && limit > 0 {
+	if limit > 0 {
 		rows = s.expandEntityNames(ctx, original, scope, rows, limit)
 	}
 	return rows, ctx.Err()

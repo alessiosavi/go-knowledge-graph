@@ -27,45 +27,35 @@ feature cursor, semantic query, identifiers, canonical keys, folds and
 
 ## Operations
 
-Exact codes, titles and changed title boundaries are available in explicit
-name mode. Without configured word lists, boundary suggestions are ambiguous
-and the ordinary agent search retains its existing behaviour. Set
-`GKG_DISCOVERY_WORD_LISTS` to comma-separated local UTF-8 files with one word
-per line (the first field is used). Include ordinary and inflected vocabulary
-for all served languages. A missing configured file or empty combined vocabulary
-fails startup. Limits are 24 MiB of input and 1.2 million entries. Set
-`GKG_DISCOVERY_LOCALE=it` only to enable the Italian phonetic fallback.
-Restart to replace dictionaries or unset both settings to roll back.
-No dictionaries, customer records or external services are bundled.
+Discovery uses only observed catalogue names, brands, variant titles,
+released name fields and scoped entity labels. Exact SKU and reference
+lookups use the identifier index. The search component accepts the deprecated
+`GKG_DISCOVERY_WORD_LISTS` and `GKG_DISCOVERY_LOCALE` inputs for compatibility.
+Remove those settings from deployment configuration. Search owns removing
+them one release after migration is confirmed. No dictionary file is read.
 
-With word lists the agent searches the same catalogue snapshot for title,
-meaning and spelling candidates. A title boundary match outranks a single edit.
-A second edit requires eight query characters. Digits must match within an
-edited span. Only rare spans and unfamiliar words qualify for edits. An
-exact code or title leads. At most five name suggestions interleave with
-existing results, subject to the existing product and passage budgets.
+The Unicode trie compares observed spans after the existing catalogue fold.
+Queries of up to four characters use exact and boundary matches. Five to
+seven characters permit one edit and eight to 32 permit two. Digits must
+agree. The agent preserves the ordinary ranking and offers at most one
+separate unverified suggestion covering half the query terms. An open and
+independent context are required to establish ambiguous names. Explicit
+REST and MCP name mode retains its bounded merged list.
 
-A suggestion alone never enters the structured answer citation ledger. Ambiguous
-suggestions also require a brand or category token from the original question,
-or a visible code match in an independently retrieved passage. Free-form prose
-and external clients still require their own grounding checks.
-
-Entity text search uses the same spelling rules and exact aliases when word
-lists are configured. It rechecks proposed labels against live entities within
-the resolved scope. The one-minute cache admits at most 16,000 labels across
-the graph and skips labels over 256 bytes. Oversized graphs, store errors
-and builds exceeding the 150 ms budget fall back to text search with a
-30-second retry interval. A caller cancellation or shorter deadline permits
-immediate retry. Edits to aliases may take a minute to appear.
+Each product partition is built from the same versioned snapshot as title
+search. Under memory pressure a domain falls back to single-word matching
+and reports partial coverage. Identifier and title reads remain independent.
 
 ## Reproduction
 
 Run `memcap 4G -- go test -p 1 ./internal/graph -run TestNameReplay -count=1 -v`
 with `GKG_REPLAY_DIR` containing the private catalogue export, `testset.jsonl`,
-`meaning-live.jsonl` and `logq.jsonl`. Set `GKG_REPLAY_CATALOGUE` to the catalogue
-filename, `GKG_REPLAY_WORD_LISTS` to the dictionary paths and `GKG_REPLAY_LOCALE`
-to the serving locale. The replay compares title plus frozen meaning hits with
-the new interleaving. Timing excludes remote embedding and graph reads.
-The replay excludes generated matches and any test query sharing a development
-gold ID. Treat it as development data once used for tuning. The regression check requires 84% Hit@1, 89% Hit@3, no exact or top-three losses, no net loss of labelled fits per surface, full index coverage and local p95 under 200 ms. Use a fresh,
-independently labelled catalogue before enabling a new language.
+`meaning-live.jsonl` and `logq.jsonl`. Set `GKG_REPLAY_CATALOGUE` to the export
+filename. For the deletion-index control set `GKG_REPLAY_INDEX=deletion`.
+Run `TestNameIndexComparison` separately with `GKG_SCALE` set to 1, 10 and 100.
+The replay excludes generated matches and development product IDs. It measures
+candidate availability, including the first three ordinary results plus one
+suggestion. It cannot measure final answer quality.
+
+See the [grounded retrieval measurements](grounded-retrieval.md) for the
+paired comparison, supported selections and scale limits.

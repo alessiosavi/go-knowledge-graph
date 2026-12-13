@@ -23,7 +23,7 @@ func buildPlainAskPrompts(ctx context.Context, cfg config.Config, req AskRequest
 	retrieval := productSearchPrompt(promptToolOpening+plainRetrievalRules, cfg.ProductText.Search)
 	final := promptRole + "\nRules:\n" +
 		"- Using only the tool results above, answer the question now. Do not request more tools.\n" +
-		"- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule +
+		"- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + evidencePolicy +
 		"- " + plainCitationRule + "\n" + promptDocumentDateRule + domainPromptSuffix(ctx)
 	return plainAskPrompts{
 		system:      scopedPrompt(ctx, retrieval) + caller,

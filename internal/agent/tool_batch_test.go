@@ -18,11 +18,11 @@ import (
 )
 
 type toolBatchSearchStore struct {
-	graphStore
+	productSearchToolStore
 	search func(context.Context, string) ([]graph.EntitySearchRow, error)
 }
 
-func (s toolBatchSearchStore) EntityTextSearchIn(ctx context.Context, query string, _ graph.Scope, _ int) ([]graph.EntitySearchRow, error) {
+func (s *toolBatchSearchStore) EntityTextSearchIn(ctx context.Context, query string, _ graph.Scope, _ int) ([]graph.EntitySearchRow, error) {
 	return s.search(ctx, query)
 }
 
@@ -132,7 +132,7 @@ func TestToolBatchSerialParallelParity(t *testing.T) {
 					firstWave := make(chan struct{})
 					secondReturned := make(chan struct{})
 					completion := make(chan string, len(calls))
-					s.store = toolBatchSearchStore{search: func(ctx context.Context, query string) ([]graph.EntitySearchRow, error) {
+					s.store = &toolBatchSearchStore{search: func(ctx context.Context, query string) ([]graph.EntitySearchRow, error) {
 						n := active.Add(1)
 						for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
 						}
@@ -234,7 +234,7 @@ func TestToolBatchCanceledDoesNotStartQueuedCalls(t *testing.T) {
 	s := NewServer(cfg, nil, nil)
 	firstWave := make(chan struct{})
 	var started, active, enteredCanceled atomic.Int32
-	s.store = toolBatchSearchStore{search: func(ctx context.Context, _ string) ([]graph.EntitySearchRow, error) {
+	s.store = &toolBatchSearchStore{search: func(ctx context.Context, _ string) ([]graph.EntitySearchRow, error) {
 		if ctx.Err() != nil {
 			enteredCanceled.Add(1)
 		}

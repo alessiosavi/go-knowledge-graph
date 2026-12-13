@@ -80,7 +80,7 @@ const promptReadAndGroundProduct = promptBeforeMeaningSearch + promptAfterMeanin
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening + plainRetrievalRules
 
-const plainRetrievalRules = "- " + plainCitationRule + "\n" +
+const plainRetrievalRules = evidencePolicy + "- " + plainCitationRule + "\n" +
 	promptBeforeProductExample + askProductExample + promptReadAndGroundProduct + " Cite the passages you used by document title.\n" + promptDocumentDateRule +
 	`- When the question names a period, pass since/until to search, get_entity, traverse or list_documents.
 
@@ -159,7 +159,7 @@ type graphStore interface {
 	MatchProductNames(context.Context, string, string) (graph.ProductNameMatches, error)
 	GetProduct(context.Context, graph.ProductLookup) (graph.ProductDetail, error)
 	GetProductWithMentions(context.Context, graph.ProductLookup) (graph.ProductDetailWithMentions, graph.ProductMentionRead, error)
-	FindProductsBudget(context.Context, graph.ProductSearchRequest, int) (graph.ProductSearchResult, error)
+	FindProductPage(context.Context, graph.ProductSearchRequest) (graph.ProductSearchPage, error)
 	ListProductFeatures(context.Context) (graph.ProductFeatures, error)
 	ListProductStores(context.Context) (graph.ProductStores, error)
 	ProductCards(context.Context, string, []string, int) (graph.ProductCards, error)
@@ -342,8 +342,19 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
+	ctx = s.evidenceContext(ctx, ask.Question, answer)
 	turn := s.chatRequest(ask.Generation, nil)
-	turn.Tools, turn.ToolChoice = toolDefs(s.cfg.Discovery.WordLists != ""), "auto"
+	instructions := ask.instructions
+	if answer != nil && answer.responses != nil {
+		instructions = answer.responses.instructions
+	}
+	evidenceFor(ctx).jsonOutput = requestJSON.MatchString(instructions)
+	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+		settings, _ := json.Marshal(GenerationSettings{Temperature: &turn.Temperature, TopP: turn.TopP, TopK: turn.TopK, ReasoningEffort: turn.ReasoningEffort})
+		slog.DebugContext(ctx, "agent generation", "model", turn.Model, "settings", string(settings), "max_tokens", turn.MaxTokens, "structured", answer != nil)
+	}
+	_, names := s.store.(search.ProductNames)
+	turn.Tools, turn.ToolChoice = toolDefs(names), "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt

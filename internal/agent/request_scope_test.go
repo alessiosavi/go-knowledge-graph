@@ -356,9 +356,9 @@ func (s *scopeProductStore) GetProductWithMentions(_ context.Context, lookup gra
 	return graph.ProductDetailWithMentions{}, graph.ProductMentionRead{}, nil
 }
 
-func (s *scopeProductStore) FindProductsBudget(_ context.Context, req graph.ProductSearchRequest, _ int) (graph.ProductSearchResult, error) {
+func (s *scopeProductStore) FindProductPage(_ context.Context, req graph.ProductSearchRequest) (graph.ProductSearchPage, error) {
 	s.search = req
-	return graph.ProductSearchResult{}, nil
+	return func(int) (graph.ProductSearchResult, error) { return graph.ProductSearchResult{}, nil }, nil
 }
 
 func (*scopeProductStore) ListProductFeatures(context.Context) (graph.ProductFeatures, error) {

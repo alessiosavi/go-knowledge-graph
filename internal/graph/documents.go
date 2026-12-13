@@ -626,6 +626,9 @@ func (s *Store) finishDocument(ctx context.Context, id string, supersede bool, e
 		retired, err = txFinishDocument(ctx, tx, id, supersede, errMsg)
 		return err
 	})
+	if err == nil {
+		s.entityNames.invalidate()
+	}
 	return retired, err
 }
 

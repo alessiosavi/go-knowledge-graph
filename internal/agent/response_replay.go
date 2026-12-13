@@ -110,7 +110,7 @@ func (s *Server) loadReplayProducts(ctx context.Context, answer *answerLoopState
 	}
 	for _, id := range ledger.productIDs {
 		card, found := cards.Cards[id]
-		if !found || !slices.Contains(answer.stores, card.Store) {
+		if !found || card.Domain != domain || !slices.Contains(answer.stores, card.Store) {
 			continue
 		}
 		answer.Seen.addProduct(card.ID, id)
@@ -123,6 +123,7 @@ func (s *Server) loadReplayProducts(ctx context.Context, answer *answerLoopState
 				}
 			}
 		}
+		answer.references = append([]responsePromptProduct{product}, answer.references...)
 		ref.products = append(ref.products, product)
 	}
 	return nil

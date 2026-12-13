@@ -116,38 +116,44 @@ func parseProductBound(field string, raw *string) (*int64, error) {
 
 // FindProducts searches with the default product response budget.
 func (s *Store) FindProducts(ctx context.Context, req ProductSearchRequest) (ProductSearchResult, error) {
-	return s.FindProductsBudget(ctx, req, maxProductSearchBytes)
+	page, err := s.FindProductPage(ctx, req)
+	if err != nil {
+		return ProductSearchResult{}, err
+	}
+	return page(maxProductSearchBytes)
 }
 
-// FindProductsBudget caps the encoded result at maxBytes. It uses one read
-// snapshot for the release, store watermarks and matching edges.
-func (s *Store) FindProductsBudget(ctx context.Context, req ProductSearchRequest, maxBytes int) (ProductSearchResult, error) {
-	var out ProductSearchResult
+// ProductSearchPage fits a single read snapshot to the final byte budget.
+// Fitting assigns the cursor after the last visible hit, without a second
+// read or holding a graph transaction while other channels finish.
+type ProductSearchPage func(maxBytes int) (ProductSearchResult, error)
+
+func (s *Store) FindProductPage(ctx context.Context, req ProductSearchRequest) (ProductSearchPage, error) {
 	numeric := req.Min != nil || req.Max != nil
 	if req.Feature == "" || (req.Value != nil) == numeric {
-		return out, fmt.Errorf("%w: provide feature and either value or at least one numeric bound", ErrProductReadInput)
+		return nil, fmt.Errorf("%w: provide feature and either value or at least one numeric bound", ErrProductReadInput)
 	}
 	limit := 20
 	if req.Limit != nil {
 		limit = *req.Limit
 		if limit < 1 || limit > MaxProductSearchLimit {
-			return out, fmt.Errorf("%w: limit must be between 1 and %d", ErrProductReadInput, MaxProductSearchLimit)
+			return nil, fmt.Errorf("%w: limit must be between 1 and %d", ErrProductReadInput, MaxProductSearchLimit)
 		}
 	}
 	lo, err := parseProductBound("min", req.Min)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	hi, err := parseProductBound("max", req.Max)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	if lo != nil && hi != nil && *lo > *hi {
-		return out, fmt.Errorf("%w: min exceeds max", ErrProductReadInput)
+		return nil, fmt.Errorf("%w: min exceeds max", ErrProductReadInput)
 	}
 	cursor, err := decodeProductCursor(req.Cursor)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	filters, _ := json.Marshal(struct {
 		Domain, Feature string
@@ -156,14 +162,13 @@ func (s *Store) FindProductsBudget(ctx context.Context, req ProductSearchRequest
 	}{req.Domain, req.Feature, req.Value, req.Min, req.Max, limit})
 	filterKey := productDigest(filters)
 	if req.Cursor != "" && cursor.Filters != filterKey {
-		return out, ErrProductCursor
+		return nil, ErrProductCursor
 	}
-	if maxBytes < len(`{"hits":[]}`) {
-		return out, errProductSearchEnvelopeBudget
-	}
-
+	var page ProductSearchPage
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		out = ProductSearchResult{Hits: []ProductHit{}}
+		page = func(budget int) (ProductSearchResult, error) {
+			return budgetProductSearch(nil, false, productCursor{}, nil, budget)
+		}
 		rows, err := txRows(ctx, tx, scopedProductStoresQuery, map[string]any{"domain": req.Domain})
 		if err != nil {
 			return err
@@ -232,10 +237,13 @@ func (s *Store) FindProductsBudget(ctx context.Context, req ProductSearchRequest
 		if err != nil {
 			return err
 		}
-		out, err = budgetProductSearch(hits, more, productCursor{Release: releaseKey, Snapshot: snapshot, Filters: filterKey}, excludedStores, maxBytes)
-		return err
+		next := productCursor{Release: releaseKey, Snapshot: snapshot, Filters: filterKey}
+		page = func(budget int) (ProductSearchResult, error) {
+			return budgetProductSearch(hits, more, next, excludedStores, budget)
+		}
+		return nil
 	})
-	return out, err
+	return page, err
 }
 
 func productSearchPolicy(req ProductSearchRequest, manifest productManifest, registry *productobs.Registry) (kind string, numeric bool, excludedStores []string) {

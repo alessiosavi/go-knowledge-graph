@@ -48,11 +48,11 @@ func (s *answerTestStore) GetProductWithMentions(_ context.Context, lookup graph
 	return s.detail, graph.ProductMentionRead{}, nil
 }
 
-func (s *answerTestStore) FindProductsBudget(_ context.Context, req graph.ProductSearchRequest, _ int) (graph.ProductSearchResult, error) {
+func (s *answerTestStore) FindProductPage(_ context.Context, req graph.ProductSearchRequest) (graph.ProductSearchPage, error) {
 	if req.Domain != answerTestDomain {
-		return graph.ProductSearchResult{}, fmt.Errorf("unexpected domain %q", req.Domain)
+		return nil, fmt.Errorf("unexpected domain %q", req.Domain)
 	}
-	return s.found, nil
+	return func(int) (graph.ProductSearchResult, error) { return s.found, nil }, nil
 }
 
 func (s *answerTestStore) LoadProductMentionIndex(context.Context) (*graph.ProductMentionIndex, error) {

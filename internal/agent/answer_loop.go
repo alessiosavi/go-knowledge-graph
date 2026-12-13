@@ -52,6 +52,7 @@ type answerModeKey struct{}
 // Presence in the loop context selects answer mode and carries its request-local state.
 type answerLoopState struct {
 	answerRun
+	references   []responsePromptProduct
 	conversation *AnswerContext
 	stores       []string
 	responses    *responseRunState
@@ -126,6 +127,9 @@ func staticAuthFailure(err error) bool {
 }
 
 func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
+	if e := evidenceFor(ctx); e != nil {
+		reply.Content = e.validate(ctx, reply.Content, answer != nil)
+	}
 	outcome := outcomeAnswered
 	switch {
 	case strings.TrimSpace(reply.Content) == "":

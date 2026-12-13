@@ -2139,9 +2139,13 @@ names to enable it for serving. Unset the variable to disable it. The default
 adds no graph reads. A false override disables the corresponding configured
 mode. Use the same dense settings across arms.
 
-Expansion requires a whole entity name inside a longer question. Direct
-entity lookups, unanchored searches and single-kind searches bypass it. Up
-to three entities and five direct passages seed a bounded read of mentions,
+For standalone searches, expansion requires a whole entity name inside a
+longer question. Direct entity lookups and single-kind searches bypass it.
+An agent also collects independent passages and entities during a product
+lookup. When expansion is enabled, this contextual read can start from a
+verified entity or a direct matching passage, including a phrase with no
+named entity. Without an anchor it skips expansion. Up to three entities
+and five direct passages seed a bounded read of mentions,
 visible typed facts and explicit product references. It admits up to 200
 edges, verifies scope, dates and completed source documents, and keeps the
 leading direct passage. The graph ranking combines with the passage ranking

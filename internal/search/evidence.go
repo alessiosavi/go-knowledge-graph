@@ -47,8 +47,8 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 	query := phrase(q)
 	for _, h := range topHits(slices.Clone(entities), len(entities)) {
 		name := phrase(h.Title)
-		if len(name) > 4 && strings.Contains(query, name) && opt.scope.Contains(h.Domain) {
-			if query == name {
+		if (h.verifiedName || len(name) > 4 && strings.Contains(query, name)) && opt.scope.Contains(h.Domain) {
+			if query == name && !opt.contextual {
 				return base, false
 			}
 			if len(request.Entities) < 3 {
@@ -57,10 +57,12 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		}
 	}
 	for _, h := range base[:min(len(base), 5)] {
-		request.Passages = append(request.Passages, h.ID)
+		if !opt.contextual || h.Direct || h.tier == 4 {
+			request.Passages = append(request.Passages, h.ID)
+		}
 	}
 	// Avoid unrelated graph drift for general queries without an anchor.
-	if len(request.Entities) == 0 {
+	if len(request.Entities) == 0 && (!opt.contextual || len(request.Passages) == 0) {
 		return base, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
@@ -79,7 +81,7 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		opt.recordLeg(mode, 0)
 		return base, false
 	}
-	ordered := rankEvidence(edges, request.Entities, mode == "graph_ppr")
+	ordered := rankEvidence(edges, request.Entities, mode == "graph_ppr" && len(request.Entities) > 0)
 	opt.recordLeg(mode, len(ordered))
 	if len(ordered) == 0 {
 		return base, false
@@ -87,6 +89,47 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 	rows := map[string]graph.ChunkSearchRow{}
 	for _, e := range edges {
 		rows[e.Passage.ID] = e.Passage
+	}
+	if opt.contextual {
+		// Keep direct phrases first. Expansion supplies additional contexts,
+		// never an independent vote for an existing passage.
+		out := slices.Clone(base)
+		seen := map[string]bool{}
+		for _, h := range base {
+			seen[h.ID] = true
+		}
+		for _, id := range ordered {
+			if seen[id] || len(out) >= limit+5 {
+				continue
+			}
+			row := rows[id]
+			hits := contextualHits([]Hit{{Kind: "chunk", ID: id, Domain: row.Domain, DocID: row.DocID, Title: row.Title, DocumentDate: row.DocumentDate, DocumentDateSource: row.DocumentDateSource}}, rows, q, 1)
+			if len(hits) > 0 {
+				hits[0].Direct = false
+				out = append(out, hits[0])
+			}
+		}
+		for i, h := range out {
+			if h.Provenance != nil {
+				// A question can share lexical rows across entity searches.
+				// Keep relationship enrichment local to this expansion.
+				proof := *h.Provenance
+				proof.Relations = slices.Clone(proof.Relations)
+				out[i].Provenance = &proof
+			}
+			for _, edge := range edges {
+				if h.ID != edge.Passage.ID {
+					continue
+				}
+				if out[i].Provenance == nil {
+					out[i].Provenance = &Provenance{}
+				}
+				p := out[i].Provenance
+				p.Relations = append(p.Relations, Relation{edge.From, edge.To, edge.Type, edge.Confirmed})
+			}
+		}
+		reserveChainSupport(out)
+		return out[:min(limit, len(out))], true
 	}
 	direct := make([]string, 0, len(base))
 	byID := map[string]Hit{}
@@ -137,6 +180,39 @@ func graphPassages(ctx context.Context, store Store, entities, base []Hit, q str
 		appendHit(id)
 	}
 	return out, true
+}
+
+// Only a confirmed continuation of a direct source can take the third
+// context slot from a partial match. Keep the two leading interpretations
+// and never replace a complete expression.
+func reserveChainSupport(hits []Hit) {
+	if len(hits) <= 3 || hits[2].tier >= 4 {
+		return
+	}
+	for _, anchor := range hits[:2] {
+		if anchor.tier < 4 || anchor.Provenance == nil {
+			continue
+		}
+		for _, first := range anchor.Provenance.Relations {
+			if !first.Confirmed || first.Type == "" || first.To == "" {
+				continue
+			}
+			for i, h := range hits {
+				if h.ID == anchor.ID || h.Domain != anchor.Domain || h.Provenance == nil {
+					continue
+				}
+				for _, next := range h.Provenance.Relations {
+					if first.Continues(next, false) || first.Continues(next, true) {
+						if i > 2 {
+							copy(hits[3:i+1], hits[2:i])
+							hits[2] = h
+						}
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // Weighted personalized PageRank on the bounded, undirected evidence graph.

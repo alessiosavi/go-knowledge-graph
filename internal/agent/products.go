@@ -29,6 +29,7 @@ var errProductToolBudget = errors.New("product tool metadata exceeds the agent r
 
 type productDetailOut struct {
 	graph.ProductDetailWithMentions
+	productContext
 	FeaturesOmitted   int `json:"features_omitted,omitempty"`
 	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
 	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
@@ -116,7 +117,8 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		selectedCount = 1
 	}
 	variantCount := len(detail.Variants)
-	out, err := fitProductResult(evidenceCount+selectedCount+variantCount, func(n int) productDetailOut {
+	evidence := directProductEvidence(ctx, detail.Product)
+	prefix := func(n int) productDetailOut {
 		variants := max(0, n-evidenceCount-selectedCount)
 		selected := n > evidenceCount
 		n = min(n, evidenceCount)
@@ -127,6 +129,7 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		mentions := firstMention + max(0, remaining-extraPages)
 		out := productDetailOut{
 			ProductDetailWithMentions: detail,
+			productContext:            evidence,
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,
@@ -149,7 +152,15 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 			out.ProductMentionFields = &fields
 		}
 		return out
-	})
+	}
+	count := evidenceCount + selectedCount + variantCount
+	out, err := fitProductResult(count, prefix)
+	if errors.Is(err, errProductToolBudget) && len(evidence.Context) > 0 {
+		// A large mandatory card frame can crowd out the entire supplement.
+		// Preserve the card, but do not grant coverage from hidden passages.
+		evidence = productContext{Incomplete: true}
+		out, err = fitProductResult(count, prefix)
+	}
 	if err != nil || len(out.Variants) == variantCount {
 		return out, err
 	}
@@ -159,6 +170,17 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		out.VariantsTruncated = 0
 	}
 	return out, err
+}
+
+type featureProductsOut struct {
+	graph.ProductSearchResult
+	productContext
+	continuation bool
+}
+
+type meaningProductsOut struct {
+	search.ProductQueryResult
+	productContext
 }
 
 func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -174,26 +196,49 @@ func (s *Server) toolFindProducts(ctx context.Context, raw json.RawMessage) (any
 	if args.Name != nil {
 		return nil, argerr.New("use search with kind product for catalogue names")
 	}
-	if args.MeaningQuery() != "" {
-		out, err := search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
+	finish := func() productContext { return productContext{} }
+	if e := evidenceFor(ctx); e != nil && !e.searchPlanned {
+		finish = e.startProductContext(ctx)
+	}
+	if query := args.MeaningQuery(); query != "" {
+		embedder := s.emb
+		if e := evidenceFor(ctx); e != nil && embedder != nil {
+			embedder = e.coordinator.Embedding(query)
+		}
+		out, err := search.FindProductsQuery(ctx, s.store, embedder, s.cfg.ProductText, args)
 		if errors.Is(err, graph.ErrProductReadInput) {
 			err = argerr.Wrap(err)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return fitProductQueryResult(out)
+		return fitProductQueryResult(meaningProductsOut{out, finish()})
 	}
 	limit := productSearchDefaultLimit
 	if args.Limit != nil && *args.Limit > 0 {
 		limit = min(*args.Limit, productSearchMaxLimit)
 	}
 	args.Limit = &limit
-	out, err := s.store.FindProductsBudget(ctx, args, agentResultBudget)
+	page, err := s.store.FindProductPage(ctx, args)
 	if errors.Is(err, graph.ErrProductReadInput) {
 		return nil, argerr.Wrap(err)
 	}
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	evidence := finish()
+	// Charge only fields actually added to the result. The enclosing
+	// braces are shared, and a non-empty supplement adds one comma.
+	budget := agentResultBudget
+	if len(evidence.Context) != 0 || evidence.Incomplete {
+		frame, err := json.Marshal(evidence)
+		if err != nil {
+			return nil, err
+		}
+		budget -= len(frame) - 1
+	}
+	out, err := page(budget)
+	return featureProductsOut{out, evidence, args.Cursor != ""}, err
 }
 
 func productToolDomain(scope graph.Scope, domain string) (string, error) {
@@ -206,7 +251,7 @@ func productToolDomain(scope graph.Scope, domain string) (string, error) {
 	return domain, nil
 }
 
-func fitProductQueryResult(out search.ProductQueryResult) (search.ProductQueryResult, error) {
+func fitProductQueryResult(out meaningProductsOut) (meaningProductsOut, error) {
 	out.Hits = slices.Clone(out.Hits)
 	for i := range out.Hits {
 		hit := &out.Hits[i]
@@ -229,7 +274,7 @@ func fitProductQueryResult(out search.ProductQueryResult) (search.ProductQueryRe
 		out.Hits[i].Title = ""
 		out.Hits[i].Brand = ""
 	}
-	return fitProductResult(len(out.Hits), func(n int) search.ProductQueryResult {
+	return fitProductResult(len(out.Hits), func(n int) meaningProductsOut {
 		page := out
 		page.Hits = out.Hits[:n]
 		return page

@@ -196,16 +196,28 @@ func TestAnswerHTTPCardTextsFromModelVisibleTools(t *testing.T) {
 			},
 		},
 	}}
-	s, stub := newAnswerTestServer(t, store, 2, toolCallsReply(
+	// This fixture verifies text projection. Identify every requested record
+	// independently before asking for its catalogue card.
+	details := map[string]graph.ProductDetail{}
+	for _, card := range store.cards.Cards {
+		details[card.ID] = graph.ProductDetail{Product: card.Product}
+	}
+	details["a"] = store.detail.ProductDetail
+	opened := &answerProductDetailsHTTPStore{answerHTTPStore: store.answerHTTPStore, details: details}
+	s, stub := newAnswerTestServer(t, opened, 2, toolCallsReply(
 		scriptedCall{"detail", "get_product", `{"id":"a","with_texts":true}`},
 		scriptedCall{"search", "search", `{"query":"lamp intensity","kind":"product","limit":3}`},
 		scriptedCall{"find", "find_products", `{"query":"lamp intensity"}`},
 		scriptedCall{"repeat", "get_product", `{"id":"a","with_texts":true}`},
-	), contentReply("Lamps [[a]], [[c]], [[d]], and [[e]]."))
+		scriptedCall{"open-c", "get_product", `{"id":"c"}`},
+		scriptedCall{"open-d", "get_product", `{"id":"d"}`},
+		scriptedCall{"open-e", "get_product", `{"id":"e"}`},
+	), contentReply(`{"evidence_sections":[{"kind":"identity","product":"a"},{"kind":"identity","product":"c"},{"kind":"identity","product":"d"},{"kind":"identity","product":"e"}]}`))
+	s.cfg.Agent.MaxCallsPerStep = 8
 	s.cfg.Agent.AnswerEnabled = true
 	s.cfg.ProductText.Search = true
 	s.emb = graphtest.ProductTextEmbedder{}
-	rr := postAnswer(t, s, validAnswerQuestion)
+	rr := postAnswer(t, s, `{"question":"Lamp A, Lamp C, Lamp D, Lamp E","domain":"catalog"}`)
 	stub.srv.Close()
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 
