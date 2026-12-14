@@ -60,10 +60,10 @@ func recordAskUsage(ctx context.Context, reply chatReply, accepted bool) {
 	if accepted && usage.response != nil {
 		usage.response.observe(reply)
 	}
-	// Failed attempts contribute measured usage to the summary. Keep the
-	// response projection based on the turns accepted by the agent.
+	// Failed attempts contribute measured usage or an estimate for duplicate
+	// reports to the summary. The response counts accepted turns only.
 	if usage.summary != nil {
-		if _, _, measured := reply.usage.Tokens(); accepted || measured {
+		if _, _, measured := reply.usage.Tokens(); accepted || measured || reply.duplicateUsage {
 			usage.summary.observe(reply)
 		}
 	}

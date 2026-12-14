@@ -208,6 +208,7 @@ type chatReply struct {
 	ExtraContent     json.RawMessage `json:"extra_content"`
 	FinishReason     string          `json:"-"`
 	usage            llmusage.TurnUsage
+	duplicateUsage   bool
 	requestBytes     int
 }
 
@@ -586,10 +587,24 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage llmusage.TurnUsage `json:"usage"`
+	Usage streamTurnUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+// Count non-null members so failed streams can distinguish duplicate reports
+// from absent ones while TurnUsage still supplies the measured totals.
+type streamTurnUsage struct {
+	llmusage.TurnUsage
+	reports int
+}
+
+func (u *streamTurnUsage) UnmarshalJSON(raw []byte) error {
+	if !bytes.Equal(raw, []byte("null")) {
+		u.reports++
+	}
+	return u.TurnUsage.UnmarshalJSON(raw)
 }
 
 // mergeStreamExtra preserves native JSON values. A structured value split
@@ -647,11 +662,14 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
-		chunk        streamWireChunk
+		usage        streamTurnUsage
 		frames       int
 		assembled    int
 	)
-	defer func() { reply.usage = chunk.Usage }()
+	defer func() {
+		reply.usage = usage.TurnUsage
+		reply.duplicateUsage = usage.reports > 1
+	}()
 	for {
 		line, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -688,9 +706,8 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				}
 				return reply, nil
 			}
-			// Carry usage across frames. The JSON decoder feeds duplicate
-			// members in one frame into the same tracker as repeated frames.
-			chunk = streamWireChunk{Usage: chunk.Usage}
+			// Decode against a copy so a rejected frame cannot change usage.
+			chunk := streamWireChunk{Usage: usage}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				if readErr == nil {
 					return chatReply{}, fmt.Errorf("agent: decode stream frame: %w", err)
@@ -698,6 +715,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				// The connection ended mid-line: classify the stream end
 				// below instead of blaming the truncated JSON.
 			} else {
+				usage = chunk.Usage
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}

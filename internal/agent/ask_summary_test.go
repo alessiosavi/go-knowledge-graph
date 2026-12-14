@@ -234,7 +234,7 @@ func TestAgentAskLogContextProductURLCredentials(t *testing.T) {
 		map[string]string{"Authorization": "Bearer " + s.cfg.Server.APIKey})
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 	line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
-	const safeID = "shop.example:https://user:REDACTED@fixture.invalid/private?api_key=REDACTED&sku=12"
+	const safeID = "[redacted-id]"
 	if got := line["context_product_ids"]; !reflect.DeepEqual(got, []any{safeID}) {
 		t.Errorf("context_product_ids = %v, want [%s]", got, safeID)
 	}

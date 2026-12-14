@@ -155,20 +155,72 @@ func (l *AgentAskLog) Usage(prompt, completion, total int, estimated bool) {
 	}
 }
 
-// Match URL text separately so a store prefix or surrounding prose is kept.
-var agentSummaryURL = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>"` + "`" + `]+`)
+const agentSummaryURLBoundary = `\s\p{Z}<>"'` + "`" + `“”‘’)\[\]`
+
+// Match URL text up to Markdown and prose delimiters, allowing a bracketed host.
+var agentSummaryURL = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://` +
+	`(?:(?:[^/?#@` + agentSummaryURLBoundary + `]*@)?\[[^` + agentSummaryURLBoundary + `]+\])?` +
+	`[^` + agentSummaryURLBoundary + `]*`)
+
+func isAgentURLCredential(name string) bool {
+	return strings.EqualFold(name, "key") || redact.IsSecretKey(name)
+}
+
+// The shared redactor handles URL syntax. Also apply the configured credential
+// detector to query keys and inspect URL-valued parameters one level deep.
+func redactAgentSummaryURL(value string, inspectNested bool) string {
+	safe := redact.URL(value)
+	head, _, _ := strings.Cut(safe, "#")
+	base, query, hasQuery := strings.Cut(head, "?")
+	if !hasQuery {
+		return safe
+	}
+	pairs := strings.Split(query, "&")
+	for i, pair := range pairs {
+		name, rawValue, assigned := strings.Cut(pair, "=")
+		if !assigned {
+			continue
+		}
+		key, err := url.QueryUnescape(name)
+		if err == nil && isAgentURLCredential(key) {
+			pairs[i] = name + "=" + redact.Marker
+			continue
+		}
+		if inspectNested {
+			decoded, err := url.QueryUnescape(rawValue)
+			if err != nil {
+				decoded = rawValue
+			}
+			if match := agentSummaryURL.FindStringIndex(decoded); match != nil && match[0] == 0 {
+				if nested := redactAgentSummaryURL(decoded, false); nested != decoded {
+					pairs[i] = name + "=" + url.QueryEscape(nested)
+				}
+			}
+		}
+	}
+	return base + "?" + strings.Join(pairs, "&") + safe[len(head):]
+}
 
 func (l *AgentAskLog) summaryString(value string) string {
 	if strings.Contains(value, "://") {
-		value = agentSummaryURL.ReplaceAllStringFunc(value, redact.URL)
+		value = agentSummaryURL.ReplaceAllStringFunc(value, func(raw string) string {
+			return redactAgentSummaryURL(raw, true)
+		})
 	}
 	return l.redact(value)
 }
 
-func (l *AgentAskLog) summaryStrings(values []string) []string {
+func (l *AgentAskLog) summaryID(value string) string {
+	if strings.Contains(value, "://") || strings.ContainsAny(value, "@?") {
+		return "[redacted-id]"
+	}
+	return l.redact(value)
+}
+
+func summaryStrings(values []string, summarize func(string) string) []string {
 	out := make([]string, len(values))
 	for i, value := range values {
-		out[i] = l.summaryString(value)
+		out[i] = summarize(value)
 	}
 	return out
 }
@@ -209,7 +261,7 @@ func appendURLCredentials(secrets []string, u *url.URL) []string {
 		}
 	}
 	for name, values := range u.Query() {
-		if strings.EqualFold(name, "key") || redact.IsSecretKey(name) {
+		if isAgentURLCredential(name) {
 			secrets = append(secrets, values...)
 		}
 	}
@@ -407,11 +459,11 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"supplied_history_turns", l.suppliedHistory,
 		"replayed_turns", l.replayed,
 		"history_sha256", l.historySHA256,
-		"context_product_ids", l.summaryStrings(l.contextProducts),
-		"cards", l.summaryStrings(l.cards),
-		"alternatives", l.summaryStrings(l.alternatives),
+		"context_product_ids", summaryStrings(l.contextProducts, l.summaryID),
+		"cards", summaryStrings(l.cards, l.summaryID),
+		"alternatives", summaryStrings(l.alternatives, l.summaryID),
 		"dropped_markers", l.droppedMarkers,
-		"warnings", l.summaryStrings(l.warnings),
+		"warnings", summaryStrings(l.warnings, l.summaryString),
 		"usage", l.usage,
 		"duration_ms", time.Since(l.start).Milliseconds())
 }

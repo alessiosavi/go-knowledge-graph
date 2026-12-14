@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,9 +21,10 @@ func TestAgentAskLogRedactsSummaryURLs(t *testing.T) {
 	cfg.Agent.Log = config.AgentLogCalls
 	ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
 	ask.Question("Read https://fixture.invalid/?key=question-token&sku=42", "catalog")
-	ask.Projection([]string{"shop.example:https://card-user-token@fixture.invalid/item"},
-		[]string{"shop.example:https://fixture.invalid/item?api_key=alternative-token"}, 0,
-		[]string{"See <https://fixture.invalid/?access_token=warning-token>."})
+	ask.Projection([]string{"shop.example:https://fixture.invalid/item", "fixture.invalid:part@2", "fixture.invalid:item"},
+		[]string{"shop.example:https://fixture.invalid/item?api_key=alternative-token", "fixture.invalid:part?2"}, 0,
+		[]string{"See <https://fixture.invalid/?access_token=warning-token>.",
+			"[See https://[2001:db8::1]/?KEY=ipv6-token]—100% free."})
 	ask.Finish(ctx, nil)
 
 	var line struct {
@@ -37,13 +39,14 @@ func TestAgentAskLogRedactsSummaryURLs(t *testing.T) {
 	if line.Question != "Read https://fixture.invalid/?key=REDACTED&sku=42" {
 		t.Errorf("question = %q", line.Question)
 	}
-	if len(line.Cards) != 1 || line.Cards[0] != "shop.example:https://REDACTED@fixture.invalid/item" {
+	if !slices.Equal(line.Cards, []string{"[redacted-id]", "[redacted-id]", "fixture.invalid:item"}) {
 		t.Errorf("cards = %v", line.Cards)
 	}
-	if len(line.Alternatives) != 1 || line.Alternatives[0] != "shop.example:https://fixture.invalid/item?api_key=REDACTED" {
+	if !slices.Equal(line.Alternatives, []string{"[redacted-id]", "[redacted-id]"}) {
 		t.Errorf("alternatives = %v", line.Alternatives)
 	}
-	if len(line.Warnings) != 1 || line.Warnings[0] != "See <https://fixture.invalid/?access_token=REDACTED>." {
+	if !slices.Equal(line.Warnings, []string{"See <https://fixture.invalid/?access_token=REDACTED>.",
+		"[See https://[2001:db8::1]/?KEY=REDACTED]—100% free."}) {
 		t.Errorf("warnings = %v", line.Warnings)
 	}
 }
