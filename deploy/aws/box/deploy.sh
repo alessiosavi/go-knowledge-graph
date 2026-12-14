@@ -10,13 +10,10 @@ no_rollback=${2:-}
 migrated=0
 prev=$(cat .deployed-sha)
 [[ "$prev" =~ ^[A-Za-z0-9]+$ ]] || { echo 'gkg-box: missing valid deployed SHA' >&2; exit 1; }
-work=$(mktemp -d)
-env_backup=
-env_refresh=0
-trap 'rm -rf "$work"; if [ -n "$env_backup" ]; then rm -f "$env_backup"; fi' EXIT
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 failed() { echo "gkg-box: $1 (private diagnostics withheld)" >&2; exit 1; }
-export ENV_FILE=${GKG_ENV_FILE:-.env}
+[ -z "${GKG_ENV_FILE:-}" ] || export ENV_FILE=$GKG_ENV_FILE
 compose=(docker compose --env-file "${GKG_ENV_FILE:-$root/.env}" -f deploy/docker-compose.yml)
 recovery_required() {
   printf 'gkg-box: %s; manual recovery required (%s)\n' "$1" "$2" >&2
@@ -33,30 +30,14 @@ startup_failed() {
 }
 # Only Git may create public repository files; diagnostics and secrets stay private.
 repo_git() ( umask 022; git "$@"; )
-restore_checkout() {
-  if [ "$env_refresh" = 1 ]; then
-    if [ -n "$env_backup" ]; then
-      if ! mv -f "$env_backup" "$ENV_FILE" 2>"$work/env"; then
-        printf 'gkg-box: environment rollback failed; private snapshot retained at %s\n' "$env_backup" >&2
-        env_backup=
-        return 1
-      fi
-      env_backup=
-    else
-      rm -f "$ENV_FILE" 2>"$work/env" || return 1
-    fi
-    env_refresh=0
-  fi
-  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1
-}
-restore_revision() { restore_checkout || failed 'environment or revision rollback failed; recovery required'; }
+restore_revision() { repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'revision rollback failed'; }
 # Rebuild after restoring the revision so cached image tags match it too.
 restore_image_tags() { make build >"$work/rebuild" 2>&1 || failed 'previous image rebuild failed; recovery required'; }
 # Once startup begins, recover the selected files and the running stack.
 # Continue to make up after a failed rebuild so recovery is best effort.
 rollback_stack() {
   local reason=$1 recovered=1
-  if restore_checkout; then
+  if repo_git checkout --detach "$prev" >"$work/rollback-checkout" 2>&1; then
     make build >"$work/rollback-build" 2>&1 || recovered=0
     make up >"$work/rollback-up" 2>&1 || recovered=0
   else
@@ -67,54 +48,30 @@ rollback_stack() {
   fi
   failed "$reason; recovery required"
 }
-# Keep a selector for checking a target that predates journald support.
-journal_script=deploy/aws/box/journald.sh
-cp "$journal_script" "$work/journald.sh" 2>"$work/journal" || failed 'journal selector snapshot failed'
+# Read the operator's mode while this revision's selector is still available.
+logging_selector=deploy/aws/box/logging-mode.sh
+journal_override=$(/bin/sh "$logging_selector" "${LOGGING_MODE_FILE:-}") || failed 'logging mode check failed'
 repo_git fetch --tags origin >"$work/git" 2>&1 || { restore_revision; failed 'fetch failed; previous revision restored'; }
 sha=$(git rev-parse --verify "$1^{commit}" 2>"$work/git") || { restore_revision; failed 'REF is not a commit; previous revision restored'; }
 if ! repo_git checkout --detach "$sha" >"$work/git" 2>&1; then
-  restore_revision
+  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'checkout and rollback failed'
   failed 'checkout failed; previous revision restored'
 fi
-# Save the active environment before fetch-secrets can replace it. A sibling
-# temporary file allows an atomic restore, including on an alternate mount.
-if [ -L "$ENV_FILE" ] || { [ -e "$ENV_FILE" ] && [ ! -f "$ENV_FILE" ]; }; then
-  restore_revision
-  failed 'active environment must be a regular file'
-fi
-if [ -f "$ENV_FILE" ]; then
-  if ! env_backup=$(mktemp "$(dirname "$ENV_FILE")/.env.rollback.XXXXXX" 2>"$work/env") ||
-    ! cp "$ENV_FILE" "$env_backup" 2>"$work/env"; then
-    restore_revision
-    failed 'environment snapshot failed'
-  fi
-fi
-env_refresh=1
-# Invoke from the selected checkout so secret rotation applies to every deploy.
-if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
-  restore_revision
-  failed 'secret fetch failed; previous revision restored'
-fi
-selector=$journal_script
-[ -f "$selector" ] || selector=$work/journald.sh
-journal_override=$(/bin/sh "$selector" --compose-file "$ENV_FILE") || {
-  restore_revision
-  failed 'read journal settings failed; previous revision restored'
-}
 if [ -n "$journal_override" ]; then
-  if [ "$selector" != "$journal_script" ]; then
+  if [ ! -f "$logging_selector" ]; then
     restore_revision
     failed 'target revision lacks journald support; previous revision restored'
   fi
-  if ! /bin/sh "$journal_script" "$ENV_FILE" >&2; then
-    restore_revision
-    failed 'journal setup failed; previous revision restored'
-  fi
   compose+=(-f "$journal_override")
+fi
+# Invoke from the selected checkout so secret rotation applies to every deploy.
+if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
+  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'secret fetch and rollback failed'
+  failed 'secret fetch failed; previous revision restored'
 fi
 # make build uses the same compose file and substitutions as make up.
 if ! make build >"$work/build" 2>&1; then
-  restore_revision
+  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'build and checkout rollback failed'
   restore_image_tags
   failed 'build failed; previous revision and image tags restored'
 fi

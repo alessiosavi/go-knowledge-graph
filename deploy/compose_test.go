@@ -301,12 +301,14 @@ func TestComposeJournaldFromMake(t *testing.T) {
 			if err := os.Symlink(filepath.Join(root, "deploy"), filepath.Join(box, "deploy")); err != nil {
 				t.Fatal(err)
 			}
-			env := settings
+			modeFile := filepath.Join(box, "logging.mode")
 			if driver != "unset" {
-				env += "GKG_LOG_DRIVER=" + driver + "\n"
+				if err := os.WriteFile(modeFile, []byte(driver+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fixture := filepath.Join(box, ".env")
-			if err := os.WriteFile(fixture, []byte(env), 0600); err != nil {
+			if err := os.WriteFile(fixture, []byte(settings), 0600); err != nil {
 				t.Fatal(err)
 			}
 			journalConfig := filepath.Join(box, "journal-config")
@@ -319,7 +321,7 @@ func TestComposeJournaldFromMake(t *testing.T) {
 				}
 			}
 			// Simulate flock on hosts without it and map the unit's checkout to
-			// the fixture. The remaining command uses the default .env under env -i.
+			// the fixture. Run with only the test paths under env -i.
 			flock := filepath.Join(box, "flock")
 			if err := os.WriteFile(flock, []byte("#!/bin/sh\n[ \"$1\" = /run/gkg-ops.lock ] || exit 1\nshift\nexec \"$@\"\n"), 0700); err != nil {
 				t.Fatal(err)
@@ -331,7 +333,7 @@ func TestComposeJournaldFromMake(t *testing.T) {
 			}
 			for name, args := range commands {
 				t.Run(name, func(t *testing.T) {
-					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin", "GKG_JOURNALD_CONF_DIR=" + journalConfig}, args...)...)
+					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin", "LOGGING_MODE_FILE=" + modeFile, "GKG_JOURNALD_CONF_DIR=" + journalConfig}, args...)...)
 					out, err := cmd.CombinedOutput()
 					if err != nil {
 						t.Fatalf("make dry run: %v\n%s", err, out)

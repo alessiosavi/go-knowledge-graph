@@ -26,8 +26,7 @@ if [ ! -d "$root/.git" ]; then repo_git clone "${REPO_URL:?REPO_URL required}" "
 cd "$root"
 repo_git checkout --detach "$1" >"$work/git" 2>&1 || failed
 bash "$root/deploy/aws/box/fetch-secrets.sh" || failed
-export ENV_FILE=${GKG_ENV_FILE:-.env}
-/bin/sh deploy/aws/box/journald.sh "$ENV_FILE" || failed
+[ -z "${GKG_ENV_FILE:-}" ] || export ENV_FILE=$GKG_ENV_FILE
 make up >"$work/up" 2>&1 || failed
 sha=$(git rev-parse --verify HEAD)
 install -m 644 "$root/deploy/aws/box/gkg-stack.service" "$units/gkg-stack.service"

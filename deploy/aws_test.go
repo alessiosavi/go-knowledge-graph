@@ -533,8 +533,10 @@ func awsStub() {
 				die("checkout failed")
 			}
 			if mode == "before-journald" && has("abc123") {
-				if err := os.Remove(filepath.Join(dir, "repo", "deploy/aws/box/journald.sh")); err != nil {
-					unexpected()
+				for _, file := range []string{"journald.sh", "logging-mode.sh"} {
+					if err := os.Remove(filepath.Join(dir, "repo", "deploy/aws/box", file)); err != nil && !os.IsNotExist(err) {
+						unexpected()
+					}
 				}
 			}
 		case has("clone"):
@@ -802,7 +804,7 @@ func newAWS(t *testing.T) *awsHarness {
 	config := "AWS_PROFILE=example\nAWS_REGION=eu-west-1\nEXPECTED_ACCOUNT=123456789012\nVPC_ID=vpc-0example\nSUBNET_ID=subnet-example\nNAME=gkg\nHOSTNAME=gkg.example.com\nHOSTED_ZONE_ID=ZEXAMPLE\nINSTANCE_TYPE=t3a.xlarge\nDISK_GB=100\nREPO_URL=https://github.com/example/gkg.git\n"
 	h.write("box.config", config)
 	h.write("netrc", "machine gkg.example.com login deploy password "+awsMarker+"\n")
-	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
+	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "LOGGING_MODE_FILE=" + filepath.Join(h.root, "logging.mode"), "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
 	return h
 }
 func (h *awsHarness) write(name, s string) {

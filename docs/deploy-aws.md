@@ -89,11 +89,6 @@ source file, defaulting to `50m` and `10` on boxes. Docker applies these limits
 per container. See [agent request logs](../USAGE.md#agent-request-logs) for
 log contents and correlation.
 
-`make box-env` copies `GKG_LOG_DRIVER`, `GKG_JOURNAL_MAX_USE`, and
-`GKG_JOURNAL_RATE_BURST` from the source and preserves their current upload
-values when the source omits them. Use single-line literal assignments.
-Set `GKG_LOG_DRIVER=json-file` to return to Docker's file rotation.
-
 `make box-env` also copies `MEMGRAPH_MEMORY_LIMIT_MIB` (Memgraph's own limit,
 default 832) and `MEMGRAPH_MEM_LIMIT` (the container cap, default `1344m`) when
 the source sets them. Raise both together and keep the cap at least the limit
@@ -301,15 +296,20 @@ jitter and uses `make renew` for fingerprint convergence. Verify live renewal
 with a certbot `renew --dry-run` using the live lineage/webroot, followed by
 `make renew` and the served/lineage fingerprint check.
 
-Enable persistent journald logging on an existing box in two deployments.
+Enable persistent journald logging once per box after deploying a revision
+with mode-file support. Run on the box to set the host journal disk and burst
+limits, then publish the mode and recreate the container.
 
-1. Deploy a journald-capable SHA with `GKG_LOG_DRIVER` unset or set to
-   `json-file` in the private box upload file.
-2. Set `GKG_LOG_DRIVER=journald` in the private box upload file, run
-   `make box-secrets`, and redeploy the same SHA. The installed deploy
-   script saves the active environment and configures the journal before
-   restarting the stack. Automatic rollback restores the active environment
-   before starting the previous revision.
+```sh
+sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
+  printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
+  sudo systemctl restart gkg-stack.service
+```
+
+You can redeploy a revision with mode-file support in place of restarting
+the service. To switch back to Docker's file rotation, write `json-file`
+to `/opt/gkg/logging.mode` and restart or redeploy. An absent mode file also
+selects file rotation.
 
 When journald is selected, build, startup, and cached boot require
 `/etc/systemd/journald.conf.d/50-gkg.conf`. See [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts)
