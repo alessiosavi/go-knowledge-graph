@@ -98,38 +98,54 @@ func responseStatus(answer AnswerResponse) string {
 	return "failed"
 }
 
-func logAnswerProjection(log *obs.AgentAskLog, answer AnswerResponse) {
+func logAnswerProjection(log *obs.AgentAskLog, answer AnswerResponse, includeAlternatives bool) {
 	if !log.Enabled() {
 		return
 	}
-	cards := make([]string, 0, len(answer.Products))
-	for _, product := range answer.Products {
-		cards = append(cards, product.ProductID)
+	ids := func(cards []answerCardData) []string {
+		out := make([]string, 0, len(cards))
+		for _, card := range cards {
+			out = append(out, card.ProductID)
+		}
+		return out
 	}
-	log.Projection(cards, answer.Dropped.markerCount(), answer.Warnings)
+	var alternatives []string
+	if includeAlternatives {
+		alternatives = ids(answer.Alternatives)
+	}
+	log.Projection(ids(answer.Products), alternatives, answer.Dropped.markerCount(), answer.Warnings)
 }
 
-func logStoredResponseProjection(log *obs.AgentAskLog, rendered json.RawMessage) {
+func logStoredResponseProjection(log *obs.AgentAskLog, rendered json.RawMessage, includeAlternatives bool) {
 	if !log.Enabled() {
 		return
 	}
 	// Read the full stored projection so the log has the marker count even
 	// when the client did not request the optional dropped field.
+	type card struct {
+		ProductID string `json:"product_id"`
+	}
 	var metadata struct {
-		Products []struct {
-			ProductID string `json:"product_id"`
-		} `json:"products"`
-		Dropped  answerDropped `json:"dropped"`
-		Warnings []string      `json:"warnings"`
+		Products     []card        `json:"products"`
+		Alternatives []card        `json:"alternatives"`
+		Dropped      answerDropped `json:"dropped"`
+		Warnings     []string      `json:"warnings"`
 	}
 	if err := json.Unmarshal(rendered, &metadata); err != nil {
 		return
 	}
-	cards := make([]string, 0, len(metadata.Products))
-	for _, product := range metadata.Products {
-		cards = append(cards, product.ProductID)
+	ids := func(cards []card) []string {
+		out := make([]string, 0, len(cards))
+		for _, card := range cards {
+			out = append(out, card.ProductID)
+		}
+		return out
 	}
-	log.Projection(cards, metadata.Dropped.markerCount(), metadata.Warnings)
+	var alternatives []string
+	if includeAlternatives {
+		alternatives = ids(metadata.Alternatives)
+	}
+	log.Projection(ids(metadata.Products), alternatives, metadata.Dropped.markerCount(), metadata.Warnings)
 }
 
 func (d answerDropped) markerCount() int { return d.NotReturned + d.NotFound }

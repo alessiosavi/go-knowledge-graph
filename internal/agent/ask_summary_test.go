@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
@@ -34,7 +37,7 @@ func checkAskSummaryGolden(t *testing.T, name string, line map[string]any) {
 	for _, key := range []string{
 		"msg", "route", "outcome", "kind", "http_status", "failure_class", "delivery",
 		"supplied_history_turns", "replayed_turns", "history_sha256", "context_product_ids",
-		"cards", "dropped_markers", "warnings", "usage",
+		"cards", "alternatives", "dropped_markers", "warnings", "usage",
 	} {
 		if value, ok := line[key]; ok {
 			fields[key] = value
@@ -196,6 +199,204 @@ func TestAgentAskLogDeliveryAndUsage(t *testing.T) {
 			if !reflect.DeepEqual(line["usage"], want) {
 				t.Errorf("usage = %v, want %v", line["usage"], want)
 			}
+		})
+	}
+}
+
+func newAskSummaryServer(t *testing.T, steps int, replies ...string) *Server {
+	t.Helper()
+	cfg := enabledCfg("http://fixture.invalid")
+	cfg.Agent.AnswerEnabled = true
+	cfg.Agent.Stream = true
+	cfg.Agent.MaxSteps = steps
+	s := NewServer(cfg, nil, nil)
+	s.store = answerJourneyStore()
+	s.llm.backoff = nil
+	s.llm.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if len(replies) == 0 {
+			t.Error("unexpected provider request")
+			return nil, io.ErrUnexpectedEOF
+		}
+		reply := replies[0]
+		replies = replies[1:]
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	return s
+}
+
+func TestAgentAskLogContextProductURLCredentials(t *testing.T) {
+	logs := captureAskLogs(t)
+	s := newAskSummaryServer(t, 1, contentReply("A lamp.").body)
+	s.cfg.Server.APIKey = "fixture-review-bearer"
+	const id = "shop.example:https://user:fixture-product-password@fixture.invalid/private?api_key=fixture-product-token&sku=12"
+	rr := doReq(t, responseStateHTTP(s), http.MethodPost, responseTestPath,
+		responseBody(`,"context":{"product_ids":["`+id+`"]}`),
+		map[string]string{"Authorization": "Bearer " + s.cfg.Server.APIKey})
+	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
+	line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
+	const safeID = "shop.example:https://user:REDACTED@fixture.invalid/private?api_key=REDACTED&sku=12"
+	if got := line["context_product_ids"]; !reflect.DeepEqual(got, []any{safeID}) {
+		t.Errorf("context_product_ids = %v, want [%s]", got, safeID)
+	}
+}
+
+func TestAgentAskLogEchoedHistoryURLCredentials(t *testing.T) {
+	logs := captureAskLogs(t)
+	const token = "fixture-history-echo-credential"
+	const history = "https://user:" + token + "@fixture.invalid/private"
+	s := newAskSummaryServer(t, 1, contentReply("See <"+history+"> for details.").body)
+	rr := postResponse(s, responseBody(`,"context":{"history":[{"role":"user","text":"`+history+`"}]}`))
+	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
+	if !strings.Contains(rr.Body.String(), token) {
+		t.Fatal("response changed the provider's echoed URL")
+	}
+	line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
+	if line["history_sha256"] == "" {
+		t.Fatal("missing history digest")
+	}
+	wantLogFields(t, line, map[string]any{
+		"answer": "See <https://user:REDACTED@fixture.invalid/private> for details.",
+	})
+}
+
+func TestAgentAskLogReturnedAlternatives(t *testing.T) {
+	logs := captureAskLogs(t)
+	search := toolCallReply("c1", "search", lampSearch).body
+	final := contentReply("An alternative [[!alt:" + lampA + "]].").body
+	s := newAskSummaryServer(t, 2, search, final, search, final)
+	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{}))
+	h := responseStateHTTP(s)
+	const included = `,"include":["alternatives"]`
+	created := doReq(t, h, http.MethodPost, responseTestPath, responseBody(included), nil)
+	path := responseTestPath + "/" + responseID(t, checkResponse(t, created))
+	fetched := doReq(t, h, http.MethodGet, path+"?include=alternatives", "", nil)
+	withoutInclude := doReq(t, h, http.MethodPost, responseTestPath, validResponseInput, nil)
+	for _, tc := range []struct {
+		name string
+		rr   *httptest.ResponseRecorder
+		want []any
+	}{
+		{"create", created, []any{lampA}},
+		{"get", fetched, []any{lampA}},
+		{"create without include", withoutInclude, []any{}},
+		{"get without include", doReq(t, h, http.MethodGet, path, "", nil), []any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectAnswerHTTP(t, tc.rr, http.StatusOK, "", "")
+			var body struct {
+				Alternatives []struct {
+					ProductID string `json:"product_id"`
+				} `json:"alternatives"`
+			}
+			if err := json.Unmarshal(tc.rr.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			returned := make([]any, 0, len(body.Alternatives))
+			for _, alternative := range body.Alternatives {
+				returned = append(returned, alternative.ProductID)
+			}
+			if !reflect.DeepEqual(returned, tc.want) {
+				t.Fatalf("returned alternatives = %v, want %v", returned, tc.want)
+			}
+			line := askSummary(t, logs.String(), tc.rr.Header().Get(askIDHeaderTest))
+			if !reflect.DeepEqual(line["cards"], []any{}) || !reflect.DeepEqual(line["alternatives"], tc.want) {
+				t.Errorf("cards = %v, alternatives = %v, want [] and %v", line["cards"], line["alternatives"], tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentAskLogDuplicateStreamUsage(t *testing.T) {
+	logs := captureAskLogs(t)
+	s := newAskSummaryServer(t, 1, sseContent("A lamp.")+
+		"data: {\"usage\":{\"prompt_tokens\":10},\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":2}}\n\n"+sseDone)
+	rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Find lamps."}`,
+		map[string]string{"Accept": askSSE})
+	events := parseSSE(t, rr.Body.String())
+	if rr.Code != 200 || events[len(events)-1].name != "done" {
+		t.Fatalf("status %d or terminal events %v", rr.Code, events)
+	}
+	line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
+	if line["usage"].(map[string]any)["estimated"] != true {
+		t.Errorf("ambiguous duplicate stream usage logged as measured: %v", line["usage"])
+	}
+}
+
+func TestAgentAskLogProviderErrorUsage(t *testing.T) {
+	const usage = `{"prompt_tokens":10,"completion_tokens":2}`
+	for _, tc := range []struct {
+		name, accept, reply string
+		status              int
+	}{
+		{"SSE before error", askSSE, sseContent("A lamp.") + "data: {\"usage\":" + usage + "}\n\n" + sseError("fixture failure"), http.StatusOK},
+		{"SSE alongside error", askSSE, "data: {\"usage\":" + usage + ",\"error\":{\"message\":\"fixture failure\"}}\n\n", http.StatusOK},
+		{"JSON alongside error", "application/json", `{"usage":` + usage + `,"error":{"message":"fixture failure"}}`, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			s := newAskSummaryServer(t, 1, tc.reply)
+			rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Find lamps."}`,
+				map[string]string{"Accept": tc.accept})
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rr.Code, tc.status)
+			}
+			if tc.accept == askSSE {
+				events := parseSSE(t, rr.Body.String())
+				if events[len(events)-1].name != "error" {
+					t.Fatalf("terminal events = %v", events)
+				}
+			}
+			line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
+			want := map[string]any{"prompt": float64(10), "completion": float64(2), "total": float64(12), "estimated": false}
+			if !reflect.DeepEqual(line["usage"], want) {
+				t.Errorf("usage = %v, want %v", line["usage"], want)
+			}
+		})
+	}
+}
+
+func TestAgentAskLogRetryUsagePreservesResponse(t *testing.T) {
+	logs := captureAskLogs(t)
+	const failed = `{"usage":{"prompt_tokens":10,"completion_tokens":2},"error":{"message":"fixture failure"}}`
+	const accepted = `{"prompt_tokens":20,"completion_tokens":3}`
+	s := newAskSummaryServer(t, 1, failed, withResponseUsage(contentReply("A lamp."), accepted).body)
+	s.llm.backoff = []time.Duration{0}
+	rr := postResponse(s, responseBody(`,"include":["usage"]`))
+	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
+	var body struct {
+		Usage responseUsage `json:"usage"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := body.Usage; got.InputTokens != 20 || got.OutputTokens != 3 || got.TotalTokens != 23 || got.Estimated {
+		t.Errorf("response usage = %+v, want measured usage from the accepted attempt", got)
+	}
+	line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
+	want := map[string]any{"prompt": float64(30), "completion": float64(5), "total": float64(35), "estimated": false}
+	if !reflect.DeepEqual(line["usage"], want) {
+		t.Errorf("summary usage = %v, want %v", line["usage"], want)
+	}
+}
+
+func TestAgentAskLogJSONWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, request string
+		status        int
+	}{
+		{"answer", `{"question":"Find lamps."}`, http.StatusOK},
+		{"validation error", `{"question":""}`, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			s := newAskSummaryServer(t, 1, contentReply("A lamp.").body)
+			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), failWriteAt: 1}
+			r := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(tc.request))
+			s.AskHandler().ServeHTTP(w, r)
+			line := askSummary(t, logs.String(), w.Header().Get(askIDHeaderTest))
+			wantLogFields(t, line, map[string]any{
+				"http_status": float64(tc.status), "outcome": "client_write_error", "failure_class": "client_write_error",
+			})
 		})
 	}
 }

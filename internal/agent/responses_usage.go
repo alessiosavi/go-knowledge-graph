@@ -36,23 +36,36 @@ type responseUsage struct {
 
 type askUsageKey struct{}
 
-func withAskUsage(ctx context.Context, response *responseRunState) (context.Context, *responseUsage) {
-	var usage *responseUsage
-	if response != nil {
-		usage = response.usage
-	}
-	if usage == nil {
-		if !obs.AgentAsk(ctx).Enabled() {
-			return ctx, nil
-		}
-		usage = new(responseUsage)
-	}
-	return context.WithValue(ctx, askUsageKey{}, usage), usage
+type askUsage struct {
+	summary  *responseUsage
+	response *responseUsage
 }
 
-func recordAskUsage(ctx context.Context, reply chatReply) {
-	if usage, _ := ctx.Value(askUsageKey{}).(*responseUsage); usage != nil {
-		usage.observe(reply)
+func withAskUsage(ctx context.Context, response *responseRunState) (context.Context, *responseUsage) {
+	var usage askUsage
+	if response != nil {
+		usage.response = response.usage
+	}
+	if obs.AgentAsk(ctx).Enabled() {
+		usage.summary = new(responseUsage)
+	}
+	if usage == (askUsage{}) {
+		return ctx, nil
+	}
+	return context.WithValue(ctx, askUsageKey{}, usage), usage.summary
+}
+
+func recordAskUsage(ctx context.Context, reply chatReply, accepted bool) {
+	usage, _ := ctx.Value(askUsageKey{}).(askUsage)
+	if accepted && usage.response != nil {
+		usage.response.observe(reply)
+	}
+	// Failed attempts contribute measured usage to the summary. Keep the
+	// response projection based on the turns accepted by the agent.
+	if usage.summary != nil {
+		if _, _, measured := reply.usage.Tokens(); accepted || measured {
+			usage.summary.observe(reply)
+		}
 	}
 }
 

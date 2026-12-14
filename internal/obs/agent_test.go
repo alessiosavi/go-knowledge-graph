@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -9,6 +10,43 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
+
+func TestAgentAskLogRedactsSummaryURLs(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	var output bytes.Buffer
+	slog.SetDefault(LogTo(&output))
+	var cfg config.Config
+	cfg.Agent.Log = config.AgentLogCalls
+	ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
+	ask.Question("Read https://fixture.invalid/?key=question-token&sku=42", "catalog")
+	ask.Projection([]string{"shop.example:https://card-user-token@fixture.invalid/item"},
+		[]string{"shop.example:https://fixture.invalid/item?api_key=alternative-token"}, 0,
+		[]string{"See <https://fixture.invalid/?access_token=warning-token>."})
+	ask.Finish(ctx, nil)
+
+	var line struct {
+		Question     string   `json:"question"`
+		Cards        []string `json:"cards"`
+		Alternatives []string `json:"alternatives"`
+		Warnings     []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line.Question != "Read https://fixture.invalid/?key=REDACTED&sku=42" {
+		t.Errorf("question = %q", line.Question)
+	}
+	if len(line.Cards) != 1 || line.Cards[0] != "shop.example:https://REDACTED@fixture.invalid/item" {
+		t.Errorf("cards = %v", line.Cards)
+	}
+	if len(line.Alternatives) != 1 || line.Alternatives[0] != "shop.example:https://fixture.invalid/item?api_key=REDACTED" {
+		t.Errorf("alternatives = %v", line.Alternatives)
+	}
+	if len(line.Warnings) != 1 || line.Warnings[0] != "See <https://fixture.invalid/?access_token=REDACTED>." {
+		t.Errorf("warnings = %v", line.Warnings)
+	}
+}
 
 type agentLogSize struct{ lines, appBytes, dockerBytes int }
 

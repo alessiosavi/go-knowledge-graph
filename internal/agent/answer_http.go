@@ -95,7 +95,7 @@ func (s *Server) AnswerHandler() http.Handler {
 		if err != nil {
 			return err
 		}
-		logAnswerProjection(log, result.answer)
+		logAnswerProjection(log, result.answer, true)
 		return writeJSON(w, http.StatusOK, result.answer)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

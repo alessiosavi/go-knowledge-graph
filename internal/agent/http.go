@@ -32,6 +32,7 @@ type askHTTPWriter struct {
 	kind, delivery, failureClass string
 	status                       int
 	decoded                      bool
+	writeErr                     error
 }
 
 func (w *askHTTPWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -43,9 +44,20 @@ func (w *askHTTPWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+func (w *askHTTPWriter) Write(body []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(body)
+	if err != nil && w.delivery == "json" {
+		w.writeErr = errors.Join(obs.ErrAgentClientWrite, err)
+	}
+	return n, err
+}
+
 func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, err error) {
 	if w.kind == "create" && !w.decoded {
 		return
+	}
+	if w.writeErr != nil {
+		err = w.writeErr
 	}
 	failure := w.failureClass
 	switch {
@@ -55,8 +67,6 @@ func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, err er
 		switch {
 		case errors.Is(err, context.Canceled):
 			failure = "canceled"
-		case w.delivery == "json" && w.status == http.StatusOK:
-			failure = "client_write_error"
 		default:
 			failure, _ = classifyStreamError(err)
 		}

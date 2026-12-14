@@ -381,11 +381,12 @@ func (c *client) chat(ctx context.Context, req chatRequest) (chatReply, error) {
 		reply, err := c.doChat(ctx, body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
-			recordAskUsage(ctx, reply)
 			return reply, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -440,16 +441,17 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	}
 	var wire chatWireResponse
 	if err := json.Unmarshal(data, &wire); err != nil {
+		reply := chatReply{usage: wire.Usage}
 		if c.tokens != nil {
-			return chatReply{}, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
+			return reply, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
 		}
-		return chatReply{}, fmt.Errorf("agent: decode response: %w", err)
+		return reply, fmt.Errorf("agent: decode response: %w", err)
 	}
 	if wire.Error != nil {
-		return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
+		return chatReply{usage: wire.Usage}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
 	}
 	if len(wire.Choices) == 0 {
-		return chatReply{}, fmt.Errorf("agent: response without choices")
+		return chatReply{usage: wire.Usage}, fmt.Errorf("agent: response without choices")
 	}
 	reply := wire.Choices[0].Message
 	reply.usage, reply.requestBytes = wire.Usage, len(body)
@@ -494,14 +496,15 @@ func (c *client) chatStream(ctx context.Context, req chatRequest, onDelta func(s
 			}
 		}
 		reply, err := c.doStream(ctx, body, req.keepToolReasoning(), forward)
+		reply.requestBytes = len(body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
-			reply.requestBytes = len(body)
-			recordAskUsage(ctx, reply)
 			return reply, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -583,7 +586,7 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage json.RawMessage `json:"usage"`
+	Usage llmusage.TurnUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -634,7 +637,7 @@ var streamRawCap = int64(responseCap * 2)
 // errStreamClosedBeforeEvent; a stream cut after events — including a
 // connection that ends mid-line — reports a classified premature-close
 // error instead of blaming the truncated frame.
-func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (chatReply, error) {
+func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (reply chatReply, err error) {
 	limited := &io.LimitedReader{R: body, N: streamRawCap + 1}
 	reader := bufio.NewReader(limited)
 	var (
@@ -644,10 +647,11 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
-		usage        llmusage.TurnUsage
+		chunk        streamWireChunk
 		frames       int
 		assembled    int
 	)
+	defer func() { reply.usage = chunk.Usage }()
 	for {
 		line, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -666,9 +670,9 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					}
 					return value
 				}
-				reply := chatReply{
+				reply = chatReply{
 					Content: content.String(), ReasoningContent: reasoning.String(),
-					ExtraContent: validateExtra(extra), FinishReason: finishReason, usage: usage,
+					ExtraContent: validateExtra(extra), FinishReason: finishReason,
 				}
 				slices.SortStableFunc(calls, func(a, b streamCall) int { return cmp.Compare(a.index, b.index) })
 				for _, sc := range calls {
@@ -684,7 +688,9 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				}
 				return reply, nil
 			}
-			var chunk streamWireChunk
+			// Carry usage across frames. The JSON decoder feeds duplicate
+			// members in one frame into the same tracker as repeated frames.
+			chunk = streamWireChunk{Usage: chunk.Usage}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				if readErr == nil {
 					return chatReply{}, fmt.Errorf("agent: decode stream frame: %w", err)
@@ -695,9 +701,6 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
-				}
-				if len(chunk.Usage) != 0 {
-					_ = usage.UnmarshalJSON(chunk.Usage)
 				}
 				if len(chunk.Choices) > 0 {
 					choice := chunk.Choices[0]

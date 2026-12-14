@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 
 const AgentAskIDHeader = "X-Gkg-Ask-Id"
 
-// ErrAgentClientWrite identifies failure to deliver an SSE response to the client.
+// ErrAgentClientWrite identifies failure to deliver a response to the client.
 var ErrAgentClientWrite = errors.New("agent client write failed")
 
 const (
@@ -56,14 +57,14 @@ type AgentAskLog struct {
 	credentials      []string
 	authorizations   map[string]struct{}
 
-	kind, failureClass, delivery string
-	httpStatus                   int
-	suppliedHistory, replayed    int
-	historySHA256                string
-	contextProducts              []string
-	cards, warnings              []string
-	droppedMarkers               int
-	usage                        agentAskUsage
+	kind, failureClass, delivery  string
+	httpStatus                    int
+	suppliedHistory, replayed     int
+	historySHA256                 string
+	contextProducts               []string
+	cards, alternatives, warnings []string
+	droppedMarkers                int
+	usage                         agentAskUsage
 }
 
 type agentAskUsage struct {
@@ -101,7 +102,7 @@ func NewConversationID() string { return newAgentID("conv_") }
 func (l *AgentAskLog) Conversation(id, previousID string, caller ResponsePrincipal) {
 	if l.Enabled() {
 		l.logger = l.logger.With("conversation_id", id, "previous_response_id", previousID,
-			"caller", l.redact(caller.Name), "caller_source", string(caller.Source))
+			"caller", l.summaryString(caller.Name), "caller_source", string(caller.Source))
 	}
 }
 
@@ -142,9 +143,9 @@ func (l *AgentAskLog) ContextProducts(ids []string) {
 	}
 }
 
-func (l *AgentAskLog) Projection(cards []string, droppedMarkers int, warnings []string) {
+func (l *AgentAskLog) Projection(cards, alternatives []string, droppedMarkers int, warnings []string) {
 	if l.Enabled() {
-		l.cards, l.droppedMarkers, l.warnings = cards, droppedMarkers, warnings
+		l.cards, l.alternatives, l.droppedMarkers, l.warnings = cards, alternatives, droppedMarkers, warnings
 	}
 }
 
@@ -154,10 +155,20 @@ func (l *AgentAskLog) Usage(prompt, completion, total int, estimated bool) {
 	}
 }
 
-func (l *AgentAskLog) redactStrings(values []string) []string {
+// Match URL text separately so a store prefix or surrounding prose is kept.
+var agentSummaryURL = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>"` + "`" + `]+`)
+
+func (l *AgentAskLog) summaryString(value string) string {
+	if strings.Contains(value, "://") {
+		value = agentSummaryURL.ReplaceAllStringFunc(value, redact.URL)
+	}
+	return l.redact(value)
+}
+
+func (l *AgentAskLog) summaryStrings(values []string) []string {
 	out := make([]string, len(values))
 	for i, value := range values {
-		out[i] = l.redact(value)
+		out[i] = l.summaryString(value)
 	}
 	return out
 }
@@ -354,7 +365,7 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 	if !l.Enabled() {
 		return
 	}
-	// An SSE handler can return before its worker logs the failed delivery.
+	// A stream handler can return before its worker logs the failed delivery.
 	// The request context may be canceled by then as part of normal HTTP cleanup.
 	clientWriteError := errors.Is(err, ErrAgentClientWrite)
 	if err != nil && !clientWriteError && ctx.Err() != nil {
@@ -376,10 +387,10 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 	l.logger.InfoContext(ctx, "agent ask",
 		"ask_id", l.ID,
 		"route", l.route,
-		"domain", l.redact(l.domain),
-		"model", l.redact(l.model),
-		"question", l.redact(l.question),
-		"answer", l.redact(l.answer),
+		"domain", l.summaryString(l.domain),
+		"model", l.summaryString(l.model),
+		"question", l.summaryString(l.question),
+		"answer", l.summaryString(l.answer),
 		"steps", l.steps,
 		"tool_calls", l.calls,
 		"refused_step_cap", l.refused[RefusedStepCap],
@@ -391,15 +402,16 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"outcome", outcome,
 		"kind", l.kind,
 		"http_status", l.httpStatus,
-		"failure_class", l.redact(l.failureClass),
+		"failure_class", l.summaryString(l.failureClass),
 		"delivery", l.delivery,
 		"supplied_history_turns", l.suppliedHistory,
 		"replayed_turns", l.replayed,
 		"history_sha256", l.historySHA256,
-		"context_product_ids", l.redactStrings(l.contextProducts),
-		"cards", l.redactStrings(l.cards),
+		"context_product_ids", l.summaryStrings(l.contextProducts),
+		"cards", l.summaryStrings(l.cards),
+		"alternatives", l.summaryStrings(l.alternatives),
 		"dropped_markers", l.droppedMarkers,
-		"warnings", l.redactStrings(l.warnings),
+		"warnings", l.summaryStrings(l.warnings),
 		"usage", l.usage,
 		"duration_ms", time.Since(l.start).Milliseconds())
 }

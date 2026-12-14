@@ -108,7 +108,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 	log := obs.AgentAsk(ctx)
 	askID := log.ID
 	write := func(body any) error {
-		logAnswerProjection(log, result.answer)
+		logAnswerProjection(log, result.answer, includes["alternatives"])
 		return writeJSON(w, http.StatusOK, body)
 	}
 	c := run.conversation
@@ -226,7 +226,7 @@ func (s *Server) GetResponseHandler() http.Handler {
 		if err != nil {
 			return writeConversationError(w, ctx, err)
 		}
-		logStoredResponseProjection(obs.AgentAsk(ctx), record.Rendered)
+		logStoredResponseProjection(obs.AgentAsk(ctx), record.Rendered, includes["alternatives"])
 		return writeJSON(w, http.StatusOK, out)
 	})
 }
