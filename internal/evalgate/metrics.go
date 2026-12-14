@@ -124,6 +124,7 @@ func ScoreArm(arm string, invocations []Invocation, labels Labels, gold map[stri
 			key := rowKey{invocation.Set, row.ID}
 			score := a.rows[key]
 			score.repeats++
+			a.labelCards(arm, key, row.unscoredCards, labels, missingCards)
 			right, wrong := a.labelCards(arm, key, row.Response.Products, labels, missingCards)
 			metric.RightCards += right
 			metric.WrongCards += wrong

@@ -178,7 +178,7 @@ func TestRound2ReportWatermarkPresence(t *testing.T) {
 
 func TestRound2ControlFloorAboveExactMean(t *testing.T) {
 	var m Manifest
-	if err := json.Unmarshal([]byte(`{"thresholds":{"floor":2.8333333333333335}}`), &m); err != nil {
+	if err := json.Unmarshal([]byte(`{"thresholds":{"floor":2.833334}}`), &m); err != nil {
 		t.Fatal(err)
 	}
 	base := Arm{metrics: []Metrics{{Set: "normal", Answers: 6, RightCards: 17}}}
@@ -211,7 +211,7 @@ func TestRound2GoldRequiresExplicitAbsolute(t *testing.T) {
 }
 
 func TestRound2AllEmptyControl(t *testing.T) {
-	m := Manifest{Version: 1, Kind: "regression", Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 1}}, Thresholds: Thresholds{Floor: 0}}
+	m := Manifest{Version: 1, Kind: "regression", Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 1}}, Thresholds: Thresholds{Floor: "0"}}
 	row := reviewDecode(t, strings.Replace(strings.Replace(reviewRow, `"output_text":"Answer."`, `"output_text":""`, 1), `{"product_id":"fixture:p1","title":"Fixture"}`, "", 1))
 	if row.Error {
 		t.Fatal("fixture must represent a completed empty answer")

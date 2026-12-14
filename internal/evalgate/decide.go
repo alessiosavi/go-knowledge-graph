@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 const normalSet = "normal"
@@ -33,13 +33,13 @@ type SetSpec struct {
 }
 
 type Thresholds struct {
-	T1    float64 `json:"t1"`
-	T2    float64 `json:"t2"`
-	Floor float64 `json:"floor"`
+	T1    json.Number `json:"t1"`
+	T2    json.Number `json:"t2"`
+	Floor json.Number `json:"floor"`
 }
 
 // Digest hashes compact JSON in schema order with sorted file keys. Set order
-// is preserved. Labels are supplied independently of the manifest file hashes.
+// and threshold number text are preserved. Labels are supplied independently.
 func (m Manifest) Digest() (string, error) {
 	canonical, err := json.Marshal(m)
 	if err != nil {
@@ -88,7 +88,8 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 		validation.Rule = "validation"
 		v.Reasons = append(v.Reasons, validation)
 	}
-	if !validThreshold(m.Thresholds.T1) || !validThreshold(m.Thresholds.T2) || !validThreshold(m.Thresholds.Floor) {
+	t1, t2, floor := decimalRat(m.Thresholds.T1), decimalRat(m.Thresholds.T2), decimalRat(m.Thresholds.Floor)
+	if t1 == nil || t2 == nil || floor == nil {
 		v.Reasons = append(v.Reasons, Reason{Rule: "validation", Message: "invalid scoring thresholds"})
 	}
 	if len(v.Reasons) != 0 {
@@ -106,12 +107,11 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 		return v
 	}
 	controlMean := exactMean(control.right, control.answers)
-	if control.answers == 0 || control.errors != 0 || control.cards == 0 || controlMean.Cmp(decimalRat(m.Thresholds.Floor)) < 0 {
+	if control.answers == 0 || control.errors != 0 || control.cards == 0 || controlMean.Cmp(floor) < 0 {
 		v.Reasons = []Reason{{Rule: "control", Arm: "base", Set: normalSet, Message: "control not viable"}}
 		return v
 	}
 
-	t1, t2 := decimalRat(m.Thresholds.T1), decimalRat(m.Thresholds.T2)
 	lostRight := controlMean.Sub(controlMean, exactMean(candidate.right, candidate.answers))
 	if lostRight.Cmp(t1) > 0 {
 		v.Reasons = append(v.Reasons, Reason{Rule: "a", Set: normalSet, Message: "mean right cards fell beyond T1"})
@@ -161,11 +161,33 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 	return v
 }
 
-func validThreshold(value float64) bool { return value >= 0 && !math.IsInf(value, 0) }
-
-// decimalRat uses the threshold's round-trippable decimal representation.
-func decimalRat(threshold float64) *big.Rat {
-	ratio, _ := new(big.Rat).SetString(strconv.FormatFloat(threshold, 'g', -1, 64))
+// decimalRat returns nil for thresholds outside the supported decimal format.
+func decimalRat(threshold json.Number) *big.Rat {
+	const maxDecimalPlaces = 6
+	if threshold == "" {
+		return new(big.Rat)
+	}
+	// Enforce JSON number syntax for thresholds constructed in Go as well.
+	if _, err := json.Marshal(threshold); err != nil {
+		return nil
+	}
+	mantissa := threshold.String()
+	var exponent int64
+	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+		parsed, err := strconv.ParseInt(mantissa[i+1:], 10, 64)
+		if err != nil {
+			return nil
+		}
+		exponent, mantissa = parsed, mantissa[:i]
+	}
+	_, fraction, _ := strings.Cut(mantissa, ".")
+	if exponent < int64(len(fraction))-maxDecimalPlaces {
+		return nil
+	}
+	ratio, ok := new(big.Rat).SetString(threshold.String())
+	if !ok || ratio.Sign() < 0 {
+		return nil
+	}
 	return ratio
 }
 

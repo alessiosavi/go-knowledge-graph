@@ -26,6 +26,8 @@ type Row struct {
 	MS               int64           `json:"ms"`
 	ErrorClass       string          `json:"error_class"`
 	Error            bool            `json:"-"`
+
+	unscoredCards []Card
 }
 
 type Response struct {
@@ -62,6 +64,23 @@ func (c *Card) UnmarshalJSON(raw []byte) error {
 	decoded.ProductID, decoded.Title = *wire.ProductID, *wire.Title
 	*c = Card(decoded)
 	return nil
+}
+
+func decodeCards(entries []json.RawMessage) ([]Card, bool) {
+	if entries == nil {
+		return nil, false
+	}
+	cards := make([]Card, 0, len(entries))
+	malformed := false
+	for _, entry := range entries {
+		var card Card
+		if err := json.Unmarshal(entry, &card); err != nil {
+			malformed = true
+			continue
+		}
+		cards = append(cards, card)
+	}
+	return cards, malformed
 }
 
 type Passage struct {
@@ -117,22 +136,47 @@ func DecodeRow(raw []byte) (Row, error) {
 	}
 	var response struct {
 		*Response
-		OutputText *string            `json:"output_text"`
-		Usage      *responseUsageWire `json:"usage"`
+		ID           *string            `json:"id"`
+		OutputText   *string            `json:"output_text"`
+		Products     []json.RawMessage  `json:"products"`
+		Alternatives []json.RawMessage  `json:"alternatives"`
+		Usage        *responseUsageWire `json:"usage"`
+		Passages     []struct {
+			ChunkID *string `json:"chunk_id"`
+		} `json:"passages"`
 	}
-	response.Response = &row.Response
+	r := &row.Response
+	response.Response = r
 	badBody := json.Unmarshal(wire.Response, &response) != nil
+	products, badProducts := decodeCards(response.Products)
+	alternatives, badAlternatives := decodeCards(response.Alternatives)
+	badBody = badBody || badProducts || badAlternatives
 	if badBody {
-		// A partial decode can leave valid-looking cards before the bad field.
-		row.Response.Products, row.Response.Alternatives = nil, nil
+		// Valid cards in a malformed body still need labels.
+		row.unscoredCards = append(products, alternatives...)
+	} else {
+		r.Products, r.Alternatives = products, alternatives
+	}
+	if response.ID != nil {
+		r.ID = *response.ID
 	}
 	if response.OutputText != nil {
-		row.Response.OutputText = *response.OutputText
+		r.OutputText = *response.OutputText
 	}
-	row.Response.Usage = response.Usage.decode()
-	r := row.Response
-	row.Error = row.Route != "responses" || row.HTTPStatus != 200 || row.ErrorClass != "" || badBody || wire.PreCleaningReply == nil ||
-		r.Contract != responseContract || r.Status != "completed" || response.OutputText == nil ||
+	badPassage := false
+	if response.Passages != nil {
+		r.Passages = make([]Passage, 0, len(response.Passages))
+		for _, passage := range response.Passages {
+			if passage.ChunkID == nil {
+				badPassage = true
+				continue
+			}
+			r.Passages = append(r.Passages, Passage{ChunkID: *passage.ChunkID})
+		}
+	}
+	r.Usage = response.Usage.decode()
+	row.Error = row.Route != "responses" || row.HTTPStatus != 200 || row.ErrorClass != "" || badBody || badPassage || wire.PreCleaningReply == nil ||
+		r.Contract != responseContract || r.Status != "completed" || response.ID == nil || response.OutputText == nil ||
 		r.Products == nil || r.Alternatives == nil || r.Passages == nil || r.Usage == nil
 	return row, nil
 }

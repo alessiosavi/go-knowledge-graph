@@ -99,6 +99,8 @@ func GoldPass(row Row, gold Gold) bool {
 	if len(gold.CiteGroups) == 0 {
 		return true
 	}
+	// Phase 1 uses fixed rows with store:false. Phase 2 chain rows must score
+	// citations from the agent's recorded resolution, including replayed stores.
 	cited := make(map[answermarks.Citation]bool)
 	for _, marker := range answermarks.ResponseTokens(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence)) {
 		cited[marker] = true

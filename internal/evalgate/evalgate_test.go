@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +66,7 @@ func TestDecideRules(t *testing.T) {
 		{"d", func(f *gateFixture) { f.candidate[0].Rows[0].Error = true }},
 		{"e", func(f *gateFixture) { f.candidate[0].Rows[0].Response = Response{} }},
 		{"f", func(f *gateFixture) {
-			f.manifest.Thresholds.T1 = 2
+			f.manifest.Thresholds.T1 = "2"
 			for i := range f.candidate {
 				f.candidate[i].Rows[0].Response.Products = nil
 			}
@@ -78,7 +77,7 @@ func TestDecideRules(t *testing.T) {
 			f.candidate = f.candidate[:2]
 			f.manifest.Sets[0].Repeats = 2
 			f.candidate[0].Rows[0].Response = Response{OutputText: "Choose?"}
-			f.manifest.Thresholds.T1 = 2
+			f.manifest.Thresholds.T1 = "2"
 		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
@@ -92,7 +91,7 @@ func TestDecideRules(t *testing.T) {
 
 func TestDecisionPrecedenceAndViability(t *testing.T) {
 	f := newGateFixture()
-	f.manifest.Thresholds.Floor = 4
+	f.manifest.Thresholds.Floor = "4"
 	f.candidate[0].Rows[0].Response.Alternatives = []Card{{ProductID: "unlabelled"}}
 	base, cand := f.score()
 	base.ValidationErrors = []Reason{{Message: "receipt mismatch"}}
@@ -243,10 +242,12 @@ func TestManifestDigestAndReport(t *testing.T) {
 	if err != nil || otherErr != nil || len(digest) != 64 || digest != other {
 		t.Fatalf("manifest digests = %q (%v), %q (%v)", digest, err, other, otherErr)
 	}
-	m.Thresholds.T1 = math.NaN()
+	m.Thresholds.T1 = "NaN"
 	if _, err := m.Digest(); err == nil {
 		t.Fatal("non-JSON threshold accepted")
 	}
+	base, cand := f.score()
+	assertVerdict(t, Decide(base, cand, m), Incomplete, "validation")
 	meta := reportFixtureMeta()
 	meta.ManifestDigest = digest
 	meta.Watermarks = Watermarks{
@@ -271,7 +272,7 @@ func TestManifestDigestAndReport(t *testing.T) {
 }
 
 func TestOfflineRescoreJourney(t *testing.T) {
-	const wire = `{"id":"q1","arm":"base","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","status":"completed","output_text":"Fixture reply.","products":[{"product_id":"p1","title":"Fixture"}],"alternatives":[],"passages":[],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"steps":0,"tool_calls":0,"estimated":false}},"pre_cleaning_reply":"Fixture reply.","ms":10}`
+	const wire = `{"id":"q1","arm":"base","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","id":"result1","status":"completed","output_text":"Fixture reply.","products":[{"product_id":"p1","title":"Fixture"}],"alternatives":[],"passages":[],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"steps":0,"tool_calls":0,"estimated":false}},"pre_cleaning_reply":"Fixture reply.","ms":10}`
 	baseRow, err := DecodeRow([]byte(wire))
 	if err != nil || baseRow.Error {
 		t.Fatalf("base fixture decode = %+v, %v", baseRow, err)
@@ -282,7 +283,7 @@ func TestOfflineRescoreJourney(t *testing.T) {
 	if err != nil || candRow.Error {
 		t.Fatalf("candidate fixture decode = %+v, %v", candRow, err)
 	}
-	m := Manifest{Version: 1, Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 1}}, Thresholds: Thresholds{Floor: 1}}
+	m := Manifest{Version: 1, Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 1}}, Thresholds: Thresholds{Floor: "1"}}
 	digest, err := m.Digest()
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +343,7 @@ type gateFixture struct {
 
 func newGateFixture() gateFixture {
 	f := gateFixture{
-		manifest: Manifest{Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 3}}, Thresholds: Thresholds{T1: 1, T2: 0.25, Floor: 2}},
+		manifest: Manifest{Sets: []SetSpec{{Name: "normal", Kind: "fixed", Repeats: 3}}, Thresholds: Thresholds{T1: "1", T2: "0.25", Floor: "2"}},
 		labels:   Labels{Cards: map[CardKey]CardLabel{}, Rubrics: map[RubricKey]RubricLabel{}}, gold: map[string]Gold{},
 	}
 	for _, id := range []string{"q1", "q2"} {

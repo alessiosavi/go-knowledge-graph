@@ -19,7 +19,7 @@ func reviewDecode(t *testing.T, raw string) Row {
 }
 
 func reviewCompare(base, candidate Row, labels Labels, rubrics []Rubric) Verdict {
-	m := Manifest{Version: 1, Kind: "regression", Sets: []SetSpec{{Name: "normal", Repeats: 1, Kind: "fixed"}}, Thresholds: Thresholds{Floor: 1}}
+	m := Manifest{Version: 1, Kind: "regression", Sets: []SetSpec{{Name: "normal", Repeats: 1, Kind: "fixed"}}, Thresholds: Thresholds{Floor: "1"}}
 	return Decide(
 		ScoreArm("base", []Invocation{{Set: "normal", Repeat: 1, Rows: []Row{base}}}, labels, nil, rubrics),
 		ScoreArm("candidate", []Invocation{{Set: "normal", Repeat: 1, Rows: []Row{candidate}}}, labels, nil, rubrics), m)
@@ -232,8 +232,8 @@ func TestAdversarialRuleBAtDecimalThreshold(t *testing.T) {
 	base, candidate := f.score()
 	base.metrics = append(base.metrics, Metrics{Set: "other", Repeat: 1, Answers: 10})
 	candidate.metrics = append(candidate.metrics, Metrics{Set: "other", Repeat: 1, Answers: 10, WrongCards: 3})
-	f.manifest.Thresholds.T2 = 0.3
+	f.manifest.Thresholds.T2 = "0.3"
 	assertVerdict(t, Decide(base, candidate, f.manifest), Pass, "")
-	f.manifest.Thresholds.T2 = 0.29999999999999993
+	f.manifest.Thresholds.T2 = "0.299999"
 	assertVerdict(t, Decide(base, candidate, f.manifest), Fail, "b")
 }
