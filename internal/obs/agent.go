@@ -79,7 +79,6 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 	if logger := slog.Default(); cfg.Agent.Log != config.AgentLogOff && logger.Enabled(ctx, slog.LevelInfo) {
 		l.logger, l.full = logger, cfg.Agent.Log == config.AgentLogFull
 		l.start, l.route, l.model = time.Now(), route, cfg.Agent.Model
-		l.kind = "create"
 		if l.model == "" {
 			l.model = config.DefaultAgentModel
 		}

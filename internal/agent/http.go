@@ -31,7 +31,7 @@ type askHTTPWriter struct {
 	http.ResponseWriter
 	kind, delivery, failureClass string
 	status                       int
-	decoded                      bool
+	decodeFailed                 bool
 	writeErr                     error
 }
 
@@ -53,7 +53,7 @@ func (w *askHTTPWriter) Write(body []byte) (int, error) {
 }
 
 func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, err error) {
-	if w.kind == "create" && !w.decoded {
+	if w.decodeFailed {
 		return
 	}
 	if w.writeErr != nil {
@@ -109,21 +109,26 @@ func writeClassifiedError(w http.ResponseWriter, code int, kind string, body any
 }
 
 // decodeAgentRequest reads the first JSON value for the ask handlers.
-func decodeAgentRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
+func decodeAgentRequest(w *askHTTPWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, responseBodyCap)
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		writeAgentRequestDecodeError(w, err)
+		w.writeDecodeError(err)
 		return false
 	}
 	return true
 }
 
-func writeAgentRequestDecodeError(w http.ResponseWriter, err error) {
+func (w *askHTTPWriter) writeDecodeError(err error) {
 	if isTooLarge(err) {
-		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds the agent limit")
+		w.rejectBody(http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds the agent limit")
 		return
 	}
-	writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	w.rejectBody(http.StatusBadRequest, "invalid_json", err.Error())
+}
+
+func (w *askHTTPWriter) rejectBody(status int, class, detail string) {
+	w.decodeFailed = true
+	writeError(w, status, class, detail)
 }
 
 // decodeAskQuestion decodes and validates the ask request body, writing the
@@ -137,7 +142,6 @@ func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskReques
 	if !decodeAgentRequest(w, r, &body) {
 		return AskRequest{}, false
 	}
-	w.decoded = true
 	log := obs.AgentAsk(r.Context())
 	log.Question(body.Question, body.Domain)
 	req, err := normalizeAskQuestion(body.AskRequest, s.generationCapabilities())

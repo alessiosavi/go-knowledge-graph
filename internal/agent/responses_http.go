@@ -79,7 +79,7 @@ func (s *Server) ResponsesHandler() http.Handler {
 		log := obs.AgentAsk(r.Context())
 		input := req.Context.answerContext()
 		var state responseRunState
-		if w.decoded {
+		if !w.decodeFailed {
 			log.Question(req.Input, req.Domain)
 			defer func() { input.logHistory(log, state.replayedTurns) }()
 		}
@@ -157,18 +157,17 @@ func decodeResponseRequest(w *askHTTPWriter, r *http.Request) (responseHTTPReque
 	var req responseHTTPRequest
 	body, err := readAnswerBody(w, r)
 	if err != nil {
-		writeAgentRequestDecodeError(w, err)
+		w.writeDecodeError(err)
 		return req, false
 	}
 	if jsontext.Value(body).Kind() != jsontext.KindBeginObject {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request must contain one JSON object")
+		w.rejectBody(http.StatusBadRequest, "invalid_request", "request must contain one JSON object")
 		return req, false
 	}
 	if err := jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		w.rejectBody(http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false
 	}
-	w.decoded = true
 	if err := rejectResponseNulls(body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
@@ -145,6 +146,60 @@ func TestAgentAskLogValidationBoundaries(t *testing.T) {
 					"kind": "create", "http_status": float64(400), "failure_class": "invalid_context",
 					"supplied_history_turns": float64(1),
 				})
+			}
+		})
+	}
+}
+
+func TestAgentAskLogEarlyRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, accept, route, failure string
+		status                             int
+		handler                            func(*Server) http.Handler
+	}{
+		{"ask disabled", "/v1/agent/ask", askJSON, "ask", "agent_disabled", http.StatusNotImplemented, (*Server).AskHandler},
+		{"answer disabled", "/v1/agent/answer", askJSON, "answer", "agent_disabled", http.StatusNotImplemented, (*Server).AnswerHandler},
+		{"responses disabled", responseTestPath, askJSON, "responses", "agent_disabled", http.StatusNotImplemented, (*Server).ResponsesHandler},
+		{"stream disabled", "/v1/agent/ask/stream", askSSE, "ask_stream", "agent_disabled", http.StatusNotImplemented, (*Server).StreamHandler},
+		{"negotiated stream disabled", "/v1/agent/ask", askSSE, "ask", "agent_disabled", http.StatusNotImplemented, (*Server).AskHandler},
+		{"unacceptable accept", "/v1/agent/ask", "text/plain", "ask", "not_acceptable", http.StatusNotAcceptable, (*Server).AskHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAskLogs(t)
+			s := newAskSummaryServer(t, 1)
+			s.cfg.Server.APIKey = "fixture-auth"
+			s.cfg.Agent.Enabled = tc.status == http.StatusNotAcceptable
+			rest := api.NewServer(s.cfg, nil, nil)
+			rest.Mount("POST "+tc.path, tc.handler(s))
+			h := rest.Handler()
+			body := `{"question":"Fixture input","domain":"catalog"}`
+			if tc.route == "responses" {
+				body = `{"input":"Fixture input","domain":"catalog"}`
+			}
+			headers := map[string]string{"Accept": tc.accept}
+
+			unauthorized := doReq(t, h, http.MethodPost, tc.path, body, headers)
+			expectAnswerHTTP(t, unauthorized, http.StatusUnauthorized, "unauthorized", "")
+			if got := logRecords(t, logs.String(), "agent ask"); len(got) != 0 {
+				t.Errorf("unauthorized summary lines = %d, want zero", len(got))
+			}
+
+			headers["Authorization"] = "Bearer " + s.cfg.Server.APIKey
+			rr := doReq(t, h, http.MethodPost, tc.path, body, headers)
+			expectAnswerHTTP(t, rr, tc.status, tc.failure, "")
+			wantLogFields(t, askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest)), map[string]any{
+				"route": tc.route, "kind": "create", "delivery": "json", "http_status": float64(tc.status),
+				"failure_class": tc.failure, "outcome": "error", "question": "",
+			})
+
+			if tc.status == http.StatusNotImplemented {
+				logs.Reset()
+				s.cfg.Agent.Enabled = true
+				badJSON := doReq(t, h, http.MethodPost, tc.path, `{`, headers)
+				expectAnswerHTTP(t, badJSON, http.StatusBadRequest, "", "")
+				if got := logRecords(t, logs.String(), "agent ask"); len(got) != 0 {
+					t.Errorf("undecodable summary lines = %d, want zero", len(got))
+				}
 			}
 		})
 	}

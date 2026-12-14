@@ -63,7 +63,6 @@ func (s *Server) AnswerHandler() http.Handler {
 		if !decodeAnswerRequest(w, r, &req) {
 			return errAskRejected
 		}
-		w.decoded = true
 		log := obs.AgentAsk(r.Context())
 		log.Question(req.Question, req.Domain)
 		req.Context.logHistory(log, 0)
@@ -259,14 +258,14 @@ func readAnswerBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return io.ReadAll(r.Body)
 }
 
-func decodeAnswerRequest(w http.ResponseWriter, r *http.Request, dst *answerHTTPRequest) bool {
+func decodeAnswerRequest(w *askHTTPWriter, r *http.Request, dst *answerHTTPRequest) bool {
 	// Enforce the limit on the entire body before validating its JSON.
 	body, err := readAnswerBody(w, r)
 	if err == nil {
 		err = json.Unmarshal(body, dst)
 	}
 	if err != nil {
-		writeAgentRequestDecodeError(w, err)
+		w.writeDecodeError(err)
 		return false
 	}
 	return true
