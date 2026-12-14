@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
+	"strconv"
 )
 
 const normalSet = "normal"
@@ -108,11 +110,17 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 		return v
 	}
 
-	if candidate.meanRight() < control.meanRight()-m.Thresholds.T1 {
+	t1, t2 := decimalRat(m.Thresholds.T1), decimalRat(m.Thresholds.T2)
+	lostRight := exactMean(control.right, control.answers)
+	lostRight.Sub(lostRight, exactMean(candidate.right, candidate.answers))
+	if lostRight.Cmp(t1) > 0 {
 		v.Reasons = append(v.Reasons, Reason{Rule: "a", Set: normalSet, Message: "mean right cards fell beyond T1"})
 	}
 	for _, set := range slices.Sorted(maps.Keys(candSets)) {
-		if candSets[set].meanWrong() > baseSets[set].meanWrong()+m.Thresholds.T2 {
+		base, candidate := baseSets[set], candSets[set]
+		gainedWrong := exactMean(candidate.wrong, candidate.answers)
+		gainedWrong.Sub(gainedWrong, exactMean(base.wrong, base.answers))
+		if gainedWrong.Cmp(t2) > 0 {
 			v.Reasons = append(v.Reasons, Reason{Rule: "b", Set: set, Message: "mean wrong cards rose beyond T2"})
 		}
 	}
@@ -155,15 +163,27 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 
 func validThreshold(value float64) bool { return value >= 0 && !math.IsInf(value, 0) }
 
+// decimalRat uses the threshold's round-trippable decimal representation.
+func decimalRat(threshold float64) *big.Rat {
+	ratio, _ := new(big.Rat).SetString(strconv.FormatFloat(threshold, 'g', -1, 64))
+	return ratio
+}
+
+func exactMean(count, answers int) *big.Rat {
+	if answers == 0 {
+		return new(big.Rat)
+	}
+	return big.NewRat(int64(count), int64(answers))
+}
+
 type totals struct{ answers, right, wrong, errors, empty int }
 
 func (t totals) meanRight() float64 { return mean(t.right, t.answers) }
-func (t totals) meanWrong() float64 { return mean(t.wrong, t.answers) }
 
 func (t *totals) add(m Metrics) {
 	t.answers += m.Answers
 	t.right += m.RightCards
-	t.wrong += m.WrongCards
+	t.wrong += m.WrongCards + m.WrongAlternatives
 	t.errors += m.ErrorRows
 	t.empty += m.EmptyAnswers
 }

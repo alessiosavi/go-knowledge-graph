@@ -144,7 +144,7 @@ func ScoreArm(arm string, invocations []Invocation, labels Labels, gold map[stri
 			}
 			a.rows[key] = score
 			for _, rubric := range byRow[key] {
-				a.labelRubric(rubric, row, invocation.Repeat, labels)
+				a.scoreRubric(rubric, row, invocation.Repeat, labels)
 			}
 		}
 		metric.MeanRightCards = mean(metric.RightCards, metric.Answers)
@@ -210,7 +210,16 @@ func (a *Arm) labelCards(arm string, row rowKey, cards []Card, labels Labels, mi
 	return right, wrong
 }
 
-func (a *Arm) labelRubric(rubric Rubric, row Row, repeat int, labels Labels) {
+func (a *Arm) scoreRubric(rubric Rubric, row Row, repeat int, labels Labels) {
+	ref := rubricRef{rowKey{rubric.Set, rubric.RowID}, rubric.RubricID}
+	result := a.rubrics[ref]
+	if row.Error {
+		// The repeat counts toward the majority and has no rubric verdict.
+		result.absolute = rubric.Absolute
+		result.observed++
+		a.rubrics[ref] = result
+		return
+	}
 	key := rubric.Key(row, repeat)
 	verdict := labels.Rubrics[key].Verdict
 	if verdict != "pass" && verdict != "fail" {
@@ -218,8 +227,6 @@ func (a *Arm) labelRubric(rubric Rubric, row Row, repeat int, labels Labels) {
 			Repeat: &key.Repeat, OutputSHA256: key.OutputSHA256, Message: "rubric label is missing or unsure"})
 		return
 	}
-	ref := rubricRef{rowKey{key.Set, key.RowID}, key.RubricID}
-	result := a.rubrics[ref]
 	result.record(verdict == "pass", rubric.Absolute)
 	a.rubrics[ref] = result
 }

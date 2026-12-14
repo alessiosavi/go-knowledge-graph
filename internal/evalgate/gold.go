@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/answermarks"
 )
 
 type Gold struct {
@@ -90,26 +91,23 @@ func GoldPass(row Row, gold Gold) bool {
 	if len(gold.CiteGroups) == 0 {
 		return true
 	}
-	markers := make(map[string]bool)
-	for _, match := range citationMarker.FindAllStringSubmatch(row.PreCleaningReply, -1) {
-		markers[strings.TrimSpace(match[1])] = true
+	cited := make(map[answermarks.Citation]bool)
+	for _, marker := range answermarks.ResponseTokens(row.PreCleaningReply) {
+		cited[marker] = true
 	}
 	for _, group := range gold.CiteGroups {
 		if !slices.ContainsFunc(group, func(id string) bool {
 			product, record := strings.CutPrefix(id, "record:")
 			if !record {
-				return id != "" && markers[id]
+				return cited[answermarks.Citation{ChunkID: id}]
 			}
-			store, id, scoped := strings.Cut(product, ":")
-			return scoped && store != "" && id != "" && markers[product]
+			return cited[answermarks.Citation{ProductID: product}]
 		}) {
 			return false
 		}
 	}
 	return true
 }
-
-var citationMarker = regexp.MustCompile(`\[\[([^\[\]\r\n]+)\]\]`)
 
 func normalizeText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")

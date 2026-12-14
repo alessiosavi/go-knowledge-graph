@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/answermarks"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
@@ -130,7 +131,7 @@ func answerNamedProductLine(product graph.Product) string {
 }
 
 func productMarkerIDField(productID, graphID string) string {
-	if strings.ContainsFunc(productID, markSeparator) {
+	if strings.ContainsFunc(productID, answermarks.IsSeparator) {
 		return ", id=" + quoteAnswerContext(graphID)
 	}
 	return ""

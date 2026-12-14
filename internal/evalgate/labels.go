@@ -95,10 +95,13 @@ func readJSONLines(r io.Reader, visit func([]byte) error) error {
 }
 
 func validSHA256(s string) bool {
-	if len(s) != 64 {
+	return validHex(s, 64)
+}
+
+func validHex(s string, length int) bool {
+	if len(s) != length {
 		return false
 	}
-	var digest [32]byte
-	_, err := hex.Decode(digest[:], []byte(s))
+	_, err := hex.DecodeString(s)
 	return err == nil
 }

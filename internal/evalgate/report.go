@@ -3,6 +3,7 @@ package evalgate
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -31,25 +32,58 @@ type Meta struct {
 }
 
 type Watermarks struct {
-	ActiveReleaseID string                    `json:"active_release_id"`
+	ActiveReleaseID *string                   `json:"active_release_id"`
 	DoneDocuments   int                       `json:"done_documents"`
 	Stores          map[string]StoreWatermark `json:"stores"`
 }
 
 type StoreWatermark struct {
-	SeenSeq                   int64  `json:"seen_seq"`
-	SnapshotSeq               int64  `json:"snapshot_seq"`
-	ProductCount              int64  `json:"product_count"`
-	VariantCount              int64  `json:"variant_count"`
-	EdgeCount                 int64  `json:"edge_count"`
-	PushedAt                  string `json:"pushed_at"`
-	ReleaseID                 string `json:"release_id"`
-	MaterializedActivationSeq int64  `json:"materialized_activation_seq"`
+	SeenSeq                   int64   `json:"seen_seq"`
+	SnapshotSeq               int64   `json:"snapshot_seq"`
+	ProductCount              int64   `json:"product_count"`
+	VariantCount              int64   `json:"variant_count"`
+	EdgeCount                 int64   `json:"edge_count"`
+	PushedAt                  *string `json:"pushed_at"`
+	ReleaseID                 *string `json:"release_id"`
+	MaterializedActivationSeq *int64  `json:"materialized_activation_seq"`
+}
+
+// provenanceIssues checks that the caller supplied the report bindings.
+// The caller validates the receipts and watermark evidence for the run.
+func (meta Meta) provenanceIssues() []Reason {
+	var reasons []Reason
+	for _, binding := range []struct {
+		name, value string
+		length      int
+	}{
+		{"base.git_sha", meta.Base.GitSHA, 40},
+		{"candidate.git_sha", meta.Candidate.GitSHA, 40},
+		{"manifest_digest", meta.ManifestDigest, 64},
+		{"receipt_set_digest", meta.ReceiptSetDigest, 64},
+		{"label_revision_digest", meta.LabelRevisionDigest, 64},
+	} {
+		switch {
+		case strings.TrimSpace(binding.value) == "":
+			reasons = append(reasons, Reason{Rule: "validation", Message: "missing provenance binding " + binding.name})
+		case !validHex(binding.value, binding.length):
+			reasons = append(reasons, Reason{Rule: "validation", Message: "invalid provenance binding " + binding.name})
+		}
+	}
+	if meta.Watermarks.Stores == nil {
+		reasons = append(reasons, Reason{Rule: "validation", Message: "missing provenance binding watermarks"})
+	}
+	return reasons
 }
 
 // Report renders the decision and its provenance without including answers,
 // rubric text, question text or environment values.
 func Report(v Verdict, meta Meta) (jsonReport, markdown []byte) {
+	if v.Status == Pass {
+		if issues := meta.provenanceIssues(); len(issues) != 0 {
+			v.Status = Incomplete
+			v.Reasons = slices.Concat(v.Reasons, issues)
+		}
+	}
 	report := struct {
 		Verdict
 		Meta          Meta   `json:"meta"`
@@ -63,7 +97,7 @@ func Report(v Verdict, meta Meta) (jsonReport, markdown []byte) {
 		// cannot publish a passing report.
 		v.Status = Incomplete
 		v.Base, v.Candidate = nil, nil
-		v.Reasons = []Reason{{Rule: "validation", Message: "report contains invalid metrics"}}
+		v.Reasons = append(slices.Clone(v.Reasons), Reason{Rule: "validation", Message: "report contains invalid metrics"})
 		report.Verdict = v
 		jsonReport, _ = json.MarshalIndent(report, "", "  ")
 	}

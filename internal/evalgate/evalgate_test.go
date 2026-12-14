@@ -11,7 +11,8 @@ import (
 )
 
 func TestDecodeRowResponses(t *testing.T) {
-	const raw = `{"id":"q1","arm":"base","model":"fixture","manifest":"set-sha","snapshot_id":"run1","settings_hash":"settings-sha","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","id":"result1","status":"completed","output_text":"Sample.","products":[{"product_id":"p1","title":"Part A","passage_ids":["c1"]}],"alternatives":[{"product_id":"p2","title":"Part B"}],"passages":[{"chunk_id":"c1"}],"warnings":[],"dropped":{"not_found":0},"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}},"pre_cleaning_reply":"Sample. [[c1]]","visible_evidence":[],"ms":125,"calls":null}`
+	const usage = `{"input_tokens":7,"output_tokens":2,"total_tokens":9,"steps":0,"tool_calls":0,"estimated":false}`
+	const raw = `{"id":"q1","arm":"base","model":"fixture","manifest":"set-sha","snapshot_id":"run1","settings_hash":"settings-sha","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","id":"result1","status":"completed","output_text":"Sample.","products":[{"product_id":"p1","title":"Part A","passage_ids":["c1"]}],"alternatives":[{"product_id":"p2","title":"Part B"}],"passages":[{"chunk_id":"c1"}],"warnings":[],"dropped":{"not_found":0},"usage":` + usage + `},"pre_cleaning_reply":"Sample. [[c1]]","visible_evidence":[],"ms":125,"calls":null}`
 	row, err := DecodeRow([]byte(raw))
 	if err != nil || row.Error || row.ID != "q1" || row.SettingsHash != "settings-sha" || row.Response.OutputText != "Sample." || row.Response.Products[0].ProductID != "p1" || row.Response.Alternatives[0].ProductID != "p2" || row.Response.Passages[0].ChunkID != "c1" || row.Response.Usage.TotalTokens != 9 || row.MS != 125 {
 		t.Fatalf("DecodeRow = %+v, %v", row, err)
@@ -21,8 +22,8 @@ func TestDecodeRowResponses(t *testing.T) {
 		"missing alternatives": strings.Replace(raw, `"alternatives":[{"product_id":"p2","title":"Part B"}],`, "", 1),
 		"missing passages":     strings.Replace(raw, `"passages":[{"chunk_id":"c1"}],`, "", 1),
 		"missing status":       strings.Replace(raw, `"status":"completed",`, "", 1),
-		"missing usage":        strings.Replace(raw, `,"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}`, "", 1),
-		"null usage":           strings.Replace(raw, `{"input_tokens":7,"output_tokens":2,"total_tokens":9}`, "null", 1),
+		"missing usage":        strings.Replace(raw, `,"usage":`+usage, "", 1),
+		"null usage":           strings.Replace(raw, usage, "null", 1),
 		"incomplete":           strings.Replace(raw, `"completed"`, `"incomplete"`, 1),
 		"failed":               strings.Replace(raw, `"completed"`, `"failed"`, 1),
 		"non-200":              strings.Replace(raw, `"http_status":200`, `"http_status":502`, 1),
@@ -156,17 +157,19 @@ func TestRubricBindingAndRules(t *testing.T) {
 }
 
 func TestGoldCitationGroupsUsePreCleaningReply(t *testing.T) {
-	gold := Gold{Expect: "ask_back", Alternatives: "none", ReadingsAll: [][]string{{"reading alpha"}, {"reading beta"}}, CiteGroups: [][]string{{"c1", "c2"}, {"record:fixture:p1"}}}
-	row := Row{Response: Response{OutputText: "Reading alpha or reading beta [[fixture:p1]]?", Passages: []Passage{{ChunkID: "c1"}}}, PreCleaningReply: "Reading alpha [[c1]] or reading beta?"}
+	const chunk = "0123456789abcdef0123456789abcdef"
+	const otherChunk = chunk + "-c2"
+	gold := Gold{Expect: "ask_back", Alternatives: "none", ReadingsAll: [][]string{{"reading alpha"}, {"reading beta"}}, CiteGroups: [][]string{{chunk, otherChunk}, {"record:fixture:p1"}}}
+	row := Row{Response: Response{OutputText: "Reading alpha or reading beta [[fixture:p1]]?", Passages: []Passage{{ChunkID: chunk}}}, PreCleaningReply: "Reading alpha [[" + chunk + "]] or reading beta?"}
 	if GoldPass(row, gold) {
 		t.Fatal("G1-shaped answer citing only one reading passed")
 	}
-	row.PreCleaningReply = "Reading alpha [[c2]] or reading beta [[fixture:p1]]?"
+	row.PreCleaningReply = "Reading alpha [[" + otherChunk + "]] or reading beta [[fixture:p1]]?"
 	row.Response.OutputText = "Reading alpha or reading beta?"
 	if !GoldPass(row, gold) {
 		t.Fatal("both pre-cleaning citation groups should pass")
 	}
-	row.PreCleaningReply = "Reading alpha [[c2]] or reading beta [[record:fixture:p1]]?"
+	row.PreCleaningReply = "Reading alpha [[" + otherChunk + "]] or reading beta [[record:fixture:p1]]?"
 	if GoldPass(row, gold) {
 		t.Fatal("gold record prefix is not a wire product marker")
 	}
@@ -244,15 +247,20 @@ func TestManifestDigestAndReport(t *testing.T) {
 	if _, err := m.Digest(); err == nil {
 		t.Fatal("non-JSON threshold accepted")
 	}
-	meta := Meta{ManifestDigest: digest, ReceiptSetDigest: "receipts-sha", LabelRevisionDigest: "labels-sha",
-		Base:       ArmMeta{GitSHA: "base-sha", ImageID: "base-image", EnvSHA256: "base-env", SettingsHash: "settings-sha"},
-		Candidate:  ArmMeta{GitSHA: "candidate-sha", ImageID: "candidate-image", EnvSHA256: "candidate-env"},
-		Watermarks: Watermarks{ActiveReleaseID: "release-id", DoneDocuments: 2, Stores: map[string]StoreWatermark{"fixture": {MaterializedActivationSeq: 9}}}}
+	meta := reportFixtureMeta()
+	meta.ManifestDigest = digest
+	meta.Base.ImageID, meta.Base.EnvSHA256, meta.Base.SettingsHash = "base-image", "base-env", "settings-sha"
+	meta.Candidate.ImageID, meta.Candidate.EnvSHA256 = "candidate-image", "candidate-env"
+	meta.Watermarks = Watermarks{
+		ActiveReleaseID: new("release-id"),
+		DoneDocuments:   2,
+		Stores:          map[string]StoreWatermark{"fixture": {MaterializedActivationSeq: new(int64(9))}},
+	}
 	j, md := Report(f.decide(), meta)
 	if !json.Valid(j) {
 		t.Fatalf("invalid JSON report: %s", j)
 	}
-	for _, want := range []string{"PASS", digest, "receipts-sha", "labels-sha", "base-sha", "base-image", "base-env", "settings-sha", "candidate-sha", "candidate-image", "candidate-env", "release-id", "materialized_activation_seq", "1000", "best effort", "heuristic"} {
+	for _, want := range []string{"PASS", digest, meta.ReceiptSetDigest, meta.LabelRevisionDigest, meta.Base.GitSHA, meta.Candidate.GitSHA, "base-image", "base-env", "settings-sha", "candidate-image", "candidate-env", "release-id", "materialized_activation_seq", "1000", "best effort", "heuristic"} {
 		if !strings.Contains(string(j), want) || !strings.Contains(string(md), want) {
 			t.Errorf("both report formats should contain %q", want)
 		}
@@ -260,7 +268,7 @@ func TestManifestDigestAndReport(t *testing.T) {
 }
 
 func TestOfflineRescoreJourney(t *testing.T) {
-	const wire = `{"id":"q1","arm":"base","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","status":"completed","output_text":"Fixture reply.","products":[{"product_id":"p1"}],"alternatives":[],"passages":[],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}},"pre_cleaning_reply":"Fixture reply.","ms":10}`
+	const wire = `{"id":"q1","arm":"base","route":"responses","http_status":200,"response":{"contract":"gkg-answer/2","status":"completed","output_text":"Fixture reply.","products":[{"product_id":"p1","title":"Fixture"}],"alternatives":[],"passages":[],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9,"steps":0,"tool_calls":0,"estimated":false}},"pre_cleaning_reply":"Fixture reply.","ms":10}`
 	baseRow, err := DecodeRow([]byte(wire))
 	if err != nil || baseRow.Error {
 		t.Fatalf("base fixture decode = %+v, %v", baseRow, err)
@@ -277,6 +285,8 @@ func TestOfflineRescoreJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	const first = `{"set":"normal","row_id":"q1","product_id":"p1","verdict":"right","by":"judge","at":"2026-01-01T00:00:00Z"}`
+	meta := reportFixtureMeta()
+	meta.ManifestDigest = digest
 	for _, revision := range []struct {
 		labels string
 		status Status
@@ -292,13 +302,28 @@ func TestOfflineRescoreJourney(t *testing.T) {
 		cand := ScoreArm("candidate", []Invocation{{Set: "normal", Repeat: 1, Rows: []Row{candRow}}}, labels, nil, nil)
 		v := Decide(base, cand, m)
 		assertVerdict(t, v, revision.status, "")
-		labelDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(revision.labels)))
-		j, md := Report(v, Meta{ManifestDigest: digest, ReceiptSetDigest: "same-receipts", LabelRevisionDigest: labelDigest})
+		meta.LabelRevisionDigest = sha256Hex([]byte(revision.labels))
+		j, md := Report(v, meta)
+		if !strings.Contains(string(j), fmt.Sprintf(`"status": "%s"`, revision.status)) ||
+			!strings.HasPrefix(string(md), "# Evaluation gate "+string(revision.status)+"\n") {
+			t.Fatalf("report must render %s in both formats", revision.status)
+		}
 		for _, rendered := range []string{string(j), string(md)} {
-			if !strings.Contains(rendered, labelDigest) || !strings.Contains(rendered, digest) || !strings.Contains(rendered, "same-receipts") || strings.Contains(rendered, "Fixture reply.") {
+			if !strings.Contains(rendered, meta.LabelRevisionDigest) || !strings.Contains(rendered, digest) || !strings.Contains(rendered, meta.ReceiptSetDigest) || strings.Contains(rendered, "Fixture reply.") {
 				t.Fatal("report failed to bind the label revision, manifest and receipts or exposed the raw reply")
 			}
 		}
+	}
+}
+
+func reportFixtureMeta() Meta {
+	return Meta{
+		Base:                ArmMeta{GitSHA: strings.Repeat("a", 40)},
+		Candidate:           ArmMeta{GitSHA: strings.Repeat("b", 40)},
+		ManifestDigest:      sha256Hex([]byte("manifest")),
+		ReceiptSetDigest:    sha256Hex([]byte("receipts")),
+		LabelRevisionDigest: sha256Hex([]byte("labels")),
+		Watermarks:          Watermarks{Stores: map[string]StoreWatermark{}},
 	}
 }
 
