@@ -37,9 +37,17 @@ func LoadRubrics(r io.Reader) ([]Rubric, error) {
 	seen := make(map[[3]string]bool)
 	err := readJSONLines(r, func(raw []byte) error {
 		var rubric Rubric
-		if err := json.Unmarshal(raw, &rubric); err != nil {
+		wire := struct {
+			*Rubric
+			Absolute *bool `json:"absolute"`
+		}{Rubric: &rubric}
+		if err := json.Unmarshal(raw, &wire); err != nil {
 			return errors.New("invalid rubric JSON or field type")
 		}
+		if wire.Absolute == nil {
+			return errors.New("rubric requires a boolean absolute field")
+		}
+		rubric.Absolute = *wire.Absolute
 		if rubric.Set == "" || rubric.RowID == "" || rubric.RubricID == "" || strings.TrimSpace(rubric.Text) == "" {
 			return errors.New("rubric requires set, row_id, rubric_id and text")
 		}
