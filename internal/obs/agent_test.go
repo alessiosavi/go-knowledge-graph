@@ -51,6 +51,48 @@ func TestAgentAskLogRedactsSummaryURLs(t *testing.T) {
 	}
 }
 
+func TestAgentAskLogProductIDAllowlist(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	var output bytes.Buffer
+	slog.SetDefault(LogTo(&output))
+	var cfg config.Config
+	cfg.Agent.Log = config.AgentLogCalls
+
+	const redacted = "[redacted-id]"
+	graphID := "0123456789abcdef0123456789abcdef"
+	maxID := "a1.b-store.example:" + strings.Repeat("A0._-", 25) + "a0_"
+	ids := []string{
+		graphID, "9.test:1", maxID,
+		strings.ToUpper(graphID), graphID[1:], graphID + "f", "bare-sku",
+		"Shop.example:1", "shop:1", "shop.x:1", ".shop.example:1", "shop.example:",
+		"shop.example:bad/id", "shop.example:bad%2Fid", "shop.example:bad:id", "shop.example:é",
+		"shop.example:1\n", maxID + "x", "shop.example:data:text/plain,fixture-payload",
+	}
+	want := []string{graphID, "9.test:1", maxID}
+	for range ids[len(want):] {
+		want = append(want, redacted)
+	}
+	ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
+	ask.ContextProducts(ids)
+	ask.Projection(ids, ids, 0, nil)
+	ask.Finish(ctx, nil)
+
+	var line map[string]json.RawMessage
+	if err := json.Unmarshal(output.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"context_product_ids", "cards", "alternatives"} {
+		var got []string
+		if err := json.Unmarshal(line[field], &got); err != nil {
+			t.Fatalf("decode %s: %v", field, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", field, got, want)
+		}
+	}
+}
+
 type agentLogSize struct{ lines, appBytes, dockerBytes int }
 
 func (s *agentLogSize) Write(line []byte) (int, error) {

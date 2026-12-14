@@ -60,10 +60,10 @@ func recordAskUsage(ctx context.Context, reply chatReply, accepted bool) {
 	if accepted && usage.response != nil {
 		usage.response.observe(reply)
 	}
-	// Failed attempts contribute measured usage or an estimate for duplicate
-	// reports to the summary. The response counts accepted turns only.
+	// Failed attempts contribute measured usage or estimates from decoded SSE
+	// frames to the summary. The response counts accepted turns only.
 	if usage.summary != nil {
-		if _, _, measured := reply.usage.Tokens(); accepted || measured || reply.duplicateUsage {
+		if _, _, measured := reply.usage.Tokens(); accepted || measured || reply.streamOutputBytes != nil {
 			usage.summary.observe(reply)
 		}
 	}
@@ -77,12 +77,17 @@ func (u *responseUsage) log(log *obs.AgentAskLog) {
 func (u *responseUsage) observe(reply chatReply) {
 	input, output, ok := reply.usage.Tokens()
 	if !ok || input > math.MaxInt64-output-u.TotalTokens {
-		toolBytes := 0
-		for _, call := range reply.ToolCalls {
-			toolBytes += len(call.Function.Name) + len(call.Function.Arguments)
+		var outputBytes int
+		if reply.streamOutputBytes != nil {
+			outputBytes = *reply.streamOutputBytes
+		} else {
+			outputBytes = len(reply.Content) + len(reply.ReasoningContent)
+			for _, call := range reply.ToolCalls {
+				outputBytes += len(call.Function.Name) + len(call.Function.Arguments)
+			}
 		}
 		input = int64((reply.requestBytes + 3) / 4)
-		output = int64((len(reply.Content) + len(reply.ReasoningContent) + toolBytes + 3) / 4)
+		output = int64((outputBytes + 3) / 4)
 		u.Estimated = true
 	}
 	if input <= math.MaxInt64-output-u.TotalTokens {

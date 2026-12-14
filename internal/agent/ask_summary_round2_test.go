@@ -85,6 +85,10 @@ func TestRound2SSERejectedFrameUsage(t *testing.T) {
 			}
 			line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
 			usage := line["usage"].(map[string]any)
+			if tc.want == 0 {
+				assertEstimatedSSEUsage(t, usage, 2)
+				return
+			}
 			if usage["total"] != tc.want || usage["estimated"] != false {
 				t.Errorf("summary usage = %v, want total %.0f and estimated false", usage, tc.want)
 			}
@@ -158,15 +162,12 @@ func TestRound2StoredGETWriteDeadline(t *testing.T) {
 
 func TestRound2DuplicateSSEUsage(t *testing.T) {
 	const frames = "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2},\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":2}}\n\n"
-	for _, tc := range []struct {
-		name, usage, terminal, event string
-		estimated                    bool
-	}{
-		{"complete", frames, sseDone, "done", true},
-		{"terminal error", frames, sseError("fixture failure"), "error", true},
-		{"absent usage", "", sseError("fixture failure"), "error", false},
-		{"null usage", "data: {\"usage\":null}\n\n", sseError("fixture failure"), "error", false},
-		{"single incomplete report", "data: {\"usage\":{\"prompt_tokens\":10}}\n\n", sseError("fixture failure"), "error", false},
+	for _, tc := range []struct{ name, usage, terminal, event string }{
+		{"complete", frames, sseDone, "done"},
+		{"terminal error", frames, sseError("fixture failure"), "error"},
+		{"absent usage", "", sseError("fixture failure"), "error"},
+		{"null usage", "data: {\"usage\":null}\n\n", sseError("fixture failure"), "error"},
+		{"single incomplete report", "data: {\"usage\":{\"prompt_tokens\":10}}\n\n", sseError("fixture failure"), "error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAskLogs(t)
@@ -178,11 +179,7 @@ func TestRound2DuplicateSSEUsage(t *testing.T) {
 				t.Fatalf("HTTP %d, events: %v", rr.Code, events)
 			}
 			line := askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest))
-			usage := line["usage"].(map[string]any)
-			total := usage["total"].(float64)
-			if usage["estimated"] != tc.estimated || (total > 0) != tc.estimated {
-				t.Errorf("summary usage = %v, want estimated and positive total both %t", usage, tc.estimated)
-			}
+			assertEstimatedSSEUsage(t, line["usage"].(map[string]any), 2)
 		})
 	}
 }

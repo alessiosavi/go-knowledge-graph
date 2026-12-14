@@ -202,14 +202,14 @@ func (req chatRequest) keepToolReasoning() bool {
 }
 
 type chatReply struct {
-	Content          string          `json:"content"`
-	ToolCalls        []toolCall      `json:"tool_calls"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ExtraContent     json.RawMessage `json:"extra_content"`
-	FinishReason     string          `json:"-"`
-	usage            llmusage.TurnUsage
-	duplicateUsage   bool
-	requestBytes     int
+	Content           string          `json:"content"`
+	ToolCalls         []toolCall      `json:"tool_calls"`
+	ReasoningContent  string          `json:"reasoning_content"`
+	ExtraContent      json.RawMessage `json:"extra_content"`
+	FinishReason      string          `json:"-"`
+	usage             llmusage.TurnUsage
+	requestBytes      int
+	streamOutputBytes *int // non-nil once an SSE data frame decodes
 }
 
 func (r *chatReply) redact(replace func(string) string) {
@@ -587,24 +587,10 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage streamTurnUsage `json:"usage"`
+	Usage llmusage.TurnUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
-}
-
-// Count non-null members so failed streams can distinguish duplicate reports
-// from absent ones while TurnUsage still supplies the measured totals.
-type streamTurnUsage struct {
-	llmusage.TurnUsage
-	reports int
-}
-
-func (u *streamTurnUsage) UnmarshalJSON(raw []byte) error {
-	if !bytes.Equal(raw, []byte("null")) {
-		u.reports++
-	}
-	return u.TurnUsage.UnmarshalJSON(raw)
 }
 
 // mergeStreamExtra preserves native JSON values. A structured value split
@@ -662,13 +648,16 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
-		usage        streamTurnUsage
+		usage        llmusage.TurnUsage
 		frames       int
 		assembled    int
+		toolBytes    int
 	)
 	defer func() {
-		reply.usage = usage.TurnUsage
-		reply.duplicateUsage = usage.reports > 1
+		reply.usage = usage
+		if frames > 0 {
+			reply.streamOutputBytes = new(content.Len() + reasoning.Len() + toolBytes)
+		}
 	}()
 	for {
 		line, readErr := reader.ReadString('\n')
@@ -749,10 +738,12 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 						}
 					}
 					for _, frag := range delta.ToolCalls {
-						assembled += len(frag.Function.Arguments) + len(frag.Function.Name) + len(frag.ExtraContent)
+						functionBytes := len(frag.Function.Arguments) + len(frag.Function.Name)
+						assembled += functionBytes + len(frag.ExtraContent)
 						if assembled > responseCap {
 							return chatReply{}, fmt.Errorf("agent: streamed response exceeds the %d MiB cap", responseCap>>20)
 						}
+						toolBytes += functionBytes
 						pos, created := slots.Slot(frag.Index, frag.ID)
 						if created {
 							calls = append(calls, streamCall{index: frag.Index, call: &toolCall{Type: "function"}})

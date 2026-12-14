@@ -210,8 +210,10 @@ func (l *AgentAskLog) summaryString(value string) string {
 	return l.redact(value)
 }
 
+var agentSummaryProductID = regexp.MustCompile(`^(?:[0-9a-f]{32}|[a-z0-9][a-z0-9.-]*\.[a-z]{2,}:[A-Za-z0-9._-]{1,128})$`)
+
 func (l *AgentAskLog) summaryID(value string) string {
-	if strings.Contains(value, "://") || strings.ContainsAny(value, "@?") {
+	if !agentSummaryProductID.MatchString(value) {
 		return "[redacted-id]"
 	}
 	return l.redact(value)
