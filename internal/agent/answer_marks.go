@@ -1,23 +1,18 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
-	"encoding/json"
-	"iter"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/answermarks"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
-const (
-	maxAnswerCitations = 10
-	alternativePrefix  = "!alt:"
-)
+const maxAnswerCitations = 10
 
 type markResult struct {
 	Products, Alternatives, Chunks []string
@@ -26,47 +21,22 @@ type markResult struct {
 	json                           bool
 }
 
-type markCitation struct {
-	productID string
-	chunkID   string
-}
-
 func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
-	return scanMarks(text, seen, maxProducts, false)
+	return resolveAnswerMarks(text, seen, maxProducts, false)
 }
-
-var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markResult {
-	isJSON := json.Valid([]byte(text))
-	if isJSON {
-		// Keep byte offsets while limiting markers to string values. A bracket
-		// pair in JSON syntax can look like a marker, including arrays of numbers.
-		values := bytes.Repeat([]byte{'\n'}, len(text))
-		for _, match := range jsonStringLiteral.FindAllStringIndex(text, -1) {
-			start, end := match[0], match[1]
-			if strings.HasPrefix(strings.TrimLeft(text[end:], " \t\r\n"), ":") {
-				continue // Object key.
-			}
-			copy(values[start+1:end-1], text[start+1:end-1])
-		}
-		text = string(values)
-	}
-	result := scanMarks(text, seen, maxProducts, true)
-	result.json = isJSON
-	return result
+	return resolveAnswerMarks(text, seen, maxProducts, true)
 }
 
-// An unterminated group stops at the next group opener or the first token that
-// cannot be resolved. Responses can recover prefixed IDs in closed groups.
-func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markResult {
+func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses bool) markResult {
 	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
 	}
 	productIsMatch := make(map[string]bool)
-	cite := func(citation markCitation, alternative bool) {
-		switch product := citation.productID; {
+	cite := func(citation answermarks.Citation, alternative bool) {
+		switch product := citation.ProductID; {
 		case product != "":
 			isMatch, cited := productIsMatch[product]
 			if cited && (alternative || isMatch) {
@@ -78,95 +48,54 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 			} else {
 				result.Products = append(result.Products, product)
 			}
-		case citation.chunkID != "":
-			if len(result.Chunks) < maxAnswerCitations && !slices.Contains(result.Chunks, citation.chunkID) {
-				result.Chunks = append(result.Chunks, citation.chunkID)
+		case citation.ChunkID != "":
+			if len(result.Chunks) < maxAnswerCitations && !slices.Contains(result.Chunks, citation.ChunkID) {
+				result.Chunks = append(result.Chunks, citation.ChunkID)
 			}
 		default:
 			result.NotReturned++
 		}
 	}
 
-	var candidates []string
-
-	for offset := 0; offset < len(text); {
-		remaining := text[offset:]
-		lineEnd := strings.IndexAny(remaining, "\r\n")
-		if lineEnd < 0 {
-			lineEnd = len(remaining)
-		}
-		content := remaining[:lineEnd]
-		closingPossible := true
-		for pos := 0; pos < len(content); {
-			open := strings.Index(content[pos:], "[[")
-			if open < 0 {
-				break
+	resolver := answermarks.Resolver{
+		Exact: func(id string) answermarks.Citation {
+			if product, ok := seen.Product(id); ok {
+				return answermarks.Citation{ProductID: product}
 			}
-			start := pos + open
-			pos = start + 2
-
-			trimmed := strings.TrimLeftFunc(content[pos:], unicode.IsSpace)
-			alternative := len(trimmed) >= len(alternativePrefix) && strings.EqualFold(trimmed[:len(alternativePrefix)], alternativePrefix)
-			if alternative {
-				pos = len(content) - len(trimmed) + len(alternativePrefix)
+			if seen.Chunk(id) {
+				return answermarks.Citation{ChunkID: id}
 			}
-
-			if closingPossible {
-				closeAt := strings.Index(content[pos:], "]]")
-				nextOpen := strings.Index(content[pos:], "[[")
-				if closeAt < 0 {
-					closingPossible = false
-				} else if nextOpen < 0 || nextOpen > closeAt {
-					// A group closes at its own "]]"; a later group's close leaves it unterminated.
-					end := pos + closeAt
-					group := content[pos:end]
-					tokens := strings.FieldsFuncSeq(group, markSeparator)
-					pos = end + 2
-					if strict && !validResponseMarkerGroup(tokens) {
-						citations := recoverResponseMarkerGroup(group, seen)
-						if len(citations) == 0 {
-							continue
-						}
-						for _, citation := range citations {
-							cite(citation, alternative)
-						}
-					} else {
-						for token := range tokens {
-							cite(resolveMarkCitation(token, seen, strict), alternative)
-						}
+			return answermarks.Citation{}
+		},
+		PrefixSuffix: func(id string) answermarks.Citation {
+			product := seen.graphProducts[id]
+			if product == "" {
+				if exact, ok := seen.Product(id); ok && exact == id {
+					if _, err := productobs.ProductStoreFromID(exact); err == nil {
+						product = exact
 					}
-					result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
-					continue
 				}
 			}
-
-			if candidates == nil {
-				candidates = slices.DeleteFunc(seen.KnownIDs(), func(id string) bool {
-					return id == "" || strings.ContainsFunc(id, markSeparator) || strict && !validResponseMarkerID(id)
-				})
-				slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+			if product != "" {
+				return answermarks.Citation{ProductID: product}
 			}
-			resolved := false
-			for pos < len(content) && !strings.HasPrefix(content[pos:], "[[") {
-				next, size := utf8.DecodeRuneInString(content[pos:])
-				if markSeparator(next) {
-					pos += size
-					continue
-				}
-				id := leadingSeenID(content[pos:], candidates)
-				if id == "" {
-					break
-				}
-				cite(resolveMarkCitation(id, seen, false), alternative)
-				resolved = true
-				pos += len(id)
+			if seen.Chunk(id) {
+				return answermarks.Citation{ChunkID: id}
 			}
-			if !strict || resolved {
-				result.Spans = append(result.Spans, [2]int{offset + start, offset + pos})
-			}
-		}
-		offset += lineEnd + 1
+			return answermarks.Citation{}
+		},
+		KnownIDs: seen.KnownIDs,
+		IsStore: func(store string) bool {
+			_, ok := seen.productStores[store]
+			return ok
+		},
 	}
+	if responses {
+		result.Spans, result.json = answermarks.ScanResponse(text, resolver, cite)
+	} else {
+		result.Spans = answermarks.Scan(text, resolver, cite)
+	}
+
 	// A match anywhere takes precedence before either card list is capped.
 	result.Alternatives = slices.DeleteFunc(result.Alternatives, func(id string) bool {
 		return productIsMatch[id]
@@ -176,144 +105,7 @@ func scanMarks(text string, seen *seenIndex, maxProducts int, strict bool) markR
 	return result
 }
 
-func resolveMarkCitation(id string, seen *seenIndex, recoverPrefix bool) markCitation {
-	if product, ok := seen.Product(id); ok {
-		return markCitation{productID: product}
-	}
-	if seen.Chunk(id) {
-		return markCitation{chunkID: id}
-	}
-	if recoverPrefix {
-		return recoverResponseMarker(id, seen)
-	}
-	return markCitation{}
-}
-
-// A label with spaces can invalidate the original tokenization. Recover within
-// comma entries, leaving the group visible if any entry still fails the grammar.
-func recoverResponseMarkerGroup(group string, seen *seenIndex) []markCitation {
-	var citations []markCitation
-	for entry := range strings.SplitSeq(group, ",") {
-		entry = strings.TrimFunc(entry, markSeparator)
-		if entry == "" {
-			continue
-		}
-		tokens := strings.FieldsFuncSeq(entry, markSeparator)
-		if validResponseMarkerGroup(tokens) {
-			for token := range tokens {
-				citations = append(citations, resolveMarkCitation(token, seen, true))
-			}
-			continue
-		}
-		citation := recoverResponseMarker(entry, seen)
-		if citation == (markCitation{}) {
-			return nil
-		}
-		citations = append(citations, citation)
-	}
-	return citations
-}
-
-func recoverResponseMarker(token string, seen *seenIndex) markCitation {
-	const (
-		maxMarkerBytes = 512
-		maxPrefixCuts  = 4
-	)
-	if len(token) > maxMarkerBytes {
-		return markCitation{}
-	}
-	var strippedStores [maxPrefixCuts]string
-	for cut := range strippedStores {
-		prefix, suffix, found := strings.Cut(token, ":")
-		if !found {
-			break
-		}
-		token = strings.TrimSpace(suffix)
-		prefix = strings.TrimSpace(prefix)
-		if _, isStore := seen.productStores[prefix]; isStore {
-			strippedStores[cut] = prefix
-		}
-		product := seen.graphProducts[token]
-		if product == "" {
-			if id, ok := seen.Product(token); ok && id == token {
-				if _, err := productobs.ProductStoreFromID(id); err == nil {
-					product = id
-				}
-			}
-		}
-		if product != "" {
-			store, _, _ := strings.Cut(product, ":")
-			for _, strippedStore := range strippedStores[:cut+1] {
-				if strippedStore != "" && strippedStore != store {
-					return markCitation{}
-				}
-			}
-			return markCitation{productID: product}
-		}
-		if seen.Chunk(token) {
-			return markCitation{chunkID: token}
-		}
-	}
-	return markCitation{}
-}
-
-func validResponseMarkerGroup(tokens iter.Seq[string]) bool {
-	found := false
-	for token := range tokens {
-		if !validResponseMarkerID(token) {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
-func validResponseMarkerID(id string) bool {
-	if strings.ContainsFunc(id, unicode.IsControl) {
-		return false
-	}
-	if strings.Contains(id, ":") {
-		_, err := productobs.ProductStoreFromID(id)
-		return err == nil
-	}
-	return responseGraphMarkerID.MatchString(id)
-}
-
-func markSeparator(r rune) bool {
-	return r == ',' || r == '[' || r == ']' || unicode.IsSpace(r)
-}
-
-func leadingSeenID(text string, candidates []string) string {
-	for _, id := range candidates {
-		if !strings.HasPrefix(text, id) {
-			continue
-		}
-		suffix := text[len(id):]
-		if suffix == "" {
-			return id
-		}
-		next, size := utf8.DecodeRuneInString(suffix)
-		if markSeparator(next) {
-			return id
-		}
-		if strings.ContainsRune(".;:!?)", next) {
-			after, size := utf8.DecodeRuneInString(suffix[size:])
-			if size == 0 || markSeparator(after) {
-				return id
-			}
-		}
-		// Candidates are longest first. A bad boundary ends the match.
-		break
-	}
-	return ""
-}
-
-const answerGraphMarkerPattern = `[[:xdigit:]]{32}(?:-c[0-9]+)?`
-
-var (
-	standaloneAnswerID    = regexp.MustCompile(answerGraphMarkerPattern)
-	responseGraphMarkerID = regexp.MustCompile(`^` + answerGraphMarkerPattern + `$`)
-)
+var standaloneAnswerID = regexp.MustCompile(answermarks.GraphIDPattern)
 
 func (m markResult) summary(text string) string {
 	if m.json {
