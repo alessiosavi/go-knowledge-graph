@@ -1,0 +1,109 @@
+package evalgate
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+const (
+	ScorerVersion = 1
+	residualRisk  = "The write fence is the control. The watermark tripwire is best effort. The document listing has no version field and caps at 1000. A title repair changes neither the product release sequence nor the done-document count. The evaluation containers use the same graph identity, so graph write access remains a risk."
+	askBackNote   = "Ask-back is a heuristic. The answer has zero product cards and its trimmed output text ends in a question mark (?)."
+)
+
+type ArmMeta struct {
+	GitSHA               string `json:"git_sha"`
+	ImageID              string `json:"image_id"`
+	EnvSHA256            string `json:"env_sha256"`
+	SettingsHash         string `json:"settings_hash"`
+	RenderedConfigSHA256 string `json:"rendered_config_sha256,omitempty"`
+	VocabularySHA256     string `json:"vocabulary_sha256,omitempty"`
+}
+
+type Meta struct {
+	Base                ArmMeta    `json:"base"`
+	Candidate           ArmMeta    `json:"candidate"`
+	ManifestDigest      string     `json:"manifest_digest"`
+	ReceiptSetDigest    string     `json:"receipt_set_digest"`
+	LabelRevisionDigest string     `json:"label_revision_digest"`
+	Watermarks          Watermarks `json:"watermarks"`
+}
+
+type Watermarks struct {
+	ActiveReleaseID string                    `json:"active_release_id"`
+	DoneDocuments   int                       `json:"done_documents"`
+	Stores          map[string]StoreWatermark `json:"stores"`
+}
+
+type StoreWatermark struct {
+	SeenSeq                   int64  `json:"seen_seq"`
+	SnapshotSeq               int64  `json:"snapshot_seq"`
+	ProductCount              int64  `json:"product_count"`
+	VariantCount              int64  `json:"variant_count"`
+	EdgeCount                 int64  `json:"edge_count"`
+	PushedAt                  string `json:"pushed_at"`
+	ReleaseID                 string `json:"release_id"`
+	MaterializedActivationSeq int64  `json:"materialized_activation_seq"`
+}
+
+// Report renders the decision and its provenance without including answers,
+// rubric text, question text or environment values.
+func Report(v Verdict, meta Meta) (jsonReport, markdown []byte) {
+	report := struct {
+		Verdict
+		Meta          Meta   `json:"meta"`
+		ScorerVersion int    `json:"scorer_version"`
+		ResidualRisk  string `json:"residual_risk"`
+		AskBackNote   string `json:"ask_back_note"`
+	}{v, meta, ScorerVersion, residualRisk, askBackNote}
+	jsonReport, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		// Decide emits finite metrics. An invalid caller-supplied verdict
+		// cannot publish a passing report.
+		v.Status = Incomplete
+		v.Base, v.Candidate = nil, nil
+		v.Reasons = []Reason{{Rule: "validation", Message: "report contains invalid metrics"}}
+		report.Verdict = v
+		jsonReport, _ = json.MarshalIndent(report, "", "  ")
+	}
+
+	var md strings.Builder
+	fmt.Fprintf(&md, "# Evaluation gate %s\n\nScorer version %d.\n\n%s\n\n%s\n", v.Status, ScorerVersion, residualRisk, askBackNote)
+	if len(v.Reasons) != 0 {
+		md.WriteString("\n## Reasons\n\n| Rule | Arm | Set | Row | Repeat | Product | Rubric | Output SHA-256 | Finding |\n| --- | --- | --- | --- | ---: | --- | --- | --- | --- |\n")
+		for _, reason := range v.Reasons {
+			var repeat string
+			if reason.Repeat != nil {
+				repeat = fmt.Sprint(*reason.Repeat)
+			}
+			fmt.Fprintf(&md, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", markdownCell(reason.Rule), markdownCell(reason.Arm), markdownCell(reason.Set),
+				markdownCell(reason.RowID), repeat, markdownCell(reason.ProductID), markdownCell(reason.RubricID), markdownCell(reason.OutputSHA256), markdownCell(reason.Message))
+		}
+	}
+	writeMetrics(&md, "Base", v.Base)
+	writeMetrics(&md, "Candidate", v.Candidate)
+	md.WriteString("\n## Provenance\n\n")
+	provenance, _ := json.MarshalIndent(meta, "    ", "  ")
+	fmt.Fprintf(&md, "    %s\n", provenance)
+	return append(jsonReport, '\n'), []byte(md.String())
+}
+
+var markdownEscapes = strings.NewReplacer(`\`, `\\`, `|`, `\|`, "`", "\\`", "<", "&lt;", ">", "&gt;", "\r", " ", "\n", " ")
+
+func markdownCell(s string) string { return markdownEscapes.Replace(s) }
+
+func writeMetrics(md *strings.Builder, arm string, metrics []Metrics) {
+	if len(metrics) == 0 {
+		return
+	}
+	fmt.Fprintf(md, "\n## %s metrics\n\n", arm)
+	md.WriteString("| Set | Repeat | Answers | Right cards (mean) | Wrong cards (mean) | Right alternatives | Wrong alternatives | Empty | Errors | Ask-backs | Gold passed | p50 ms | p90 ms | Settled USD | Input tokens | Output tokens | Total tokens | Estimated usage rows | Cards without passage IDs |\n")
+	md.WriteString("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	for _, m := range metrics {
+		fmt.Fprintf(md, "| %s | %d | %d | %d (%.3f) | %d (%.3f) | %d | %d | %d | %d | %d | %d/%d | %.2f | %.2f | %g | %d | %d | %d | %d | %d |\n",
+			markdownCell(m.Set), m.Repeat, m.Answers, m.RightCards, m.MeanRightCards, m.WrongCards, m.MeanWrongCards, m.RightAlternatives, m.WrongAlternatives, m.EmptyAnswers,
+			m.ErrorRows, m.AskBacks, m.GoldPassed, m.GoldRows, m.LatencyP50MS, m.LatencyP90MS, m.SettledUSD,
+			m.InputTokens, m.OutputTokens, m.TotalTokens, m.EstimatedUsageRows, m.CardsWithoutPassageIDs)
+	}
+}

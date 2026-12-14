@@ -1,0 +1,181 @@
+package evalgate
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+)
+
+const normalSet = "normal"
+
+type Manifest struct {
+	Version    int               `json:"version"`
+	Domain     string            `json:"domain"`
+	Kind       string            `json:"kind"`
+	Sets       []SetSpec         `json:"sets"`
+	Gold       string            `json:"gold"`
+	Rubrics    string            `json:"rubrics"`
+	Thresholds Thresholds        `json:"thresholds"`
+	Files      map[string]string `json:"files"`
+}
+
+type SetSpec struct {
+	Name    string `json:"name"`
+	File    string `json:"file"`
+	Repeats int    `json:"repeats"`
+	Kind    string `json:"kind"`
+}
+
+type Thresholds struct {
+	T1    float64 `json:"t1"`
+	T2    float64 `json:"t2"`
+	Floor float64 `json:"floor"`
+}
+
+// Digest hashes compact JSON in schema order with sorted file keys. Set order
+// is preserved. Labels are supplied independently of the manifest file hashes.
+func (m Manifest) Digest() (string, error) {
+	canonical, err := json.Marshal(m)
+	if err != nil {
+		return "", err
+	}
+	return sha256Hex(canonical), nil
+}
+
+func sha256Hex(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+type Status string
+
+const (
+	Pass        Status = "PASS"
+	Fail        Status = "FAIL"
+	NeedsLabels Status = "NEEDS-LABELS"
+	Incomplete  Status = "INCOMPLETE"
+	Calibration Status = "CALIBRATION"
+)
+
+type Reason struct {
+	Rule         string `json:"rule"`
+	Arm          string `json:"arm,omitempty"`
+	Set          string `json:"set,omitempty"`
+	RowID        string `json:"row_id,omitempty"`
+	ProductID    string `json:"product_id,omitempty"`
+	RubricID     string `json:"rubric_id,omitempty"`
+	Repeat       *int   `json:"repeat,omitempty"`
+	OutputSHA256 string `json:"output_sha256,omitempty"`
+	Message      string `json:"message"`
+}
+
+type Verdict struct {
+	Status    Status    `json:"status"`
+	Reasons   []Reason  `json:"reasons"`
+	Base      []Metrics `json:"base_metrics"`
+	Candidate []Metrics `json:"candidate_metrics"`
+}
+
+// Decide applies input validation, label completeness, control viability and
+// the regression rules in that order. Receipt and watermark validation belong
+// to the caller, which passes any failures in Arm.ValidationErrors.
+func Decide(base, cand Arm, m Manifest) Verdict {
+	v := Verdict{Status: Incomplete, Base: base.metrics, Candidate: cand.metrics}
+	for _, validation := range slices.Concat(base.ValidationErrors, cand.ValidationErrors) {
+		validation.Rule = "validation"
+		v.Reasons = append(v.Reasons, validation)
+	}
+	if !validThreshold(m.Thresholds.T1) || !validThreshold(m.Thresholds.T2) || !validThreshold(m.Thresholds.Floor) {
+		v.Reasons = append(v.Reasons, Reason{Rule: "validation", Message: "invalid scoring thresholds"})
+	}
+	if len(v.Reasons) != 0 {
+		return v
+	}
+	baseSets, baseTotal := summarize(base.metrics)
+	candSets, candTotal := summarize(cand.metrics)
+	control, candidate := baseSets[normalSet], candSets[normalSet]
+	if control.answers != 0 && candidate.answers == 0 {
+		v.Reasons = []Reason{{Rule: "validation", Arm: "candidate", Set: normalSet, Message: "candidate has no normal rows"}}
+		return v
+	}
+	if v.Reasons = slices.Concat(base.missing, cand.missing); len(v.Reasons) != 0 {
+		v.Status = NeedsLabels
+		return v
+	}
+	if control.answers == 0 || control.errors != 0 || control.meanRight() < m.Thresholds.Floor {
+		v.Reasons = []Reason{{Rule: "control", Arm: "base", Set: normalSet, Message: "control not viable"}}
+		return v
+	}
+
+	if candidate.meanRight() < control.meanRight()-m.Thresholds.T1 {
+		v.Reasons = append(v.Reasons, Reason{Rule: "a", Set: normalSet, Message: "mean right cards fell beyond T1"})
+	}
+	for _, set := range slices.Sorted(maps.Keys(candSets)) {
+		if candSets[set].meanWrong() > baseSets[set].meanWrong()+m.Thresholds.T2 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "b", Set: set, Message: "mean wrong cards rose beyond T2"})
+		}
+	}
+	if candTotal.errors > baseTotal.errors {
+		v.Reasons = append(v.Reasons, Reason{Rule: "d", Message: "candidate has more error rows"})
+	}
+	if candTotal.empty > baseTotal.empty {
+		v.Reasons = append(v.Reasons, Reason{Rule: "e", Message: "candidate has more empty answers"})
+	}
+	for key, score := range cand.rows {
+		control := base.rows[key]
+		if control.gold.passed > control.gold.observed/2 && score.gold.failed > score.gold.observed/2 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "c", Set: key.set, RowID: key.id, Message: "gold row regressed by majority"})
+		}
+		if key.set == normalSet && control.repeats > 0 && control.repeatsWithRight == control.repeats && score.repeatsWithRight == 0 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "f", Set: key.set, RowID: key.id, Message: "normal row lost all right cards in every repeat"})
+		}
+		if score.gold.absolute && score.gold.passed <= score.gold.observed/2 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "g", Set: key.set, RowID: key.id, Message: "absolute gold row lacks a candidate majority pass"})
+		}
+	}
+	for key, score := range cand.rubrics {
+		control := base.rubrics[key]
+		if control.passed > control.observed/2 && score.failed > 0 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "c", Set: key.set, RowID: key.rowKey.id, RubricID: key.id, Message: "candidate failed a rubric passed by a control majority"})
+		}
+		if score.absolute && score.passed <= score.observed/2 {
+			v.Reasons = append(v.Reasons, Reason{Rule: "g", Set: key.set, RowID: key.rowKey.id, RubricID: key.id, Message: "absolute rubric lacks a candidate majority pass"})
+		}
+	}
+	slices.SortFunc(v.Reasons, func(a, b Reason) int {
+		return cmp.Or(cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Set, b.Set), cmp.Compare(a.RowID, b.RowID), cmp.Compare(a.RubricID, b.RubricID))
+	})
+	v.Status = Pass
+	if len(v.Reasons) != 0 {
+		v.Status = Fail
+	}
+	return v
+}
+
+func validThreshold(value float64) bool { return value >= 0 && !math.IsInf(value, 0) }
+
+type totals struct{ answers, right, wrong, errors, empty int }
+
+func (t totals) meanRight() float64 { return mean(t.right, t.answers) }
+func (t totals) meanWrong() float64 { return mean(t.wrong, t.answers) }
+
+func (t *totals) add(m Metrics) {
+	t.answers += m.Answers
+	t.right += m.RightCards
+	t.wrong += m.WrongCards
+	t.errors += m.ErrorRows
+	t.empty += m.EmptyAnswers
+}
+
+func summarize(metrics []Metrics) (map[string]totals, totals) {
+	bySet := make(map[string]totals)
+	var all totals
+	for _, m := range metrics {
+		set := bySet[m.Set]
+		set.add(m)
+		bySet[m.Set] = set
+		all.add(m)
+	}
+	return bySet, all
+}
