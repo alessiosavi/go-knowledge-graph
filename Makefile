@@ -10,7 +10,7 @@ COMPOSE_PROJECT :=
 ifeq ($(origin PROJECT),command line)
 COMPOSE_PROJECT = $(if $(strip $(PROJECT)),-p "$(PROJECT)")
 endif
-# Only explicit make arguments may select edge state or extra compose files.
+# Only explicit make arguments may select edge state or COMPOSE_EXTRA.
 EDGE_AUTH_PATH := deploy/edge/htpasswd
 ifeq ($(origin EDGE_HTPASSWD),command line)
 EDGE_AUTH_PATH := $(EDGE_HTPASSWD)
@@ -42,13 +42,17 @@ EDGE_CONFIG_FILES := deploy/edge/default.conf.template deploy/edge/setup.conf.te
 # one file to the next changes both sizes, unlike a hash of the concatenation.
 EDGE_CONFIG_DIGEST := $(shell cksum $(wildcard $(EDGE_CONFIG_FILES)) /dev/null | cksum | tr -s ' ' '-')
 COMPOSE_ENV = GKG_ENV_FILE=$(call quote,$(abspath $(ENV_FILE))) EDGE_HTPASSWD=$(call quote,$(abspath $(EDGE_AUTH_PATH))) EDGE_WAF_ENV=$(call quote,$(abspath $(EDGE_WAF_PATH))) EDGE_CONFIG_DIGEST=$(call quote,$(EDGE_CONFIG_DIGEST))
-COMPOSE_CMD = $(DOCKER) compose $(COMPOSE_PROJECT) --env-file "$(ENV_FILE)" -f deploy/docker-compose.yml
+COMPOSE_FILES = -f deploy/docker-compose.yml
 ifeq ($(LIGHT),1)
-COMPOSE_CMD += -f deploy/compose.light.yml
+COMPOSE_FILES += -f deploy/compose.light.yml
 endif
 ifeq ($(origin COMPOSE_EXTRA),command line)
-COMPOSE_CMD += $(if $(strip $(COMPOSE_EXTRA)),-f $(call quote,$(COMPOSE_EXTRA)))
+COMPOSE_FILES += $(if $(strip $(COMPOSE_EXTRA)),-f $(call quote,$(COMPOSE_EXTRA)))
 endif
+# The cached systemd boot also reaches this selection through ENV_FILE.
+JOURNAL_COMPOSE_FILE = $(shell GKG_LOG_DRIVER=$(call quote,$(GKG_LOG_DRIVER)) /bin/sh deploy/aws/box/journald.sh --compose-file $(call quote,$(ENV_FILE)))
+journal_file_arg = $(if $(1), -f $(1))
+COMPOSE_CMD = $(DOCKER) compose $(COMPOSE_PROJECT) --env-file "$(ENV_FILE)" $(COMPOSE_FILES)$(call journal_file_arg,$(JOURNAL_COMPOSE_FILE))
 
 COMPOSE = $(COMPOSE_ENV) $(COMPOSE_CMD)
 CERT_STAGING :=

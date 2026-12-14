@@ -267,6 +267,92 @@ func TestComposeLogRotationOverrides(t *testing.T) {
 	}
 }
 
+func TestComposeJournaldFromMake(t *testing.T) {
+	root := repoRoot(t)
+	unit, err := os.ReadFile(filepath.Join(root, "deploy/aws/box/gkg-stack.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boot []string
+	for _, line := range strings.Split(string(unit), "\n") {
+		if command, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			boot = strings.Fields(command)
+		}
+	}
+	if !slices.Equal(boot, []string{"/usr/bin/flock", "/run/gkg-ops.lock", "/usr/bin/make", "-C", "/opt/gkg", "up-cached"}) ||
+		strings.Contains(string(unit), "EnvironmentFile=") {
+		t.Fatalf("unexpected cached boot command: %q", boot)
+	}
+
+	const base = "deploy/docker-compose.yml"
+	const override = "deploy/compose.journald.yml"
+	settings := "MEMGRAPH_PASSWORD=test-only\nGKG_API_KEY=synthetic-test-key\nGKG_LOG_MAX_SIZE=50m\nGKG_LOG_MAX_FILE=10\n"
+	baseline := renderCompose(t, writeFixture(t, settings))
+	for _, driver := range []string{"unset", "json-file", "journald"} {
+		t.Run(driver, func(t *testing.T) {
+			box := t.TempDir()
+			makefile, err := os.ReadFile(filepath.Join(root, "Makefile"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(box, "Makefile"), makefile, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "deploy"), filepath.Join(box, "deploy")); err != nil {
+				t.Fatal(err)
+			}
+			env := settings
+			if driver != "unset" {
+				env += "GKG_LOG_DRIVER=" + driver + "\n"
+			}
+			fixture := filepath.Join(box, ".env")
+			if err := os.WriteFile(fixture, []byte(env), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Simulate flock on hosts without it and map the unit's checkout to
+			// the fixture. The remaining command uses the default .env under env -i.
+			flock := filepath.Join(box, "flock")
+			if err := os.WriteFile(flock, []byte("#!/bin/sh\n[ \"$1\" = /run/gkg-ops.lock ] || exit 1\nshift\nexec \"$@\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			commands := map[string][]string{
+				"up":        {boot[2], "-n", "-C", box, "up"},
+				"up-cached": {boot[2], "-n", "-C", box, "up-cached"},
+				"unit":      {flock, boot[1], boot[2], "-n", boot[3], box, boot[5]},
+			}
+			for name, args := range commands {
+				t.Run(name, func(t *testing.T) {
+					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin"}, args...)...)
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("make dry run: %v\n%s", err, out)
+					}
+					prefix := `docker compose  --env-file ".env" -f ` + base
+					files := []string{base}
+					if driver == "journald" {
+						prefix += " -f " + override
+						files = append(files, override)
+					}
+					if !strings.Contains(string(out), prefix+" up -d ") {
+						t.Fatalf("wrong compose command in %s:\n%s", name, out)
+					}
+					model := renderCompose(t, fixture, files...)
+					for service, want := range baseline.Services {
+						got := model.Services[service].Logging
+						if driver == "journald" && service == "gkg" {
+							want.Logging.Driver = "journald"
+							want.Logging.Options = map[string]string{"tag": "gkg"}
+						}
+						if !reflect.DeepEqual(got, want.Logging) {
+							t.Errorf("%s logging = %+v, want %+v", service, got, want.Logging)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestComposeMemoryBudget(t *testing.T) {
 	model := defaultCompose(t)
 	if model.Services["edge"].MemLimit != 704<<20 || model.Services["memgraph"].MemLimit != 1344<<20 || !slices.Contains(model.Services["memgraph"].Command, "--memory-limit=832") {

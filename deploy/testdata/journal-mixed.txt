@@ -1,0 +1,9 @@
+synthetic service startup
+{"time":"2026-01-02T08:00:00Z","msg":"agent ask","kind":"create","ask_id":"ask-001","outcome":"answered","warnings":["budget_final"],"cards":["record-001"]}
+{"time":"2026-01-02T09:00:00Z","msg":"agent tool call","ask_id":"ask-002","outcome":"ok"}
+{"time":"2026-01-02T09:00:00Z","msg":"agent ask","kind":"create","ask_id":"ask-002","outcome":"answered","warnings":["budget_final","truncated"],"cards":[]}
+{"time":"2026-01-02T10:00:00Z","msg":"agent ask","kind":"create","ask_id":"ask-003","outcome":"timeout","warnings":null,"cards":null}
+{"time":"2026-01-03T08:00:00Z","msg":"agent ask","kind":"get","ask_id":"ask-004","outcome":"ok"}
+{"time":"2026-01-03T09:00:00Z","msg":"agent ask","kind":"create","ask_id":"ask-005","outcome":"truncated","warnings":["truncated"],"cards":null}
+["synthetic non-object JSON"]
+{synthetic truncated record

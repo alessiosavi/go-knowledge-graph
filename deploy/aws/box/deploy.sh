@@ -13,6 +13,7 @@ prev=$(cat .deployed-sha)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 failed() { echo "gkg-box: $1 (private diagnostics withheld)" >&2; exit 1; }
+export ENV_FILE=${GKG_ENV_FILE:-.env}
 compose=(docker compose --env-file "${GKG_ENV_FILE:-$root/.env}" -f deploy/docker-compose.yml)
 recovery_required() {
   printf 'gkg-box: %s; manual recovery required (%s)\n' "$1" "$2" >&2
@@ -57,6 +58,20 @@ fi
 if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
   repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'secret fetch and rollback failed'
   failed 'secret fetch failed; previous revision restored'
+fi
+# Older revisions can still be selected through this deploy script.
+if [ -f deploy/aws/box/journald.sh ]; then
+  journal_override=$(/bin/sh deploy/aws/box/journald.sh --compose-file "$ENV_FILE") || {
+    restore_revision
+    failed 'read journal settings failed; previous revision restored'
+  }
+  if [ -n "$journal_override" ]; then
+    if ! /bin/sh deploy/aws/box/journald.sh "$ENV_FILE" >&2; then
+      restore_revision
+      failed 'journal setup failed; previous revision restored'
+    fi
+    compose+=(-f "$journal_override")
+  fi
 fi
 # make build uses the same compose file and substitutions as make up.
 if ! make build >"$work/build" 2>&1; then

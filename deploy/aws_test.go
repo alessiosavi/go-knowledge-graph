@@ -236,7 +236,7 @@ func awsStub() {
 			case "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64":
 				emit(`{"Parameter":{"Value":"ami-example"}}`)
 			case "/gkg/env":
-				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n")
+				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n" + os.Getenv("STUB_BOX_LOG_SETTINGS"))
 			case "/gkg/htpasswd":
 				emit("deploy:" + awsMarker + "\n")
 			case "/gkg/domain-seed", "/gkg/stoplist":
@@ -532,6 +532,11 @@ func awsStub() {
 			if mode == "checkout-fail" && !has("prev123") {
 				die("checkout failed")
 			}
+			if mode == "before-journald" && has("abc123") {
+				if err := os.Remove(filepath.Join(dir, "repo", "deploy/aws/box/journald.sh")); err != nil {
+					unexpected()
+				}
+			}
 		case has("clone"):
 		default:
 			unexpected()
@@ -664,12 +669,27 @@ func awsStub() {
 	case "fallocate":
 		os.WriteFile(a[len(a)-1], nil, 0600)
 	case "systemctl":
+		if mode == "journal-restart-fail" && slices.Equal(a, []string{"restart", "systemd-journald.service"}) {
+			if _, e := os.Stat(filepath.Join(dir, "journal-restart-failed")); os.IsNotExist(e) {
+				os.WriteFile(filepath.Join(dir, "journal-restart-failed"), nil, 0600)
+				die("injected journal restart failure")
+			}
+		}
 		if mode == "unit-fail" && has("daemon-reload") {
 			if _, e := os.Stat(filepath.Join(dir, "unit-failed")); e != nil {
 				os.WriteFile(filepath.Join(dir, "unit-failed"), nil, 0600)
 				die("injected unit install failure")
 			}
 		}
+	case "journalctl":
+		if slices.Equal(a, []string{"--flush"}) {
+			break
+		}
+		if !slices.Equal(a, []string{"--quiet", "--no-pager", "--utc", "-o", "short-iso", "CONTAINER_TAG=gkg"}) {
+			unexpected()
+		}
+		emit("2026-01-02T03:04:05+0000 fixture-host gkg[12]: synthetic journal payload\n" +
+			"2026-01-03T03:04:05+0000 fixture-host gkg[34]: another synthetic payload\n")
 	case "rpm":
 		if len(a) != 2 || a[0] != "-q" {
 			unexpected()
@@ -776,7 +796,7 @@ func newAWS(t *testing.T) *awsHarness {
 		t.Fatal(e)
 	}
 	stub := "#!/bin/bash\nprintf '%s|%s|%s\\n' \"${0##*/}\" \"${1:-}\" \"$(umask)\" >>\"$STUB_DIR/masks\"\nexport GKG_AWS_STUB=1\nexec \"$AWS_TEST_BINARY\" -- \"$0\" \"$@\"\n"
-	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
+	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "journalctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
 		os.WriteFile(filepath.Join(h.bin, n), []byte(stub), 0700)
 	}
 	config := "AWS_PROFILE=example\nAWS_REGION=eu-west-1\nEXPECTED_ACCOUNT=123456789012\nVPC_ID=vpc-0example\nSUBNET_ID=subnet-example\nNAME=gkg\nHOSTNAME=gkg.example.com\nHOSTED_ZONE_ID=ZEXAMPLE\nINSTANCE_TYPE=t3a.xlarge\nDISK_GB=100\nREPO_URL=https://github.com/example/gkg.git\n"

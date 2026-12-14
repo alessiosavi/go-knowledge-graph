@@ -1,0 +1,6 @@
+services:
+  gkg:
+    logging: !override
+      driver: journald
+      options:
+        tag: gkg

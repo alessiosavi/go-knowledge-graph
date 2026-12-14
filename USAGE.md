@@ -1952,6 +1952,70 @@ logged even for refused calls. Argument sizes and JSON escaping can
 increase the bytes per ask beyond these fixtures. To reproduce the sizing,
 run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -count=1 -v`.
 
+#### Persistent ask logs on systemd hosts
+
+Set `GKG_LOG_DRIVER=journald` in `/opt/gkg/.env` to send `gkg` container logs
+to the host journal with `CONTAINER_TAG=gkg`. This requires Docker Compose
+2.24.4 or newer. The stack service reads the same file at cached boot.
+Leaving the driver unset or setting `GKG_LOG_DRIVER=json-file` selects
+Docker's file rotation. A driver change takes effect when Compose recreates
+the `gkg` container.
+
+AWS bootstrap and deploy configure the journal using the environment they
+fetch. Upgrade an existing AWS checkout to a revision with journald support
+before enabling the driver. Add the setting to the private box upload file
+after running `make box-env` and before uploading it. Deploy replaces
+`/opt/gkg/.env` with that managed environment. On a manually managed host,
+use the following commands after setting the driver in `/opt/gkg/.env`.
+
+```sh
+sudo sh /opt/gkg/deploy/aws/box/journald.sh /opt/gkg/.env
+sudo make -C /opt/gkg up-cached
+```
+
+The host drop-in uses persistent storage, a 30-day ceiling, and a 30-second
+rate-limit interval. Set `GKG_JOURNAL_MAX_USE` (default `2G`) and
+`GKG_JOURNAL_RATE_BURST` (default `20000`) in the same box environment to
+size journal storage and the burst limit. Disk pressure can shorten the
+retention window. The journal setup script prints the oldest retained `gkg`
+timestamp when entries exist. The journal retains the text included by the
+selected agent log mode, and deleting a conversation leaves those entries in
+the journal until retention removes them.
+
+#### J2 Look up an ask
+
+On the box, set `since` and `until` to a window accepted by `journalctl`, and
+set `ask_id` to the `X-Gkg-Ask-Id` header value. Set `ask_id` to an empty
+string to list summaries in the window. Run with journal read access and
+`jq` installed.
+
+```sh
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -R --arg ask_id "$ask_id" '
+    fromjson? // empty | objects
+    | select(.msg == "agent ask" and ($ask_id == "" or .ask_id == $ask_id))'
+```
+
+#### J3 Count outcomes, warnings, and zero-card answers
+
+Run on each box with the same `since` and `until` window. The day comes from
+each summary's logged timestamp. Counts use create summaries, and zero-card
+answers include answered and truncated outcomes with an empty card list.
+
+```sh
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -Rn '
+    def counts: group_by(.) | map({key: .[0], value: length}) | from_entries;
+    [inputs | fromjson? // empty | objects | select(.msg == "agent ask" and .kind == "create")
+      | {day: .time[:10], outcome, warnings: (.warnings // []),
+         zero_cards: ((.outcome == "answered" or .outcome == "truncated") and (.cards // []) == [])}]
+    | group_by(.day)
+    | map({day: .[0].day,
+           outcomes: (map(.outcome) | counts),
+           warnings: (map(.warnings[]) | counts),
+           zero_card_answers: (map(select(.zero_cards)) | length)})'
+```
+
 ### Domain-scoped reads
 
 `GET /v1/domains` returns `[{id, name, documents, products, products_bound}]` for the UI pickers;
