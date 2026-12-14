@@ -1961,12 +1961,24 @@ Leaving the driver unset or setting `GKG_LOG_DRIVER=json-file` selects
 Docker's file rotation. A driver change takes effect when Compose recreates
 the `gkg` container.
 
-AWS bootstrap and deploy configure the journal using the environment they
-fetch. Upgrade an existing AWS checkout to a revision with journald support
-before enabling the driver. Add the setting to the private box upload file
-after running `make box-env` and before uploading it. Deploy replaces
-`/opt/gkg/.env` with that managed environment. On a manually managed host,
-use the following commands after setting the driver in `/opt/gkg/.env`.
+AWS bootstrap configures the journal from the environment it fetches. To
+enable journald on an existing AWS box, use two deployments.
+
+1. Deploy a journald-capable revision with `GKG_LOG_DRIVER` unset or set to
+   `json-file`.
+2. Set `GKG_LOG_DRIVER=journald` in the private box upload file, upload it
+   with `make box-secrets`, and deploy the same SHA again. The installed
+   deploy script saves the active environment and configures the host
+   before restarting the stack. `make box-env` preserves these settings
+   when the source omits them.
+
+Use literal, single-line dotenv assignments for the driver and journal
+limits. The journal settings reader accepts optional single or double
+quotes around the literal value and comments separated by whitespace.
+
+On a manually managed host, use the following commands after setting the
+driver in `/opt/gkg/.env`. Stack startup and builds require
+`/etc/systemd/journald.conf.d/50-gkg.conf` when journald is selected.
 
 ```sh
 sudo sh /opt/gkg/deploy/aws/box/journald.sh /opt/gkg/.env
@@ -1987,9 +1999,10 @@ the journal until retention removes them.
 On the box, set `since` and `until` to a window accepted by `journalctl`, and
 set `ask_id` to the `X-Gkg-Ask-Id` header value. Set `ask_id` to an empty
 string to list summaries in the window. Run with journal read access and
-`jq` installed.
+`jq` installed, using Bash.
 
 ```sh
+set -o pipefail
 sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
   jq -R --arg ask_id "$ask_id" '
     fromjson? // empty | objects
@@ -1998,11 +2011,12 @@ sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -
 
 #### J3 Count outcomes, warnings, and zero-card answers
 
-Run on each box with the same `since` and `until` window. The day comes from
+Run in Bash on each box with the same `since` and `until` window. The day comes from
 each summary's logged timestamp. Counts use create summaries, and zero-card
 answers include answered and truncated outcomes with an empty card list.
 
 ```sh
+set -o pipefail
 sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
   jq -Rn '
     def counts: group_by(.) | map({key: .[0], value: length}) | from_entries;

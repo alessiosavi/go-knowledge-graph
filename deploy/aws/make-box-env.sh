@@ -19,15 +19,28 @@ awk '
 ' "$src" || fail 'source must contain unique single-line dotenv assignments'
 # Converter URL, mode and key are wired by Compose for the box; a host-run
 # URL (localhost) must never travel, so only operational converter limits do.
+prior=/dev/null
+[ ! -f "$out" ] || prior=$out
 awk -F= '
+  /^GKG_(LOG_DRIVER|JOURNAL_(MAX_USE|RATE_BURST))=/ {
+    if (fallback) prior_journal[$1]=$0
+    else { journal[$1]=1; print }
+    next
+  }
+  fallback {next}
   /^GKG_LOG_MAX_(SIZE|FILE)=$/ {next}
   /^GKG_LOG_MAX_(SIZE|FILE)=/ { rotation[$1]=1; print; next }
   /^(GKG_(AGENT|EMBEDDER|EXTRACTOR|JUDGE|FURLS)_[A-Za-z0-9_]+|GKG_(DOMAIN|FACTS)_[A-Z_]+|GKG_INGEST_STOPLIST_FILE|GKG_CONVERTER_(TIMEOUT_S|SYNC_WAIT_S|DOCUMENT_TIMEOUT_S|OCR_ENGINE|OCR_LANG|IMAGES|MAX_IMAGE_MP|MAX_RESPONSE_MB)|DOCLING_MAX_SYNC_WAIT|MEMGRAPH_MEMORY_LIMIT_MIB|MEMGRAPH_MEM_LIMIT|EMBED_(QUERY_FURL|PRODUCT_FURL|API_KEY|BATCH_SIZE))=/ && $1!="GKG_AGENT_ENABLED" && $1!="GKG_EMBEDDER_ENABLED" {print}
   END {
     if (!rotation["GKG_LOG_MAX_SIZE"]) print "GKG_LOG_MAX_SIZE=50m"
     if (!rotation["GKG_LOG_MAX_FILE"]) print "GKG_LOG_MAX_FILE=10"
+    n=split("GKG_LOG_DRIVER GKG_JOURNAL_MAX_USE GKG_JOURNAL_RATE_BURST", keys, " ")
+    for (i=1; i<=n; i++) {
+      key=keys[i]
+      if (!journal[key] && key in prior_journal) print prior_journal[key]
+    }
   }
-' "$src" >"$tmp"
+' "$src" fallback=1 "$prior" >"$tmp"
 for key in MEMGRAPH_PASSWORD GKG_API_KEY GKG_EDGE_ASSERTION_KEY; do
   line=
   if [ -f "$out" ]; then

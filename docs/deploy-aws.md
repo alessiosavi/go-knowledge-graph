@@ -89,6 +89,11 @@ source file, defaulting to `50m` and `10` on boxes. Docker applies these limits
 per container. See [agent request logs](../USAGE.md#agent-request-logs) for
 log contents and correlation.
 
+`make box-env` copies `GKG_LOG_DRIVER`, `GKG_JOURNAL_MAX_USE`, and
+`GKG_JOURNAL_RATE_BURST` from the source and preserves their current upload
+values when the source omits them. Use single-line literal assignments.
+Set `GKG_LOG_DRIVER=json-file` to return to Docker's file rotation.
+
 `make box-env` also copies `MEMGRAPH_MEMORY_LIMIT_MIB` (Memgraph's own limit,
 default 832) and `MEMGRAPH_MEM_LIMIT` (the container cap, default `1344m`) when
 the source sets them. Raise both together and keep the cap at least the limit
@@ -295,6 +300,20 @@ never` and a 900-second limit. Renewal runs twice daily with up to an hour's
 jitter and uses `make renew` for fingerprint convergence. Verify live renewal
 with a certbot `renew --dry-run` using the live lineage/webroot, followed by
 `make renew` and the served/lineage fingerprint check.
+
+Enable persistent journald logging on an existing box in two deployments.
+
+1. Deploy a journald-capable SHA with `GKG_LOG_DRIVER` unset or set to
+   `json-file` in the private box upload file.
+2. Set `GKG_LOG_DRIVER=journald` in the private box upload file, run
+   `make box-secrets`, and redeploy the same SHA. The installed deploy
+   script saves the active environment and configures the journal before
+   restarting the stack. Automatic rollback restores the active environment
+   before starting the previous revision.
+
+When journald is selected, build, startup, and cached boot require
+`/etc/systemd/journald.conf.d/50-gkg.conf`. See [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts)
+for retention settings and journal queries.
 
 AL2023 repositories are release-locked. Monthly, run `make box-update` in a
 maintenance window: it runs `dnf upgrade --releasever=latest -y`, then schedules

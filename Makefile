@@ -49,9 +49,12 @@ endif
 ifeq ($(origin COMPOSE_EXTRA),command line)
 COMPOSE_FILES += $(if $(strip $(COMPOSE_EXTRA)),-f $(call quote,$(COMPOSE_EXTRA)))
 endif
-# The cached systemd boot also reaches this selection through ENV_FILE.
-JOURNAL_COMPOSE_FILE = $(shell GKG_LOG_DRIVER=$(call quote,$(GKG_LOG_DRIVER)) /bin/sh deploy/aws/box/journald.sh --compose-file $(call quote,$(ENV_FILE)))
-journal_file_arg = $(if $(1), -f $(1))
+# The cached systemd boot also reads ENV_FILE. Make 3.81 discards the exit
+# status of $(shell), so carry a failure marker into recipe expansion.
+JOURNAL_SELECTOR := --compose-file
+up up-cached build: JOURNAL_SELECTOR := --checked-compose-file
+JOURNAL_COMPOSE_FILE = $(shell GKG_LOG_DRIVER=$(call quote,$(GKG_LOG_DRIVER)) /bin/sh deploy/aws/box/journald.sh $(JOURNAL_SELECTOR) $(call quote,$(ENV_FILE)) || printf '%s\n' journal-selector-failed)
+journal_file_arg = $(if $(filter journal-selector-failed,$(1)),$(error journal selector failed),$(if $(1), -f $(1)))
 COMPOSE_CMD = $(DOCKER) compose $(COMPOSE_PROJECT) --env-file "$(ENV_FILE)" $(COMPOSE_FILES)$(call journal_file_arg,$(JOURNAL_COMPOSE_FILE))
 
 COMPOSE = $(COMPOSE_ENV) $(COMPOSE_CMD)

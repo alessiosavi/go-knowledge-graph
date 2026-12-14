@@ -309,6 +309,15 @@ func TestComposeJournaldFromMake(t *testing.T) {
 			if err := os.WriteFile(fixture, []byte(env), 0600); err != nil {
 				t.Fatal(err)
 			}
+			journalConfig := filepath.Join(box, "journal-config")
+			if err := os.Mkdir(journalConfig, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if driver == "journald" {
+				if err := os.WriteFile(filepath.Join(journalConfig, "50-gkg.conf"), []byte("[Journal]\nStorage=persistent\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Simulate flock on hosts without it and map the unit's checkout to
 			// the fixture. The remaining command uses the default .env under env -i.
 			flock := filepath.Join(box, "flock")
@@ -322,7 +331,7 @@ func TestComposeJournaldFromMake(t *testing.T) {
 			}
 			for name, args := range commands {
 				t.Run(name, func(t *testing.T) {
-					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin"}, args...)...)
+					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin", "GKG_JOURNALD_CONF_DIR=" + journalConfig}, args...)...)
 					out, err := cmd.CombinedOutput()
 					if err != nil {
 						t.Fatalf("make dry run: %v\n%s", err, out)

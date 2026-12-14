@@ -170,7 +170,7 @@ func TestMakeUp(t *testing.T) {
 
 func TestMakeRepairsModesBeforeCompose(t *testing.T) {
 	files := map[string]modeFixture{"labels/template": {"public", 0644}}
-	for _, path := range []string{"Makefile", "scripts/repo-modes.sh", "scripts/edge-renew.sh"} {
+	for _, path := range []string{"Makefile", "scripts/repo-modes.sh", "scripts/edge-renew.sh", "deploy/aws/box/journald.sh"} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), path))
 		if err != nil {
 			t.Fatal(err)

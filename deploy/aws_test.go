@@ -757,7 +757,7 @@ func newAWS(t *testing.T) *awsHarness {
 	h.bin = filepath.Join(h.dir, "bin")
 	os.MkdirAll(filepath.Join(h.root, "deploy/aws/box"), 0700)
 	os.MkdirAll(h.bin, 0700)
-	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
+	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "cp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
 		path, err := exec.LookPath(n)
 		if err != nil {
 			t.Fatalf("required local utility %s missing", n)
