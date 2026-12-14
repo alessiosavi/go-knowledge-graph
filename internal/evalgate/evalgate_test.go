@@ -204,7 +204,7 @@ func TestLoadGateLabelsGoldAndRubrics(t *testing.T) {
 	if _, err := LoadLabels(strings.NewReader(strings.Replace(rubricVote, `"repeat":1,`, "", 1))); err == nil {
 		t.Fatal("rubric label without repeat accepted")
 	}
-	gold, err := LoadGold(strings.NewReader(`{"row_id":"q1","expect":"cards","must_any":["part"],"alternatives":"any"}`))
+	gold, err := LoadGold(strings.NewReader(`{"row_id":"q1","absolute":false,"expect":"cards","must_any":["part"],"alternatives":"any"}`))
 	if err != nil || gold["q1"].MustAny[0] != "part" {
 		t.Fatalf("LoadGold = %+v, %v", gold, err)
 	}
@@ -249,18 +249,21 @@ func TestManifestDigestAndReport(t *testing.T) {
 	}
 	meta := reportFixtureMeta()
 	meta.ManifestDigest = digest
-	meta.Base.ImageID, meta.Base.EnvSHA256, meta.Base.SettingsHash = "base-image", "base-env", "settings-sha"
-	meta.Candidate.ImageID, meta.Candidate.EnvSHA256 = "candidate-image", "candidate-env"
 	meta.Watermarks = Watermarks{
 		ActiveReleaseID: new("release-id"),
-		DoneDocuments:   2,
-		Stores:          map[string]StoreWatermark{"fixture": {MaterializedActivationSeq: new(int64(9))}},
+		DoneDocuments:   new(2),
+		Stores: map[string]StoreWatermark{"fixture": {
+			SeenSeq: new(int64(1)), SnapshotSeq: new(int64(1)), ProductCount: new(int64(1)),
+			VariantCount: new(int64(0)), EdgeCount: new(int64(0)), MaterializedActivationSeq: new(int64(9)),
+		}},
 	}
 	j, md := Report(f.decide(), meta)
 	if !json.Valid(j) {
 		t.Fatalf("invalid JSON report: %s", j)
 	}
-	for _, want := range []string{"PASS", digest, meta.ReceiptSetDigest, meta.LabelRevisionDigest, meta.Base.GitSHA, meta.Candidate.GitSHA, "base-image", "base-env", "settings-sha", "candidate-image", "candidate-env", "release-id", "materialized_activation_seq", "1000", "best effort", "heuristic"} {
+	for _, want := range []string{"PASS", digest, meta.ReceiptSetDigest, meta.LabelRevisionDigest, meta.Base.GitSHA, meta.Candidate.GitSHA,
+		meta.Base.ImageID, meta.Base.EnvSHA256, meta.Base.SettingsHash, meta.Candidate.ImageID, meta.Candidate.EnvSHA256, meta.Candidate.SettingsHash,
+		"release-id", "materialized_activation_seq", "1000", "best effort", "heuristic"} {
 		if !strings.Contains(string(j), want) || !strings.Contains(string(md), want) {
 			t.Errorf("both report formats should contain %q", want)
 		}
@@ -274,7 +277,7 @@ func TestOfflineRescoreJourney(t *testing.T) {
 		t.Fatalf("base fixture decode = %+v, %v", baseRow, err)
 	}
 	candidateWire := strings.Replace(wire, `"arm":"base"`, `"arm":"candidate"`, 1)
-	candidateWire = strings.Replace(candidateWire, `"alternatives":[]`, `"alternatives":[{"product_id":"p2"}]`, 1)
+	candidateWire = strings.Replace(candidateWire, `"alternatives":[]`, `"alternatives":[{"product_id":"p2","title":"Alternative"}]`, 1)
 	candRow, err := DecodeRow([]byte(candidateWire))
 	if err != nil || candRow.Error {
 		t.Fatalf("candidate fixture decode = %+v, %v", candRow, err)
@@ -318,12 +321,14 @@ func TestOfflineRescoreJourney(t *testing.T) {
 
 func reportFixtureMeta() Meta {
 	return Meta{
-		Base:                ArmMeta{GitSHA: strings.Repeat("a", 40)},
-		Candidate:           ArmMeta{GitSHA: strings.Repeat("b", 40)},
+		Base: ArmMeta{GitSHA: strings.Repeat("a", 40), ImageID: "base-image",
+			EnvSHA256: sha256Hex([]byte("base-env")), SettingsHash: sha256Hex([]byte("base-settings"))},
+		Candidate: ArmMeta{GitSHA: strings.Repeat("b", 40), ImageID: "candidate-image",
+			EnvSHA256: sha256Hex([]byte("candidate-env")), SettingsHash: sha256Hex([]byte("candidate-settings"))},
 		ManifestDigest:      sha256Hex([]byte("manifest")),
 		ReceiptSetDigest:    sha256Hex([]byte("receipts")),
 		LabelRevisionDigest: sha256Hex([]byte("labels")),
-		Watermarks:          Watermarks{Stores: map[string]StoreWatermark{}},
+		Watermarks:          Watermarks{DoneDocuments: new(0), Stores: map[string]StoreWatermark{}},
 	}
 }
 

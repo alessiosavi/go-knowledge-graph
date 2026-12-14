@@ -27,9 +27,17 @@ func LoadGold(r io.Reader) (map[string]Gold, error) {
 	gold := make(map[string]Gold)
 	err := readJSONLines(r, func(raw []byte) error {
 		var entry Gold
-		if err := json.Unmarshal(raw, &entry); err != nil {
+		wire := struct {
+			*Gold
+			Absolute *bool `json:"absolute"`
+		}{Gold: &entry}
+		if err := json.Unmarshal(raw, &wire); err != nil {
 			return errors.New("invalid gold JSON or field type")
 		}
+		if wire.Absolute == nil {
+			return errors.New("gold requires a boolean absolute field")
+		}
+		entry.Absolute = *wire.Absolute
 		if entry.RowID == "" || !slices.Contains([]string{"cards", "ask_back", "no_cards"}, entry.Expect) ||
 			!slices.Contains([]string{"any", "none"}, entry.Alternatives) {
 			return errors.New("gold requires row_id, expect and alternatives")
@@ -92,7 +100,7 @@ func GoldPass(row Row, gold Gold) bool {
 		return true
 	}
 	cited := make(map[answermarks.Citation]bool)
-	for _, marker := range answermarks.ResponseTokens(row.PreCleaningReply) {
+	for _, marker := range answermarks.ResponseTokens(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence)) {
 		cited[marker] = true
 	}
 	for _, group := range gold.CiteGroups {

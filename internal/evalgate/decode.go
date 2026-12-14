@@ -12,19 +12,20 @@ const responseContract = "gkg-answer/2"
 // Row is the part of an eval-agent responses record used by the scorer.
 // A receipt supplies the set and repeat for each row.
 type Row struct {
-	ID               string   `json:"id"`
-	Arm              string   `json:"arm"`
-	Model            string   `json:"model"`
-	Manifest         string   `json:"manifest"`
-	SnapshotID       string   `json:"snapshot_id"`
-	SettingsHash     string   `json:"settings_hash"`
-	Route            string   `json:"route"`
-	HTTPStatus       int      `json:"http_status"`
-	Response         Response `json:"response"`
-	PreCleaningReply string   `json:"pre_cleaning_reply"`
-	MS               int64    `json:"ms"`
-	ErrorClass       string   `json:"error_class"`
-	Error            bool     `json:"-"`
+	ID               string          `json:"id"`
+	Arm              string          `json:"arm"`
+	Model            string          `json:"model"`
+	Manifest         string          `json:"manifest"`
+	SnapshotID       string          `json:"snapshot_id"`
+	SettingsHash     string          `json:"settings_hash"`
+	Route            string          `json:"route"`
+	HTTPStatus       int             `json:"http_status"`
+	Response         Response        `json:"response"`
+	PreCleaningReply string          `json:"pre_cleaning_reply"`
+	VisibleEvidence  json.RawMessage `json:"visible_evidence,omitempty"`
+	MS               int64           `json:"ms"`
+	ErrorClass       string          `json:"error_class"`
+	Error            bool            `json:"-"`
 }
 
 type Response struct {
@@ -42,6 +43,25 @@ type Card struct {
 	ProductID  string   `json:"product_id"`
 	Title      string   `json:"title"`
 	PassageIDs []string `json:"passage_ids"`
+}
+
+func (c *Card) UnmarshalJSON(raw []byte) error {
+	type card Card
+	var decoded card
+	wire := struct {
+		*card
+		ProductID *string `json:"product_id"`
+		Title     *string `json:"title"`
+	}{card: &decoded}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	if wire.ProductID == nil || wire.Title == nil {
+		return errors.New("card requires product_id and title")
+	}
+	decoded.ProductID, decoded.Title = *wire.ProductID, *wire.Title
+	*c = Card(decoded)
+	return nil
 }
 
 type Passage struct {
@@ -102,6 +122,10 @@ func DecodeRow(raw []byte) (Row, error) {
 	}
 	response.Response = &row.Response
 	badBody := json.Unmarshal(wire.Response, &response) != nil
+	if badBody {
+		// A partial decode can leave valid-looking cards before the bad field.
+		row.Response.Products, row.Response.Alternatives = nil, nil
+	}
 	if response.OutputText != nil {
 		row.Response.OutputText = *response.OutputText
 	}

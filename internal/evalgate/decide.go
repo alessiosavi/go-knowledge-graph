@@ -105,14 +105,14 @@ func Decide(base, cand Arm, m Manifest) Verdict {
 		v.Status = NeedsLabels
 		return v
 	}
-	if control.answers == 0 || control.errors != 0 || control.meanRight() < m.Thresholds.Floor {
+	controlMean := exactMean(control.right, control.answers)
+	if control.answers == 0 || control.errors != 0 || control.cards == 0 || controlMean.Cmp(decimalRat(m.Thresholds.Floor)) < 0 {
 		v.Reasons = []Reason{{Rule: "control", Arm: "base", Set: normalSet, Message: "control not viable"}}
 		return v
 	}
 
 	t1, t2 := decimalRat(m.Thresholds.T1), decimalRat(m.Thresholds.T2)
-	lostRight := exactMean(control.right, control.answers)
-	lostRight.Sub(lostRight, exactMean(candidate.right, candidate.answers))
+	lostRight := controlMean.Sub(controlMean, exactMean(candidate.right, candidate.answers))
 	if lostRight.Cmp(t1) > 0 {
 		v.Reasons = append(v.Reasons, Reason{Rule: "a", Set: normalSet, Message: "mean right cards fell beyond T1"})
 	}
@@ -176,14 +176,14 @@ func exactMean(count, answers int) *big.Rat {
 	return big.NewRat(int64(count), int64(answers))
 }
 
-type totals struct{ answers, right, wrong, errors, empty int }
-
-func (t totals) meanRight() float64 { return mean(t.right, t.answers) }
+type totals struct{ answers, cards, right, wrong, errors, empty int }
 
 func (t *totals) add(m Metrics) {
 	t.answers += m.Answers
+	wrong := m.WrongCards + m.WrongAlternatives
+	t.cards += m.RightCards + m.RightAlternatives + wrong
 	t.right += m.RightCards
-	t.wrong += m.WrongCards + m.WrongAlternatives
+	t.wrong += wrong
 	t.errors += m.ErrorRows
 	t.empty += m.EmptyAnswers
 }
