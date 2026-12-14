@@ -367,6 +367,7 @@ func TestMCPAskLog(t *testing.T) {
 		for field, want := range map[string]any{
 			"msg": "agent ask", "route": "mcp_ask", "question": tc.question, "domain": "shop-1", "model": "fixture-model",
 			"answer": tc.answer, "steps": tc.steps, "outcome": tc.outcome,
+			"kind": "", "http_status": float64(0), "delivery": "",
 		} {
 			if record[field] != want {
 				t.Errorf("%s = %v, want %v", field, record[field], want)

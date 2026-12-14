@@ -202,13 +202,14 @@ func (req chatRequest) keepToolReasoning() bool {
 }
 
 type chatReply struct {
-	Content          string          `json:"content"`
-	ToolCalls        []toolCall      `json:"tool_calls"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ExtraContent     json.RawMessage `json:"extra_content"`
-	FinishReason     string          `json:"-"`
-	usage            llmusage.TurnUsage
-	requestBytes     int
+	Content           string          `json:"content"`
+	ToolCalls         []toolCall      `json:"tool_calls"`
+	ReasoningContent  string          `json:"reasoning_content"`
+	ExtraContent      json.RawMessage `json:"extra_content"`
+	FinishReason      string          `json:"-"`
+	usage             llmusage.TurnUsage
+	requestBytes      int
+	streamOutputBytes *int // non-nil once an SSE data frame decodes
 }
 
 func (r *chatReply) redact(replace func(string) string) {
@@ -381,9 +382,11 @@ func (c *client) chat(ctx context.Context, req chatRequest) (chatReply, error) {
 		reply, err := c.doChat(ctx, body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
 			return reply, nil
 		}
@@ -439,16 +442,17 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	}
 	var wire chatWireResponse
 	if err := json.Unmarshal(data, &wire); err != nil {
+		reply := chatReply{usage: wire.Usage}
 		if c.tokens != nil {
-			return chatReply{}, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
+			return reply, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
 		}
-		return chatReply{}, fmt.Errorf("agent: decode response: %w", err)
+		return reply, fmt.Errorf("agent: decode response: %w", err)
 	}
 	if wire.Error != nil {
-		return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
+		return chatReply{usage: wire.Usage}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
 	}
 	if len(wire.Choices) == 0 {
-		return chatReply{}, fmt.Errorf("agent: response without choices")
+		return chatReply{usage: wire.Usage}, fmt.Errorf("agent: response without choices")
 	}
 	reply := wire.Choices[0].Message
 	reply.usage, reply.requestBytes = wire.Usage, len(body)
@@ -493,11 +497,14 @@ func (c *client) chatStream(ctx context.Context, req chatRequest, onDelta func(s
 			}
 		}
 		reply, err := c.doStream(ctx, body, req.keepToolReasoning(), forward)
+		reply.requestBytes = len(body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
 			return reply, nil
 		}
@@ -580,6 +587,7 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Usage llmusage.TurnUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -630,7 +638,7 @@ var streamRawCap = int64(responseCap * 2)
 // errStreamClosedBeforeEvent; a stream cut after events — including a
 // connection that ends mid-line — reports a classified premature-close
 // error instead of blaming the truncated frame.
-func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (chatReply, error) {
+func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (reply chatReply, err error) {
 	limited := &io.LimitedReader{R: body, N: streamRawCap + 1}
 	reader := bufio.NewReader(limited)
 	var (
@@ -640,9 +648,17 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
+		usage        llmusage.TurnUsage
 		frames       int
 		assembled    int
+		toolBytes    int
 	)
+	defer func() {
+		reply.usage = usage
+		if frames > 0 {
+			reply.streamOutputBytes = new(content.Len() + reasoning.Len() + toolBytes)
+		}
+	}()
 	for {
 		line, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -661,7 +677,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					}
 					return value
 				}
-				reply := chatReply{
+				reply = chatReply{
 					Content: content.String(), ReasoningContent: reasoning.String(),
 					ExtraContent: validateExtra(extra), FinishReason: finishReason,
 				}
@@ -679,7 +695,8 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				}
 				return reply, nil
 			}
-			var chunk streamWireChunk
+			// Decode against a copy so a rejected frame cannot change usage.
+			chunk := streamWireChunk{Usage: usage}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				if readErr == nil {
 					return chatReply{}, fmt.Errorf("agent: decode stream frame: %w", err)
@@ -687,6 +704,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				// The connection ended mid-line: classify the stream end
 				// below instead of blaming the truncated JSON.
 			} else {
+				usage = chunk.Usage
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
@@ -720,10 +738,12 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 						}
 					}
 					for _, frag := range delta.ToolCalls {
-						assembled += len(frag.Function.Arguments) + len(frag.Function.Name) + len(frag.ExtraContent)
+						functionBytes := len(frag.Function.Arguments) + len(frag.Function.Name)
+						assembled += functionBytes + len(frag.ExtraContent)
 						if assembled > responseCap {
 							return chatReply{}, fmt.Errorf("agent: streamed response exceeds the %d MiB cap", responseCap>>20)
 						}
+						toolBytes += functionBytes
 						pos, created := slots.Slot(frag.Index, frag.ID)
 						if created {
 							calls = append(calls, streamCall{index: frag.Index, call: &toolCall{Type: "function"}})

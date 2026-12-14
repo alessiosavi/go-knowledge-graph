@@ -69,7 +69,7 @@ func responseCreateWindow(timeout time.Duration) time.Duration {
 
 // ResponsesHandler creates a domain-scoped response.
 func (s *Server) ResponsesHandler() http.Handler {
-	return s.loggedHTTPAsk(obs.AgentRouteResponses, func(w http.ResponseWriter, r *http.Request) error {
+	return s.loggedHTTPAsk(obs.AgentRouteResponses, "create", func(w *askHTTPWriter, r *http.Request) error {
 		started := time.Now()
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
@@ -77,7 +77,12 @@ func (s *Server) ResponsesHandler() http.Handler {
 		}
 		req, ok := decodeResponseRequest(w, r)
 		log := obs.AgentAsk(r.Context())
-		log.Question(req.Input, req.Domain)
+		input := req.Context.answerContext()
+		var state responseRunState
+		if !w.decodeFailed {
+			log.Question(req.Input, req.Domain)
+			defer func() { input.logHistory(log, state.replayedTurns) }()
+		}
 		if !ok {
 			return errAskRejected
 		}
@@ -105,7 +110,7 @@ func (s *Server) ResponsesHandler() http.Handler {
 			return err
 		}
 
-		state := responseRunState{instructions: req.Instructions, maxToolCalls: maxToolCalls}
+		state.instructions, state.maxToolCalls = req.Instructions, maxToolCalls
 		if req.InstructionsMode != nil {
 			state.instructionsMode = *req.InstructionsMode
 		}
@@ -140,7 +145,7 @@ func (s *Server) ResponsesHandler() http.Handler {
 		}
 		result, err := s.executeHTTPAnswer(w, ctx, AnswerRequest{
 			Question: req.Input, Domain: req.Domain, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
-		}, req.Context.answerContext(), &state, started)
+		}, input, &state, started)
 		if err != nil {
 			return err
 		}
@@ -148,19 +153,19 @@ func (s *Server) ResponsesHandler() http.Handler {
 	})
 }
 
-func decodeResponseRequest(w http.ResponseWriter, r *http.Request) (responseHTTPRequest, bool) {
+func decodeResponseRequest(w *askHTTPWriter, r *http.Request) (responseHTTPRequest, bool) {
 	var req responseHTTPRequest
 	body, err := readAnswerBody(w, r)
 	if err != nil {
-		writeAgentRequestDecodeError(w, err)
+		w.writeDecodeError(err)
 		return req, false
 	}
 	if jsontext.Value(body).Kind() != jsontext.KindBeginObject {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request must contain one JSON object")
+		w.rejectBody(http.StatusBadRequest, "invalid_request", "request must contain one JSON object")
 		return req, false
 	}
 	if err := jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		w.rejectBody(http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false
 	}
 	if err := rejectResponseNulls(body); err != nil {

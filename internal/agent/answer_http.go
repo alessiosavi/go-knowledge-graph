@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,19 +53,19 @@ func (h *answerHTTPHistory) UnmarshalJSON(data []byte) error {
 
 // AnswerHandler serves the domain-scoped structured answer route.
 func (s *Server) AnswerHandler() http.Handler {
-	answer := s.loggedHTTPAsk(obs.AgentRouteAnswer, func(w http.ResponseWriter, r *http.Request) error {
+	answer := s.loggedHTTPAsk(obs.AgentRouteAnswer, "create", func(w *askHTTPWriter, r *http.Request) error {
 		start := time.Now()
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
 			return errAskRejected
 		}
 		var req answerHTTPRequest
-		ok := decodeAnswerRequest(w, r, &req)
-		log := obs.AgentAsk(r.Context())
-		log.Question(req.Question, req.Domain)
-		if !ok {
+		if !decodeAnswerRequest(w, r, &req) {
 			return errAskRejected
 		}
+		log := obs.AgentAsk(r.Context())
+		log.Question(req.Question, req.Domain)
+		req.Context.logHistory(log, 0)
 		req.Question = strings.TrimSpace(req.Question)
 		switch {
 		case req.Question == "":
@@ -92,6 +94,7 @@ func (s *Server) AnswerHandler() http.Handler {
 		if err != nil {
 			return err
 		}
+		logAnswerProjection(log, result.answer, true)
 		return writeJSON(w, http.StatusOK, result.answer)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +183,9 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 		writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
 		return ctx, nil, nil, err
 	}
+	if turnContext != nil {
+		obs.AgentAsk(ctx).ContextProducts(turnContext.ProductIDs)
+	}
 	scope, err := s.resolveRequestScope(ctx, domain)
 	if err := writeAnswerReadError(w, ctx, err); err != nil {
 		return ctx, nil, nil, err
@@ -252,17 +258,31 @@ func readAnswerBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return io.ReadAll(r.Body)
 }
 
-func decodeAnswerRequest(w http.ResponseWriter, r *http.Request, dst *answerHTTPRequest) bool {
+func decodeAnswerRequest(w *askHTTPWriter, r *http.Request, dst *answerHTTPRequest) bool {
 	// Enforce the limit on the entire body before validating its JSON.
 	body, err := readAnswerBody(w, r)
 	if err == nil {
 		err = json.Unmarshal(body, dst)
 	}
 	if err != nil {
-		writeAgentRequestDecodeError(w, err)
+		w.writeDecodeError(err)
 		return false
 	}
 	return true
+}
+
+// logHistory hashes the decoded caller-supplied turns in their original order.
+func (c *answerHTTPContext) logHistory(log *obs.AgentAskLog, replayed int) {
+	if !log.Enabled() {
+		return
+	}
+	if c == nil || len(c.History) == 0 {
+		log.History(0, replayed, "")
+		return
+	}
+	history, _ := json.Marshal(c.History)
+	digest := sha256.Sum256(history)
+	log.History(len(c.History), replayed, hex.EncodeToString(digest[:]))
 }
 
 func (c *answerHTTPContext) validate(stores []string) (*AnswerContext, error) {

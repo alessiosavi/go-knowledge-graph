@@ -43,11 +43,12 @@ func (s *Server) StreamHandler() http.Handler {
 // request-context cancellation. Mount it behind the REST bearer policy like
 // the MCP endpoint; a disabled agent answers 501 before any SSE byte.
 func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r, log := s.startHTTPAsk(w, r, route)
+	return http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
+		r, log := s.startHTTPAsk(response, r, route)
+		w := &askHTTPWriter{ResponseWriter: response, kind: "create", delivery: "json"}
 		askErr := errAskRejected
 		finishLog := func(err error) {
-			log.Finish(r.Context(), err)
+			w.finish(r.Context(), log, err)
 		}
 		finish := finishLog
 		defer func() { finish(askErr) }()
@@ -87,6 +88,7 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 		}
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
+		w.delivery = "sse"
 		rc := http.NewResponseController(w)
 		flush := func(writeErr error) error {
 			if writeErr == nil {
@@ -176,6 +178,7 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 						if res.err != nil {
 							slog.Warn("agent: ask stream failed", "err", res.err)
 							kind, detail := classifyStreamError(res.err)
+							w.failureClass = kind
 							if askErr = writeEvent("error", errorBody{Error: kind, Detail: detail}); askErr == nil {
 								askErr = res.err
 							}

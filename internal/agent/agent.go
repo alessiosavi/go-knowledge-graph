@@ -341,12 +341,19 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
+	var response *responseRunState
+	if answer != nil {
+		response = answer.responses
+	}
+	ctx, usage := withAskUsage(ctx, response)
+	if usage != nil {
+		defer usage.log(obs.AgentAsk(ctx))
+	}
 	turn := s.chatRequest(ask.Generation, nil)
 	turn.Tools, turn.ToolChoice = modelTools[answer != nil], "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
 	finalPrompt := planFinalPrompt
-	var response *responseRunState
 	var responsesPrompt responsePrompt
 	if answer == nil {
 		plain = buildPlainAskPrompts(ctx, s.cfg, ask)
@@ -358,7 +365,6 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 		}
 	} else {
-		response = answer.responses
 		if response == nil {
 			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
 		} else if turn, responsesPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
@@ -459,9 +465,6 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 	reply, err := s.llm.chat(ctx, req)
 	if err == nil && response != nil {
 		s.llm.observePromptTokens(reply)
-		if response.usage != nil {
-			response.usage.observe(reply)
-		}
 	}
 	return reply, err
 }

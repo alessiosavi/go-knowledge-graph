@@ -57,7 +57,8 @@ func unattestedResponseCaller(r *http.Request) bool {
 }
 
 func rejectUnattestedResponseCaller(w http.ResponseWriter) error {
-	writeJSON(w, http.StatusForbidden, map[string]string{"error": "caller_unattested"})
+	const kind = "caller_unattested"
+	writeClassifiedError(w, http.StatusForbidden, kind, map[string]string{"error": kind})
 	return errAskRejected
 }
 
@@ -104,10 +105,15 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 }
 
 func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, result answerHTTPResult, run responseRunState, includes map[string]bool, started time.Time) error {
-	askID := obs.AgentAsk(ctx).ID
+	log := obs.AgentAsk(ctx)
+	askID := log.ID
+	write := func(body any) error {
+		logAnswerProjection(log, result.answer, includes["alternatives"])
+		return writeJSON(w, http.StatusOK, body)
+	}
 	c := run.conversation
 	if c == nil {
-		return writeJSON(w, http.StatusOK, projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
+		return write(projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
 			result.requested, result.resolved, includes, run))
 	}
 	if c.checkpoint != nil && responseStatus(result.answer) == "failed" {
@@ -134,7 +140,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 		}
 		switch {
 		case err == nil:
-			return writeJSON(w, http.StatusOK, projection)
+			return write(projection)
 		case !errors.Is(err, conversation.ErrCapacity):
 			return writeConversationError(w, ctx, err)
 		}
@@ -152,7 +158,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 	}
 	out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, includes, run)
 	out.PreviousID = req.previousID
-	return writeJSON(w, http.StatusOK, out)
+	return write(out)
 }
 
 func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult, c *responseConversation, rendered json.RawMessage, output, askID string, started time.Time) conversation.ResponseRecord {
@@ -183,7 +189,7 @@ func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult
 }
 
 func (s *Server) GetResponseHandler() http.Handler {
-	return s.responseStateHandler(func(w http.ResponseWriter, r *http.Request) error {
+	return s.responseStateHandler("get", func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Cache-Control", "no-store")
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		var fields []string
@@ -220,12 +226,13 @@ func (s *Server) GetResponseHandler() http.Handler {
 		if err != nil {
 			return writeConversationError(w, ctx, err)
 		}
+		logStoredResponseProjection(obs.AgentAsk(ctx), record.Rendered, includes["alternatives"])
 		return writeJSON(w, http.StatusOK, out)
 	})
 }
 
 func (s *Server) DeleteResponseHandler() http.Handler {
-	return s.responseStateHandler(func(w http.ResponseWriter, r *http.Request) error {
+	return s.responseStateHandler("delete", func(w http.ResponseWriter, r *http.Request) error {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return invalidResponseQuery(w)
@@ -252,8 +259,8 @@ func (s *Server) DeleteResponseHandler() http.Handler {
 	})
 }
 
-func (s *Server) responseStateHandler(serve func(http.ResponseWriter, *http.Request) error) http.Handler {
-	return s.loggedHTTPAsk(obs.AgentRouteResponses, func(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) responseStateHandler(kind string, serve func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return s.loggedHTTPAsk(obs.AgentRouteResponses, kind, func(w *askHTTPWriter, r *http.Request) error {
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
 			return errAskRejected

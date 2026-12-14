@@ -55,9 +55,13 @@ valid integers 1–32). For structured answers over HTTP, set
 valid integers 1–10) to cap product cards. Callers can lower that limit with
 `max_products`. See [structured answers](../USAGE.md#structured-answers).
 
-Each ask writes one `agent ask` log record and one `agent tool call` record
-per tool call, keyed by the `X-Gkg-Ask-Id` response header. `GKG_AGENT_LOG`
-selects `calls` (default), `full` (adds tool results) or `off`. See
+With `GKG_AGENT_LOG=calls` (default) or `full`, each dispatched MCP `ask`
+writes one `agent ask` log record and one `agent tool call` record per tool
+call. HTTP agent endpoints also write a summary for requests that reach the
+handler, including disabled-agent and unsupported-`Accept` errors. HTTP 401
+responses and request bodies that fail decoding produce no `agent ask` record.
+For HTTP endpoints, `X-Gkg-Ask-Id` correlates the response with its log records.
+Use `full` to add tool results or `off` to disable agent records. See
 [agent request logs](../USAGE.md#agent-request-logs).
 
 Inside `ask`, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product

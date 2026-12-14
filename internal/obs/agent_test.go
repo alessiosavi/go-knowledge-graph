@@ -1,14 +1,97 @@
 package obs
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
+
+func TestAgentAskLogRedactsSummaryURLs(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	var output bytes.Buffer
+	slog.SetDefault(LogTo(&output))
+	var cfg config.Config
+	cfg.Agent.Log = config.AgentLogCalls
+	ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
+	ask.Question("Read https://fixture.invalid/?key=question-token&sku=42", "catalog")
+	ask.Projection([]string{"shop.example:https://fixture.invalid/item", "fixture.invalid:part@2", "fixture.invalid:item"},
+		[]string{"shop.example:https://fixture.invalid/item?api_key=alternative-token", "fixture.invalid:part?2"}, 0,
+		[]string{"See <https://fixture.invalid/?access_token=warning-token>.",
+			"[See https://[2001:db8::1]/?KEY=ipv6-token]—100% free."})
+	ask.Finish(ctx, nil)
+
+	var line struct {
+		Question     string   `json:"question"`
+		Cards        []string `json:"cards"`
+		Alternatives []string `json:"alternatives"`
+		Warnings     []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if line.Question != "Read https://fixture.invalid/?key=REDACTED&sku=42" {
+		t.Errorf("question = %q", line.Question)
+	}
+	if !slices.Equal(line.Cards, []string{"[redacted-id]", "[redacted-id]", "fixture.invalid:item"}) {
+		t.Errorf("cards = %v", line.Cards)
+	}
+	if !slices.Equal(line.Alternatives, []string{"[redacted-id]", "[redacted-id]"}) {
+		t.Errorf("alternatives = %v", line.Alternatives)
+	}
+	if !slices.Equal(line.Warnings, []string{"See <https://fixture.invalid/?access_token=REDACTED>.",
+		"[See https://[2001:db8::1]/?KEY=REDACTED]—100% free."}) {
+		t.Errorf("warnings = %v", line.Warnings)
+	}
+}
+
+func TestAgentAskLogProductIDAllowlist(t *testing.T) {
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	var output bytes.Buffer
+	slog.SetDefault(LogTo(&output))
+	var cfg config.Config
+	cfg.Agent.Log = config.AgentLogCalls
+
+	const redacted = "[redacted-id]"
+	graphID := "0123456789abcdef0123456789abcdef"
+	maxID := "a1.b-store.example:" + strings.Repeat("A0._-", 25) + "a0_"
+	ids := []string{
+		graphID, "9.test:1", maxID,
+		strings.ToUpper(graphID), graphID[1:], graphID + "f", "bare-sku",
+		"Shop.example:1", "shop:1", "shop.x:1", ".shop.example:1", "shop.example:",
+		"shop.example:bad/id", "shop.example:bad%2Fid", "shop.example:bad:id", "shop.example:é",
+		"shop.example:1\n", maxID + "x", "shop.example:data:text/plain,fixture-payload",
+	}
+	want := []string{graphID, "9.test:1", maxID}
+	for range ids[len(want):] {
+		want = append(want, redacted)
+	}
+	ctx, ask := StartAgentAsk(t.Context(), cfg, AgentRouteAsk)
+	ask.ContextProducts(ids)
+	ask.Projection(ids, ids, 0, nil)
+	ask.Finish(ctx, nil)
+
+	var line map[string]json.RawMessage
+	if err := json.Unmarshal(output.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"context_product_ids", "cards", "alternatives"} {
+		var got []string
+		if err := json.Unmarshal(line[field], &got); err != nil {
+			t.Fatalf("decode %s: %v", field, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", field, got, want)
+		}
+	}
+}
 
 type agentLogSize struct{ lines, appBytes, dockerBytes int }
 
