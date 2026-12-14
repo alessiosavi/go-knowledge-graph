@@ -385,6 +385,7 @@ func (c *client) chat(ctx context.Context, req chatRequest) (chatReply, error) {
 			}
 		}
 		if err == nil {
+			recordAskUsage(ctx, reply)
 			return reply, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -499,6 +500,8 @@ func (c *client) chatStream(ctx context.Context, req chatRequest, onDelta func(s
 			}
 		}
 		if err == nil {
+			reply.requestBytes = len(body)
+			recordAskUsage(ctx, reply)
 			return reply, nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -580,6 +583,7 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Usage json.RawMessage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -640,6 +644,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
+		usage        llmusage.TurnUsage
 		frames       int
 		assembled    int
 	)
@@ -663,7 +668,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				}
 				reply := chatReply{
 					Content: content.String(), ReasoningContent: reasoning.String(),
-					ExtraContent: validateExtra(extra), FinishReason: finishReason,
+					ExtraContent: validateExtra(extra), FinishReason: finishReason, usage: usage,
 				}
 				slices.SortStableFunc(calls, func(a, b streamCall) int { return cmp.Compare(a.index, b.index) })
 				for _, sc := range calls {
@@ -690,6 +695,9 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
+				}
+				if len(chunk.Usage) != 0 {
+					_ = usage.UnmarshalJSON(chunk.Usage)
 				}
 				if len(chunk.Choices) > 0 {
 					choice := chunk.Choices[0]

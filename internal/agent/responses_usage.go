@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"math"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 type responseRunState struct {
@@ -11,6 +13,7 @@ type responseRunState struct {
 	maxToolCalls     int
 	executed         int
 	providerCalls    int
+	replayedTurns    int
 	calls            []EvidenceItem
 	usage            *responseUsage
 	conversation     *responseConversation
@@ -29,6 +32,33 @@ type responseUsage struct {
 	Steps        int   `json:"steps"`
 	ToolCalls    int   `json:"tool_calls"`
 	Estimated    bool  `json:"estimated"`
+}
+
+type askUsageKey struct{}
+
+func withAskUsage(ctx context.Context, response *responseRunState) (context.Context, *responseUsage) {
+	var usage *responseUsage
+	if response != nil {
+		usage = response.usage
+	}
+	if usage == nil {
+		if !obs.AgentAsk(ctx).Enabled() {
+			return ctx, nil
+		}
+		usage = new(responseUsage)
+	}
+	return context.WithValue(ctx, askUsageKey{}, usage), usage
+}
+
+func recordAskUsage(ctx context.Context, reply chatReply) {
+	if usage, _ := ctx.Value(askUsageKey{}).(*responseUsage); usage != nil {
+		usage.observe(reply)
+	}
+}
+
+func (u *responseUsage) log(log *obs.AgentAskLog) {
+	log.Usage(int(min(u.InputTokens, math.MaxInt)), int(min(u.OutputTokens, math.MaxInt)),
+		int(min(u.TotalTokens, math.MaxInt)), u.Estimated)
 }
 
 func (u *responseUsage) observe(reply chatReply) {

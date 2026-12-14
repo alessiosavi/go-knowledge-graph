@@ -1,0 +1,1 @@
+{"cards":[],"context_product_ids":[],"delivery":"json","dropped_markers":0,"failure_class":"invalid_request","history_sha256":"","http_status":400,"kind":"create","msg":"agent ask","outcome":"error","replayed_turns":0,"route":"responses","supplied_history_turns":0,"usage":{"completion":0,"estimated":false,"prompt":0,"total":0},"warnings":[]}

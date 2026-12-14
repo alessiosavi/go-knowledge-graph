@@ -55,6 +55,22 @@ type AgentAskLog struct {
 	redact           func(string) string
 	credentials      []string
 	authorizations   map[string]struct{}
+
+	kind, failureClass, delivery string
+	httpStatus                   int
+	suppliedHistory, replayed    int
+	historySHA256                string
+	contextProducts              []string
+	cards, warnings              []string
+	droppedMarkers               int
+	usage                        agentAskUsage
+}
+
+type agentAskUsage struct {
+	Prompt     int  `json:"prompt"`
+	Completion int  `json:"completion"`
+	Total      int  `json:"total"`
+	Estimated  bool `json:"estimated"`
 }
 
 func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (context.Context, *AgentAskLog) {
@@ -62,6 +78,7 @@ func StartAgentAsk(ctx context.Context, cfg config.Config, route string) (contex
 	if logger := slog.Default(); cfg.Agent.Log != config.AgentLogOff && logger.Enabled(ctx, slog.LevelInfo) {
 		l.logger, l.full = logger, cfg.Agent.Log == config.AgentLogFull
 		l.start, l.route, l.model = time.Now(), route, cfg.Agent.Model
+		l.kind = "create"
 		if l.model == "" {
 			l.model = config.DefaultAgentModel
 		}
@@ -82,7 +99,7 @@ func NewConversationID() string { return newAgentID("conv_") }
 
 // Conversation attaches the Responses identity to this ask's log lines.
 func (l *AgentAskLog) Conversation(id, previousID string, caller ResponsePrincipal) {
-	if l.enabled() {
+	if l.Enabled() {
 		l.logger = l.logger.With("conversation_id", id, "previous_response_id", previousID,
 			"caller", l.redact(caller.Name), "caller_source", string(caller.Source))
 	}
@@ -93,7 +110,57 @@ func AgentAsk(ctx context.Context) *AgentAskLog {
 	return l
 }
 
-func (l *AgentAskLog) enabled() bool { return l != nil && l.logger != nil }
+func (l *AgentAskLog) Enabled() bool { return l != nil && l.logger != nil }
+
+func (l *AgentAskLog) Kind(kind string) {
+	if l.Enabled() {
+		l.kind = kind
+	}
+}
+
+func (l *AgentAskLog) HTTP(status int, failureClass string) {
+	if l.Enabled() {
+		l.httpStatus, l.failureClass = status, failureClass
+	}
+}
+
+func (l *AgentAskLog) Delivery(delivery string) {
+	if l.Enabled() {
+		l.delivery = delivery
+	}
+}
+
+func (l *AgentAskLog) History(supplied, replayed int, sha256 string) {
+	if l.Enabled() {
+		l.suppliedHistory, l.replayed, l.historySHA256 = supplied, replayed, sha256
+	}
+}
+
+func (l *AgentAskLog) ContextProducts(ids []string) {
+	if l.Enabled() {
+		l.contextProducts = ids
+	}
+}
+
+func (l *AgentAskLog) Projection(cards []string, droppedMarkers int, warnings []string) {
+	if l.Enabled() {
+		l.cards, l.droppedMarkers, l.warnings = cards, droppedMarkers, warnings
+	}
+}
+
+func (l *AgentAskLog) Usage(prompt, completion, total int, estimated bool) {
+	if l.Enabled() {
+		l.usage = agentAskUsage{Prompt: prompt, Completion: completion, Total: total, Estimated: estimated}
+	}
+}
+
+func (l *AgentAskLog) redactStrings(values []string) []string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = l.redact(value)
+	}
+	return out
+}
 
 func configuredAgentLogCredentials(cfg config.Config) []string {
 	secrets := []string{
@@ -151,7 +218,7 @@ func agentLogRedactor(secrets ...string) func(string) string {
 }
 
 func (l *AgentAskLog) RememberAuthorization(value string) {
-	if !l.enabled() {
+	if !l.Enabled() {
 		return
 	}
 	if _, seen := l.authorizations[value]; seen {
@@ -167,7 +234,7 @@ func (l *AgentAskLog) RememberAuthorization(value string) {
 
 // Instructions attaches the caller instruction metadata to ask logs.
 func (l *AgentAskLog) Instructions(mode, instructions string) {
-	if !l.enabled() || instructions == "" {
+	if !l.Enabled() || instructions == "" {
 		return
 	}
 	digest := sha256.Sum256([]byte(instructions))
@@ -176,7 +243,7 @@ func (l *AgentAskLog) Instructions(mode, instructions string) {
 }
 
 func (l *AgentAskLog) Question(question, domain string) {
-	if l.enabled() {
+	if l.Enabled() {
 		l.question, l.domain = question, domain
 	}
 }
@@ -184,7 +251,7 @@ func (l *AgentAskLog) Question(question, domain string) {
 // NextStep counts tool-requesting model turns, including a fallback plan.
 // A zero limit leaves the budget state alone for calls on a tools-less turn.
 func (l *AgentAskLog) NextStep(maxSteps int) int {
-	if !l.enabled() {
+	if !l.Enabled() {
 		return 0
 	}
 	l.steps++
@@ -195,14 +262,14 @@ func (l *AgentAskLog) NextStep(maxSteps int) int {
 }
 
 func (l *AgentAskLog) ReachContextBudget() {
-	if l.enabled() {
+	if l.Enabled() {
 		l.contextBudget = true
 	}
 }
 
 // CompactionWindow logs a summarizer turn under its continuation's ask ID.
 func (l *AgentAskLog) CompactionWindow(ctx context.Context, window int, duration time.Duration, summary string, err error) {
-	if !l.enabled() {
+	if !l.Enabled() {
 		return
 	}
 	attrs := []slog.Attr{
@@ -231,7 +298,7 @@ type AgentToolCall struct {
 }
 
 func (l *AgentAskLog) ToolCall(ctx context.Context, call AgentToolCall) {
-	if !l.enabled() {
+	if !l.Enabled() {
 		return
 	}
 	l.calls++
@@ -265,7 +332,7 @@ func (l *AgentAskLog) ToolCall(ctx context.Context, call AgentToolCall) {
 }
 
 func (l *AgentAskLog) Answer(text, outcome string) {
-	if l.enabled() {
+	if l.Enabled() {
 		l.answer, l.outcome = text, outcome
 	}
 }
@@ -273,7 +340,7 @@ func (l *AgentAskLog) Answer(text, outcome string) {
 // UseAskerResult supplies the public result when an Asker did not record a
 // raw model reply through the agent loop.
 func (l *AgentAskLog) UseAskerResult(text string, steps int) {
-	if !l.enabled() || l.outcome != "" {
+	if !l.Enabled() || l.outcome != "" {
 		return
 	}
 	l.steps = max(l.steps, steps)
@@ -284,7 +351,7 @@ func (l *AgentAskLog) UseAskerResult(text string, steps int) {
 }
 
 func (l *AgentAskLog) Finish(ctx context.Context, err error) {
-	if !l.enabled() {
+	if !l.Enabled() {
 		return
 	}
 	// An SSE handler can return before its worker logs the failed delivery.
@@ -322,5 +389,17 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"step_budget_reached", l.stepBudget,
 		"context_budget_reached", l.contextBudget,
 		"outcome", outcome,
+		"kind", l.kind,
+		"http_status", l.httpStatus,
+		"failure_class", l.redact(l.failureClass),
+		"delivery", l.delivery,
+		"supplied_history_turns", l.suppliedHistory,
+		"replayed_turns", l.replayed,
+		"history_sha256", l.historySHA256,
+		"context_product_ids", l.redactStrings(l.contextProducts),
+		"cards", l.redactStrings(l.cards),
+		"dropped_markers", l.droppedMarkers,
+		"warnings", l.redactStrings(l.warnings),
+		"usage", l.usage,
 		"duration_ms", time.Since(l.start).Milliseconds())
 }

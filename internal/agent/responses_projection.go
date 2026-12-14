@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 )
 
 var responseIncludeFields = []string{
@@ -96,6 +97,42 @@ func responseStatus(answer AnswerResponse) string {
 	}
 	return "failed"
 }
+
+func logAnswerProjection(log *obs.AgentAskLog, answer AnswerResponse) {
+	if !log.Enabled() {
+		return
+	}
+	cards := make([]string, 0, len(answer.Products))
+	for _, product := range answer.Products {
+		cards = append(cards, product.ProductID)
+	}
+	log.Projection(cards, answer.Dropped.markerCount(), answer.Warnings)
+}
+
+func logStoredResponseProjection(log *obs.AgentAskLog, rendered json.RawMessage) {
+	if !log.Enabled() {
+		return
+	}
+	// Read the full stored projection so the log has the marker count even
+	// when the client did not request the optional dropped field.
+	var metadata struct {
+		Products []struct {
+			ProductID string `json:"product_id"`
+		} `json:"products"`
+		Dropped  answerDropped `json:"dropped"`
+		Warnings []string      `json:"warnings"`
+	}
+	if err := json.Unmarshal(rendered, &metadata); err != nil {
+		return
+	}
+	cards := make([]string, 0, len(metadata.Products))
+	for _, product := range metadata.Products {
+		cards = append(cards, product.ProductID)
+	}
+	log.Projection(cards, metadata.Dropped.markerCount(), metadata.Warnings)
+}
+
+func (d answerDropped) markerCount() int { return d.NotReturned + d.NotFound }
 
 func projectResponse(answer AnswerResponse, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
 	out := responseResult{

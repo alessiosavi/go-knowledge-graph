@@ -27,10 +27,51 @@ func (s *Server) startHTTPAsk(w http.ResponseWriter, r *http.Request, route stri
 	return r.WithContext(ctx), log
 }
 
-func (s *Server) loggedHTTPAsk(route string, serve func(http.ResponseWriter, *http.Request) error) http.Handler {
+type askHTTPWriter struct {
+	http.ResponseWriter
+	kind, delivery, failureClass string
+	status                       int
+	decoded                      bool
+}
+
+func (w *askHTTPWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *askHTTPWriter) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, err error) {
+	if w.kind == "create" && !w.decoded {
+		return
+	}
+	failure := w.failureClass
+	switch {
+	case errors.Is(err, obs.ErrAgentClientWrite):
+		failure = "client_write_error"
+	case failure == "" && err != nil:
+		switch {
+		case errors.Is(err, context.Canceled):
+			failure = "canceled"
+		case w.delivery == "json" && w.status == http.StatusOK:
+			failure = "client_write_error"
+		default:
+			failure, _ = classifyStreamError(err)
+		}
+	}
+	log.Kind(w.kind)
+	log.HTTP(w.status, failure)
+	log.Delivery(w.delivery)
+	log.Finish(ctx, err)
+}
+
+func (s *Server) loggedHTTPAsk(route, kind string, serve func(*askHTTPWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, log := s.startHTTPAsk(w, r, route)
-		log.Finish(r.Context(), serve(w, r))
+		writer := &askHTTPWriter{ResponseWriter: w, kind: kind, delivery: "json"}
+		writer.finish(r.Context(), log, serve(writer, r))
 	})
 }
 
@@ -47,7 +88,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) error {
 }
 
 func writeError(w http.ResponseWriter, code int, kind, detail string) {
-	writeJSON(w, code, errorBody{Error: kind, Detail: detail})
+	writeClassifiedError(w, code, kind, errorBody{Error: kind, Detail: detail})
+}
+
+func writeClassifiedError(w http.ResponseWriter, code int, kind string, body any) {
+	if ask, ok := w.(*askHTTPWriter); ok {
+		ask.failureClass = kind
+	}
+	writeJSON(w, code, body)
 }
 
 // decodeAgentRequest reads the first JSON value for the ask handlers.
@@ -70,18 +118,18 @@ func writeAgentRequestDecodeError(w http.ResponseWriter, err error) {
 
 // decodeAskQuestion decodes and validates the ask request body, writing the
 // JSON error response itself when the request is unusable.
-func (s *Server) decodeAskQuestion(w http.ResponseWriter, r *http.Request) (AskRequest, bool) {
+func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, bool) {
 	var body struct {
 		AskRequest
 		Instructions     json.RawMessage `json:"instructions"`
 		InstructionsMode json.RawMessage `json:"instructions_mode"`
 	}
-	ok := decodeAgentRequest(w, r, &body)
-	log := obs.AgentAsk(r.Context())
-	log.Question(body.Question, body.Domain)
-	if !ok {
+	if !decodeAgentRequest(w, r, &body) {
 		return AskRequest{}, false
 	}
+	w.decoded = true
+	log := obs.AgentAsk(r.Context())
+	log.Question(body.Question, body.Domain)
 	req, err := normalizeAskQuestion(body.AskRequest, s.generationCapabilities())
 	if err == nil {
 		err = s.decodeAskInstructions(&req, body.Instructions, body.InstructionsMode)
@@ -151,7 +199,7 @@ func normalizeAskQuestion(req AskRequest, caps generationCapabilities) (AskReque
 // the REST bearer policy (like /mcp). While the agent is disabled the
 // endpoint answers 501.
 func (s *Server) AskHandler() http.Handler {
-	jsonHandler := s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, r *http.Request) error {
+	jsonHandler := s.loggedHTTPAsk(obs.AgentRouteAsk, "create", func(w *askHTTPWriter, r *http.Request) error {
 		if !s.cfg.Agent.Enabled {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return errAskRejected
@@ -177,7 +225,7 @@ func (s *Server) AskHandler() http.Handler {
 		return writeJSON(w, http.StatusOK, resp)
 	})
 	streamHandler := s.streamHandler(obs.AgentRouteAsk, true)
-	reject := s.loggedHTTPAsk(obs.AgentRouteAsk, func(w http.ResponseWriter, _ *http.Request) error {
+	reject := s.loggedHTTPAsk(obs.AgentRouteAsk, "create", func(w *askHTTPWriter, _ *http.Request) error {
 		writeError(w, http.StatusNotAcceptable, "not_acceptable", "supported response types are application/json and text/event-stream")
 		return errAskRejected
 	})

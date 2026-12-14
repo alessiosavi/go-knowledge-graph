@@ -176,6 +176,7 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 	} else if err != nil {
 		return responsePrompt{}, err
 	}
+	answer.responses.replayedTurns = len(in.reference.replayedTurns)
 	aliases := make(map[string]bool)
 	for _, product := range in.reference.products {
 		for _, alias := range product.requestedAliases {
