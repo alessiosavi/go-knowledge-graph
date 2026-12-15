@@ -106,19 +106,22 @@ manifest_inputs() {
 write_ledgers() {
   local arm genesis
   for arm in base candidate; do
+    if jq -e --arg arm "$arm" '.ledger_genesis[$arm] != null' "$record" >/dev/null; then continue; fi
+    jq -e '.attempts | length == 0' "$record" >/dev/null || return 1
     jq -c --arg arm "$arm" --arg t "$(now)" --argjson cap "$arm_cap" '
       .[$arm] | {ledger:"gkg-g1t2",provider:"DS",model,cap_usd:$cap,price_in_per_mtok,price_out_per_mtok,
         output_ceiling_tokens,ceiling_source,created:$t}
-    ' "$work/budget.json" >"$run/ledgers/$arm.jsonl"
-    genesis=$(digest "$run/ledgers/$arm.jsonl")
-    update_run --arg arm "$arm" --arg genesis "$genesis" '.ledger_genesis[$arm]=$genesis'
+    ' "$work/budget.json" >"$run/.ledger" || return 1
+    genesis=$(digest "$run/.ledger") || return 1
+    mv -f -- "$run/.ledger" "$run/ledgers/$arm.jsonl" || return 1
+    update_run --arg arm "$arm" --arg genesis "$genesis" '.ledger_genesis[$arm]=$genesis' || return 1
   done
 }
 
 # Replay the arm ledger's accounting rows. Settles without usage retain their
 # reservation. An unclosed allotment commits at least its full face value.
 ledger_summary() {
-  local arm=$1 invocation=$2 ledger="$run/ledgers/$1.jsonl" genesis
+  local arm=$1 invocation=$2 ledger=${3:-"$run/ledgers/$1.jsonl"} genesis
   genesis=$(jq -er --arg arm "$arm" '.ledger_genesis[$arm]' "$record") || return 1
   [[ $(head -n 1 "$ledger" | sha256sum | cut -d' ' -f1) == "$genesis" ]] || return 1
   [[ $(tail -c 1 "$ledger" | od -An -tu1 | tr -d '[:space:]') == 10 ]] || return 1
@@ -153,6 +156,41 @@ ledger_summary() {
         ([.reservations[].cost]|add // 0) as $spent |
         if .closed then $spent else ([$spent,.allot]|max) end]|add // 0)}
   ' "$ledger"
+}
+
+receipt_ledger_problem() {
+  local check_close=$1 receipt fields arm invocation status bytes hash ledger actual summary pinned
+  for receipt in "$run"/receipts/*.json; do
+    [[ -e $receipt ]] || continue
+    fields=$(jq -er '
+      select((.arm=="base" or .arm=="candidate") and (.invocation_id|type=="string") and
+             (.exit_status|type=="number")) |
+      [.arm,.invocation_id,.exit_status,(.ledger_prefix_bytes // "-"),(.ledger_prefix_sha256 // "-")] | @tsv
+    ' "$receipt") || { printf 'invalid_ledger\n'; return; }
+    IFS=$'\t' read -r arm invocation status bytes hash <<<"$fields"
+    ledger="$run/ledgers/$arm.jsonl"
+    pinned=no
+    if [[ $bytes =~ ^[1-9][0-9]*$ && $hash =~ ^[0-9a-f]{64}$ ]]; then
+      if ! head -c "$bytes" "$ledger" >"$work/ledger-prefix" || ! actual=$(digest "$work/ledger-prefix") ||
+        [[ $actual != "$hash" ]]; then
+        printf 'ledger_rollback\n'
+        return
+      fi
+      ledger="$work/ledger-prefix"
+      pinned=yes
+    fi
+    if [[ $check_close == yes && $status == 0 ]]; then
+      if ! summary=$(ledger_summary "$arm" "$invocation" "$ledger") || ! jq -e '.closed' <<<"$summary" >/dev/null; then
+        printf 'invalid_ledger\n'
+        return
+      fi
+    fi
+    # Legacy receipts cannot establish that the ledger retained all commitments.
+    if [[ $pinned == no ]]; then
+      printf 'ledger_rollback\n'
+      return
+    fi
+  done
 }
 
 next_allotment() {
@@ -191,25 +229,63 @@ bind_mount() {
 }
 
 prepare_candidate_binds() {
-  local src dest prepared="$work/candidate.mounts" parent mountpoint
+  local src dest parent mountpoint before after
+  : >"$work/candidate.mounts"
   while IFS=$'\t' read -r src dest; do
-    if [[ $src == "$root/labels" && $dest == /labels ]]; then
-      src="$checkout/labels"
-    fi
     if [[ -n $vocab_hash && $vocab_dest == "$dest/"* ]]; then
       # The nested file mount needs a mountpoint inside the read-only parent.
       # Prepare it in a copy of the config directory on the box.
       parent="$work/vocab-parent"
+      before=$(bind_tree_digest "$src") || finish config_changed
       mkdir -- "$parent"
-      cp -a -- "$src/." "$parent/"
+      cp -a -- "$src/." "$parent/" || finish config_changed
+      after=$(bind_tree_digest "$src") || finish config_changed
+      [[ $before == "$after" ]] || finish config_changed
       mountpoint=$(realpath -m -- "$parent/${vocab_dest#"$dest/"}")
       [[ $mountpoint == "$parent/"* ]] || finish invalid_vocabulary_mountpoint
       mkdir -p -- "$(dirname -- "$mountpoint")"
       [[ ! -e $mountpoint || -f $mountpoint ]] || finish invalid_vocabulary_mountpoint
-      touch -- "$mountpoint"
+      [[ -e $mountpoint ]] || touch -- "$mountpoint"
       src=$parent
     fi
-    printf '%s\t%s\n' "$src" "$dest" >>"$prepared"
+    printf '%s\t%s\n' "$src" "$dest" >>"$work/candidate.mounts"
   done <"$work/candidate.binds"
-  mv -- "$prepared" "$work/candidate.binds"
+}
+
+# Stable across scratch directories and independent of mtime and traversal order.
+# Bind symlink text and walk the files actually present under each source.
+bind_tree_digest() {
+  (
+    cd -- "$1" || exit 1
+    find -P . -print0 | sort -z | while IFS= read -r -d '' entry; do
+      printf '%s\0' "$entry" || exit 1
+      if [[ -L $entry ]]; then
+        printf 'link\0' && readlink -- "$entry" && printf '\0' || exit 1
+      elif [[ -d $entry || -f $entry ]]; then
+        stat -c '%F:%a:%u:%g' -- "$entry" || exit 1
+        if [[ -f $entry ]]; then digest "$entry" || exit 1; fi
+      else
+        exit 1
+      fi
+    done
+  ) | sha256sum | cut -d' ' -f1
+}
+
+config_bind_digest() {
+  local arm=$1 list src dest hash
+  # Include the source as well as the mounted copy when preparing a vocabulary
+  # mountpoint. Changes to either tree invalidate the same arm binding.
+  for list in binds mounts; do
+    if [[ $list == mounts ]] && cmp -s -- "$work/$arm.binds" "$work/$arm.mounts"; then continue; fi
+    while IFS=$'\t' read -r src dest; do
+      hash=$(bind_tree_digest "$src") || return 1
+      printf '%s\0%s\0%s\0' "$list" "$dest" "$hash" || return 1
+    done <"$work/$arm.$list" || return 1
+  done | sha256sum | cut -d' ' -f1
+}
+
+verify_config_binds() {
+  local base current_candidate
+  base=$(config_bind_digest base) && current_candidate=$(config_bind_digest candidate) &&
+    [[ $base == "$base_binds_hash" && $current_candidate == "$candidate_binds_hash" ]]
 }

@@ -2341,19 +2341,49 @@ values. The runner selects the journald file using the box logging mode.
 
 Optionally pass `--vocabulary "$VOCABULARY"`. The runner stages the file by
 SHA-256 and mounts it read-only at `<vocabulary-dir>/<domain>.json` in the
-candidate container. Check the SHA-256 of the installed file against the
-PASS report before restarting a deployment that uses it.
+candidate container. An empty or unset `GKG_VOCABULARY_DIR` uses
+`/etc/gkg/data/vocabulary` in the gate container. Set the directory
+explicitly in the target env to enable vocabulary in the deployed service.
+Check the SHA-256 of the installed file against the PASS report before
+restarting a deployment that uses it.
 
 Private run artifacts live under `/var/lib/gkg-gate/runs/<run-id>/`. After
 an interruption, keep the write fence and repeat the command with the
 same inputs and `--resume <run-id>` in place of any `--run-id`. A
 relaunch uses the same invocation ID, keeps the complete output prefix
-and records discarded trailing bytes. The runner refuses changed pinned
-inputs. A ledger stop, ambiguous interruption or exhausted retry budget
-ends the run as `INCOMPLETE`. After the run ends, read both reports under
+and records discarded trailing bytes. Setup can rebuild the candidate
+image before the first launch. If the run finalized before publication,
+`--resume` can publish its report without launching another invocation.
+The runner checks both arms' read-only config source trees when resuming
+evaluations and before launches. Receipts bind the byte length and SHA-256
+of the ledger prefix seen at completion. Legacy receipts without this
+evidence require a fresh authorized run. A changed config tree, missing
+successful ledger close, rolled-back prefix, ledger stop, ambiguous
+interruption or exhausted retry budget ends the run as `INCOMPLETE`.
+After the run ends, read both reports under
 `/var/lib/gkg-gate/reports/<run-id>/`. Use the offline commands below for
 labelling and re-scoring. The deploy procedure requires a `PASS` report
 for the candidate SHA and rendered target configuration.
+
+From the candidate checkout at the deploy path, run this Bash command
+with the same target env, Compose project, logging mode and optional Make
+settings as `make up` or `make up-cached`. Compare the first field with
+`meta.candidate.rendered_config_sha256` in `report.json`.
+
+```bash
+set -o pipefail
+make --no-print-directory -f Makefile -f - gate-compose-config \
+  "ENV_FILE=$TARGET_ENV" "PROJECT=$COMPOSE_PROJECT" "LIGHT=${LIGHT:-0}" \
+  "COMPOSE_EXTRA=${COMPOSE_EXTRA:-}" "LOGGING_MODE_FILE=${LOGGING_MODE_FILE:-/opt/gkg/logging.mode}" \
+  <<'MAKE' | jq -ceS '.services.gkg | objects' | sha256sum
+gate-compose-config:
+	@$(COMPOSE) config --format json
+MAKE
+```
+
+The digest covers the sorted JSON for the rendered `gkg` service.
+`bindings.config_bind_sha256` in `run.json` and `config_bind_sha256` in
+each receipt identify the read-only config trees used for that arm.
 
 ### Score a frozen answer gate offline
 

@@ -91,7 +91,12 @@ publish() {
   [[ $(digest "$manifest") == "$manifest_hash" ]] || fail 'manifest digest changed before scoring'
   mkdir -p -- "$gate_root/reports"
   [[ ! -e $published ]] || fail 'run report already published'
-  local stage result
+  local stage result problem
+  problem=$(receipt_ledger_problem yes)
+  if [[ -n $problem ]]; then
+    update_run --arg error "$problem" '.terminal_failure=$error'
+  fi
+  problem=$(jq -r '.terminal_failure // ""' "$record")
   stage=$(mktemp -d "$gate_root/reports/.report-$run_id.XXXXXXXX") || fail 'cannot prepare report directory'
   if ! result=$("$scorer" eval-gate score --manifest "$manifest" --run "$run" --out "$stage") ||
     [[ ! -s $stage/report.json || ! -s $stage/report.md ]]; then
@@ -103,11 +108,11 @@ publish() {
     "$stage/report.json" >/dev/null || fail 'invalid scorer verdict'
   mv -- "$stage" "$published"
   printf '%s\n' "$result"
+  if [[ -n $problem ]]; then fail "$problem"; fi
 }
 
 if [[ -n $resume ]]; then
   [[ -f $record ]] || fail 'resume run not found'
-  jq -e '.terminal_failure == null' "$record" >/dev/null || fail 'terminal run cannot resume'
   jq -e --arg id "$run_id" --arg sha "$candidate" --arg cap "$cap" --arg manifest "$manifest_hash" --arg budget "$budget_hash" '
     .version==1 and .run_id==$id and .candidate_sha==$sha and .authorized_cap==$cap and
     .manifest_sha256==$manifest and .budget_sha256==$budget
@@ -146,6 +151,9 @@ if [[ -n $resume ]] && jq -e '.finalized' "$record" >/dev/null; then
   publish
   exit 0
 fi
+if [[ -n $resume ]]; then
+  jq -e '.terminal_failure == null' "$record" >/dev/null || fail 'terminal run cannot resume'
+fi
 
 # The live Compose project is found without loading its dotenv file.
 docker ps --filter label=com.docker.compose.service=gkg --format '{{.ID}}' >"$work/live"
@@ -170,10 +178,12 @@ awk '/^GKG_API_KEY=./ {print "Authorization: Bearer " substr($0,13); found=1} EN
   "$work/base.env" >"$work/header" || fail 'live service bearer unavailable'
 base_env_hash=$(digest "$work/base.env")
 
+phase=start
 if [[ -z $resume ]]; then
   mkdir -p -- "$gate_root/runs"
-  mkdir -m 0700 -- "$run" || fail 'run directory already exists'
-  mkdir -- "$run/outputs" "$run/receipts" "$run/ledgers"
+  [[ ! -e $run ]] || fail 'run directory already exists'
+  setup=$(mktemp -d "$gate_root/runs/.run-$run_id.XXXXXXXX")
+  mkdir -- "$setup/outputs" "$setup/receipts" "$setup/ledgers"
   jq -n --arg id "$run_id" --arg base "$base_sha" --arg sha "$candidate" --arg cap "$cap" \
     --argjson usd "$cap" --arg domain "$domain" --arg vocab "$vocab_hash" \
     --arg budget "$budget_hash" --arg manifest "$manifest_hash" '
@@ -181,11 +191,11 @@ if [[ -z $resume ]]; then
      budget_sha256:$budget,manifest_sha256:$manifest,finalized:false,terminal_failure:null,phases:[],
      attempts:[],relaunches:[],ledger_genesis:{},
      vocabulary:(if $vocab=="" then {} else {($domain):$vocab} end)}
-  ' >"$run/.run.json"
-  mv -- "$run/.run.json" "$record"
-  phase=start
+  ' >"$setup/run.json"
+  mv -- "$setup" "$run"
 else
-  phase=resume
+  jq -e --arg sha "$base_sha" '.base_sha==$sha' "$record" >/dev/null || fail 'deployed base SHA changed'
+  if jq -e '.phases | length > 0' "$record" >/dev/null; then phase=resume; fi
 fi
 printf 'gkg-gate: run %s\n' "$run_id" >&3
 
@@ -204,11 +214,13 @@ finish() {
     if $evidence != null then .phases += [$evidence] else . end |
     .finalized=true | .terminal_failure=(if $error=="" then null else $error end)'
   publish
-  if [[ -n $problem ]]; then
-    fail "$problem"
-  fi
+  exit 0
 }
 
+if [[ -n $resume ]]; then
+  problem=$(receipt_ledger_problem yes)
+  if [[ -n $problem ]]; then finish "$problem"; fi
+fi
 evidence=$(collect_probe "$phase") || finish probe_failed
 update_run --argjson evidence "$evidence" '.phases += [$evidence]'
 problem=$(probe_problem "$evidence")
@@ -227,61 +239,83 @@ journal_override=$(/bin/sh "$script_dir/logging-mode.sh" "${LOGGING_MODE_FILE:-$
   finish logging_mode_failed
 if [[ -n $journal_override ]]; then compose+=(-f "$checkout/$journal_override"); fi
 GKG_ENV_FILE="$candidate_env" "${compose[@]}" config --format json >"$work/compose.json" || finish compose_render_failed
-compose_hash=$(digest "$work/compose.json")
-jq -e '.services.gkg.environment | select(type=="object") |
+compose_hash=$(jq -ceS '.services.gkg | objects' "$work/compose.json" | sha256sum | cut -d' ' -f1) ||
+  finish compose_render_failed
+vocab_parent=
+if [[ -n $vocab_hash ]]; then
+  vocab_parent=$(jq -er '
+    .services.gkg.environment.GKG_VOCABULARY_DIR |
+    if .==null or .=="" then "/etc/gkg/data/vocabulary" else . end |
+    select(type=="string" and startswith("/") and (test("[\u0000-\u001f\",]")|not)) |
+    if .=="/" then . else sub("/$";"") |
+      select(split("/")[1:] | all(.[]; .!="" and .!="." and .!="..")) end
+  ' "$work/compose.json") || finish invalid_vocabulary_directory
+  vocab_dest="${vocab_parent%/}/$domain.json"
+fi
+jq -e --arg dir "$vocab_parent" '.services.gkg.environment | select(type=="object") |
+  if $dir=="" then . else .GKG_VOCABULARY_DIR=$dir end |
   to_entries | map(select(.value!=null) | .key+"="+(.value|tostring))' "$work/compose.json" |
   encode_env "$work/candidate.env" || finish candidate_env_invalid
 candidate_env_hash=$(digest "$work/candidate.env")
 
-if [[ -z $resume ]]; then
-  tag="gkg-gate:$candidate"
-  docker build --tag "$tag" --file "$checkout/deploy/Dockerfile.gkg" "$checkout" >/dev/null || finish candidate_build_failed
-else
-  tag=$(jq -er '.bindings.candidate_image' "$record") || finish missing_image_binding
-fi
-candidate_image=$(docker image inspect --format '{{.Id}}' "$tag") || finish candidate_image_missing
-[[ $candidate_image == sha256:* && $candidate_image != *$'\n'* ]] || finish invalid_candidate_image
-bindings=$(jq -nc --arg base_sha "$base_sha" --arg base_image "$base_image" --arg base_env "$base_env_hash" \
-  --arg candidate_image "$candidate_image" --arg candidate_env "$candidate_env_hash" \
-  --arg config "$compose_hash" --arg network "$network" '
-  {$base_sha,$base_image,$base_env,$candidate_image,$candidate_env,$config,$network}')
-if [[ -z $resume ]]; then
-  update_run --argjson bindings "$bindings" '.bindings=$bindings'
-  write_ledgers
-else
-  jq -e --argjson binding "$bindings" '.bindings==$binding' "$record" >/dev/null || fail 'resume launch evidence digest mismatch'
-fi
-
 jq -er '.[0].Mounts | .[] |
   select(.Type=="bind" and .RW==false and (.Destination=="/labels" or .Destination=="/etc/gkg/data")) |
   [.Source,.Destination]|@tsv' "$work/live.json" >"$work/base.binds" || finish missing_base_config_mounts
-jq -er '.services.gkg.volumes | .[] | select(.type=="bind" and .read_only==true) |
-  if .target=="/labels" or .target=="/etc/gkg/data" then [.source,.target]|@tsv
+jq -er --arg labels "$root/labels" --arg archived "$checkout/labels" '
+  .services.gkg.volumes | .[] | select(.type=="bind" and .read_only==true) |
+  if .target=="/labels" and .source==$labels then [$archived,.target]|@tsv
+  elif .target=="/labels" or .target=="/etc/gkg/data" then [.source,.target]|@tsv
   else error("unrecognized read-only config mount") end' "$work/compose.json" >"$work/candidate.binds" ||
   finish invalid_candidate_config_mounts
-if [[ -n $vocab_hash ]]; then
-  vocab_dest=$(jq -er '.services.gkg.environment.GKG_VOCABULARY_DIR |
-    if .==null or .=="" then "/etc/gkg/data/vocabulary" else . end |
-    select(type=="string" and startswith("/") and (split("/")|all(.[]; .!="." and .!="..")))' "$work/compose.json") ||
-    finish invalid_vocabulary_directory
-  vocab_dest="${vocab_dest%/}/$domain.json"
-fi
+cp -- "$work/base.binds" "$work/base.mounts"
 prepare_candidate_binds
+base_binds_hash=$(config_bind_digest base) || finish config_changed
+candidate_binds_hash=$(config_bind_digest candidate) || finish config_changed
+bindings=$(jq -nc --arg base_sha "$base_sha" --arg base_image "$base_image" --arg base_env "$base_env_hash" \
+  --arg candidate_env "$candidate_env_hash" --arg config "$compose_hash" --arg network "$network" \
+  --arg base "$base_binds_hash" --arg candidate "$candidate_binds_hash" '
+  {$base_sha,$base_image,$base_env,$candidate_env,$config,$network,config_bind_sha256:{$base,$candidate}}')
+if jq -e '.bindings == null' "$record" >/dev/null; then
+  update_run --argjson bindings "$bindings" '.bindings=$bindings'
+else
+  jq -e --argjson binding "$bindings" '.bindings.config_bind_sha256==$binding.config_bind_sha256' "$record" >/dev/null ||
+    finish config_changed
+  jq -e --argjson binding "$bindings" '(.bindings|del(.candidate_image))==$binding' "$record" >/dev/null ||
+    fail 'resume launch evidence digest mismatch'
+fi
+
+image_binding=$(jq -r '.bindings.candidate_image // ""' "$record")
+if [[ -n $image_binding ]] && candidate_image=$(docker image inspect --format '{{.Id}}' "$image_binding"); then
+  [[ $candidate_image == "$image_binding" ]] || finish invalid_candidate_image
+else
+  jq -e '.attempts | length == 0' "$record" >/dev/null || finish candidate_image_missing
+  tag="gkg-gate:$candidate"
+  docker build --tag "$tag" --file "$checkout/deploy/Dockerfile.gkg" "$checkout" >/dev/null || finish candidate_build_failed
+  candidate_image=$(docker image inspect --format '{{.Id}}' "$tag") || finish candidate_image_missing
+  [[ $candidate_image == sha256:* && $candidate_image != *$'\n'* ]] || finish invalid_candidate_image
+  update_run --arg image "$candidate_image" '.bindings.candidate_image=$image'
+fi
+write_ledgers || finish invalid_ledger
 
 record_receipt() {
-  local status=$1 item=$2 summary=$3 ended output_hash rows
+  local status=$1 item=$2 summary=$3 snapshot=$4 ended output_hash rows bytes hash
   ended=$(now)
   output_hash=$(digest "$output")
   rows=$(wc -l <"$output" | tr -d '[:space:]')
+  bytes=$(wc -c <"$snapshot" | tr -d '[:space:]')
+  hash=$(digest "$snapshot")
   jq -n --argjson item "$item" --argjson status "$status" --arg end "$ended" \
     --arg run "$run_id" --arg git "$git_sha" --arg image "$image" --arg env "$env_hash" \
-    --arg config "$config_hash" --arg vocab "$vocab_hash" --arg budget "$budget_hash" \
+    --arg config "$config_hash" --arg binds "$binds_hash" --arg vocab "$arm_vocab" --arg budget "$budget_hash" \
+    --argjson ledger_prefix_bytes "$bytes" --arg ledger_prefix_sha256 "$hash" \
     --arg output "$output_hash" --argjson rows "$rows" --argjson ledger "$summary" '
     $item | {version:1,run_id:$run,arm,set,repeat,attempt,invocation_id,history_profile,started_at,
       ended_at:$end,exit_status:$status,rows_written:$rows,truncated_bytes,
       git_sha:$git,image_id:$image,env_sha256:$env,rendered_config_sha256:$config,
+      config_bind_sha256:$binds,
       vocabulary_sha256:$vocab,budget_sha256:$budget,questions_sha256,output_sha256:$output,
-      ledger:("ledgers/"+.arm+".jsonl"),settled_usd:$ledger.settled}
+      ledger:("ledgers/"+.arm+".jsonl"),settled_usd:$ledger.settled,
+      $ledger_prefix_bytes,$ledger_prefix_sha256}
   ' >"$run/.receipt"
   mv -- "$run/.receipt" "$receipt"
 }
@@ -289,6 +323,7 @@ record_receipt() {
 launch_attempt() {
   local allotment=$1 resumed=$2 src dest genesis status=0 removed
   vocabulary_matches || finish vocabulary_digest_mismatch
+  verify_config_binds || finish config_changed
   [[ $(digest "$work/questions/$set") == "$questions_sha" ]] || finish questions_digest_mismatch
   if [[ $resumed == yes ]]; then
     removed=$(truncate_tail "$output") || finish output_truncation_failed
@@ -299,8 +334,8 @@ launch_attempt() {
   mounts=()
   while IFS=$'\t' read -r src dest; do
     bind_mount "$src" "$dest" ',readonly'
-  done <"$work/$arm.binds"
-  if [[ $arm == candidate && -n $vocab_hash ]]; then
+  done <"$work/$arm.mounts"
+  if [[ -n $arm_vocab ]]; then
     bind_mount "$vocab_file" "$vocab_dest" ',readonly'
   fi
   bind_mount "$work/questions/$set" /gate.questions.jsonl ',readonly'
@@ -325,12 +360,14 @@ launch_attempt() {
 
 run_slot() {
   local arm=$1 set=$2 profile=$3 questions_sha=$4 repeat=$5 attempt=1
-  local git_sha image env_hash config_hash item summary status allotment resumed container
-  local invocation output receipt
+  local git_sha image env_hash config_hash binds_hash arm_vocab item summary status allotment resumed container
+  local invocation output receipt problem snapshot="$work/receipt-ledger"
   if [[ $arm == base ]]; then
     git_sha=$base_sha image=$base_image env_hash=$base_env_hash config_hash=
+    binds_hash=$base_binds_hash arm_vocab=
   else
     git_sha=$candidate image=$candidate_image env_hash=$candidate_env_hash config_hash=$compose_hash
+    binds_hash=$candidate_binds_hash arm_vocab=$vocab_hash
   fi
   while :; do
     invocation="$run_id-$arm-$set-$repeat-$attempt"
@@ -342,6 +379,8 @@ run_slot() {
       resumed=no
       item=$(jq -c --arg id "$invocation" '[.attempts[]|select(.invocation_id==$id)] | first // null' "$record")
       if [[ $item == null ]]; then
+        problem=$(receipt_ledger_problem no)
+        if [[ -n $problem ]]; then finish "$problem"; fi
         summary=$(ledger_summary "$arm" "$invocation") || finish invalid_ledger
         allotment=$(next_allotment "$arm" "$(jq -r '.committed' <<<"$summary")")
         if [[ $allotment == 0 ]]; then
@@ -379,16 +418,21 @@ run_slot() {
       fi
       item=$(jq -ce --arg id "$invocation" '.attempts[]|select(.invocation_id==$id)' "$record")
       status=$(jq -er '.exit_status' <<<"$item")
-      summary=$(ledger_summary "$arm" "$invocation") || {
-        record_receipt "$status" "$item" '{"settled":null}'
+      # Use the same ledger bytes for accounting, closure and receipt evidence.
+      if ! cp -- "$run/ledgers/$arm.jsonl" "$snapshot" || [[ ! -s $snapshot ]]; then
         if [[ $status == 4 ]]; then finish ledger_stop; fi
         finish invalid_ledger
-      }
-      record_receipt "$status" "$item" "$summary"
-      docker rm "$invocation" >/dev/null || true
+      fi
+      if ! summary=$(ledger_summary "$arm" "$invocation" "$snapshot"); then
+        if [[ $status != 0 ]]; then record_receipt "$status" "$item" '{"settled":null}' "$snapshot"; fi
+        if [[ $status == 4 ]]; then finish ledger_stop; fi
+        finish invalid_ledger
+      fi
       if [[ $status == 0 ]] && ! jq -e '.closed' <<<"$summary" >/dev/null; then
         finish invalid_ledger
       fi
+      record_receipt "$status" "$item" "$summary" "$snapshot"
+      docker rm "$invocation" >/dev/null || true
     fi
     case "$status" in
       0) return ;;
@@ -411,4 +455,5 @@ for ((repeat=1; repeat<=max_repeat; repeat++)); do
     fi
   done <"$work/sets"
 done
+verify_config_binds || finish config_changed
 finish
