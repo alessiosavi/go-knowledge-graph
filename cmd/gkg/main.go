@@ -79,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runEvalSample(args[1:], stdout, stderr)
 	case "agent-state":
 		return runAgentState(args[1:], stdout, stderr)
+	case "eval-gate":
+		return runEvalGate(args[1:], stdout, stderr)
 	case "eval-agent":
 		return runEvalAgent(args[1:], stderr)
 	case "eval-settings":
@@ -927,6 +929,7 @@ commands:
       replay stored chunks with the sidecar and optionally export exact judge payloads
   eval-sample -domain SLUG -out FILE [-docs N -seed S]  export done documents and stored chunks read-only
   eval-sample -from FILE.jsonl -domain SLUG -out FILE   build a replay sample from external text
+  eval-gate   score a saved answer gate run or manage its offline labels
   eval-agent  run frozen questions through the metered ask or answer agent
   agent-state purge --user KEY | --conversation ID  re-apply SQLite conversation deletions
   agent-state backup --out FILE  export a SQLite conversation database

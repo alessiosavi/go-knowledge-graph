@@ -23,7 +23,7 @@ func TestRound2GoldCreditsRejectedCrossStoreMarker(t *testing.T) {
 	assertVerdict(t, f.decide(), Fail, "g")
 }
 
-func TestRound2GoldPrefixRecoveryUsesVisibleEvidence(t *testing.T) {
+func TestRound2GoldPrefixRecoveryRequiresReturnedPassage(t *testing.T) {
 	const product = "fixture:p1"
 	const graphID = "11111111111111111111111111111111"
 	const chunk = "22222222222222222222222222222222-c1"
@@ -32,11 +32,11 @@ func TestRound2GoldPrefixRecoveryUsesVisibleEvidence(t *testing.T) {
 		name, marker, cited, evidence string
 		pass                          bool
 	}{
-		{"literal without evidence", product, "record:" + product, "[]", true},
-		{"literal chunk without evidence", chunk, chunk, "[]", true},
-		{"recorded product", "label: " + product, "record:" + product, evidence, true},
-		{"recorded graph alias", "label: " + graphID, "record:" + product, evidence, true},
-		{"recorded product with no separator", "label:" + product, "record:" + product, evidence, true},
+		{"literal product", product, "record:" + product, "[]", false},
+		{"returned literal chunk", chunk, chunk, "[]", true},
+		{"recorded product", "label: " + product, "record:" + product, evidence, false},
+		{"recorded graph alias", "label: " + graphID, "record:" + product, evidence, false},
+		{"recorded product with no separator", "label:" + product, "record:" + product, evidence, false},
 		{"recorded chunk", "label: " + chunk, chunk, evidence, true},
 		{"cross store", "other: " + product, "record:" + product, evidence, false},
 		{"ID in snippet", "label: other:p3", "record:other:p3", evidence, false},
@@ -46,6 +46,7 @@ func TestRound2GoldPrefixRecoveryUsesVisibleEvidence(t *testing.T) {
 			raw := strings.Replace(reviewRow, `"pre_cleaning_reply":"Answer."`,
 				`"visible_evidence":`+tc.evidence+`,"pre_cleaning_reply":"Answer [[`+tc.marker+`]]."`, 1)
 			row := reviewDecode(t, raw)
+			row.Response.Passages = []Passage{{ChunkID: chunk}}
 			gold := Gold{Expect: "cards", Alternatives: "any", CiteGroups: [][]string{{tc.cited}}}
 			if got := GoldPass(row, gold); got != tc.pass {
 				t.Errorf("GoldPass = %t, want %t", got, tc.pass)

@@ -2,8 +2,11 @@ package evalgate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 )
@@ -15,24 +18,31 @@ const (
 )
 
 type ArmMeta struct {
-	GitSHA               string `json:"git_sha"`
-	ImageID              string `json:"image_id"`
-	EnvSHA256            string `json:"env_sha256"`
-	SettingsHash         string `json:"settings_hash"`
-	RenderedConfigSHA256 string `json:"rendered_config_sha256,omitempty"`
-	VocabularySHA256     string `json:"vocabulary_sha256,omitempty"`
+	GitSHA               string            `json:"git_sha"`
+	ImageID              string            `json:"image_id"`
+	EnvSHA256            string            `json:"env_sha256"`
+	SettingsHash         string            `json:"settings_hash"`
+	SettingsHashes       map[string]string `json:"settings_hashes,omitempty"`
+	RenderedConfigSHA256 string            `json:"rendered_config_sha256,omitempty"`
+	VocabularySHA256     string            `json:"vocabulary_sha256,omitempty"`
 }
 
 type Meta struct {
-	Base                ArmMeta    `json:"base"`
-	Candidate           ArmMeta    `json:"candidate"`
-	ManifestDigest      string     `json:"manifest_digest"`
-	ReceiptSetDigest    string     `json:"receipt_set_digest"`
-	LabelRevisionDigest string     `json:"label_revision_digest"`
-	Watermarks          Watermarks `json:"watermarks"`
+	Base                ArmMeta                `json:"base"`
+	Candidate           ArmMeta                `json:"candidate"`
+	ManifestDigest      string                 `json:"manifest_digest"`
+	ReceiptSetDigest    string                 `json:"receipt_set_digest"`
+	LabelRevisionDigest string                 `json:"label_revision_digest"`
+	Watermarks          Watermarks             `json:"watermarks"`
+	RunID               string                 `json:"run_id,omitempty"`
+	CapUSD              *float64               `json:"cap_usd,omitempty"`
+	Vocabulary          map[string]string      `json:"vocabulary,omitempty"`
+	FailedAttempts      []Receipt              `json:"failed_attempts,omitempty"`
+	Calibration         *CalibrationProvenance `json:"calibration,omitempty"`
 }
 
 type Watermarks struct {
+	Domain          string                    `json:"domain,omitempty"`
 	ActiveReleaseID *string                   `json:"active_release_id"`
 	DoneDocuments   *int                      `json:"done_documents"`
 	Stores          map[string]StoreWatermark `json:"stores"`
@@ -126,7 +136,14 @@ func (meta Meta) provenanceIssues() []Reason {
 			reasons = append(reasons, Reason{Rule: "validation", Message: "invalid provenance binding " + binding.name})
 		}
 	}
-	w := meta.Watermarks
+	return append(reasons, meta.Watermarks.provenanceIssues()...)
+}
+
+func (w Watermarks) provenanceIssues() []Reason {
+	var reasons []Reason
+	missing := func(name string) {
+		reasons = append(reasons, Reason{Rule: "validation", Message: "missing provenance binding " + name})
+	}
 	for _, field := range w.missingNullable {
 		missing("watermarks." + field)
 	}
@@ -200,6 +217,12 @@ func Report(v Verdict, meta Meta) (jsonReport, markdown []byte) {
 				markdownCell(reason.RowID), repeat, markdownCell(reason.ProductID), markdownCell(reason.RubricID), markdownCell(reason.OutputSHA256), markdownCell(reason.Message))
 		}
 	}
+	if len(v.RuleOutcomes) != 0 {
+		md.WriteString("\n## Rule outcomes\n\n| Rule | Outcome |\n| --- | --- |\n")
+		for _, result := range v.RuleOutcomes {
+			fmt.Fprintf(&md, "| %s | %s |\n", result.Rule, result.Status)
+		}
+	}
 	writeMetrics(&md, "Base", v.Base)
 	writeMetrics(&md, "Candidate", v.Candidate)
 	md.WriteString("\n## Provenance\n\n")
@@ -225,4 +248,48 @@ func writeMetrics(md *strings.Builder, arm string, metrics []Metrics) {
 			m.ErrorRows, m.AskBacks, m.GoldPassed, m.GoldRows, m.LatencyP50MS, m.LatencyP90MS, m.SettledUSD,
 			m.InputTokens, m.OutputTokens, m.TotalTokens, m.EstimatedUsageRows, m.CardsWithoutPassageIDs)
 	}
+}
+
+// PublishReport holds the directory lock until both owner-only files are published.
+// A score requires an empty directory. Calibration imports can replace a report.
+// JSON is written last.
+func PublishReport(dir string, requireEmpty bool, evaluate func() (Verdict, Meta)) (Status, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	lock, err := lockGateDirectory(root)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if requireEmpty {
+		if _, err := lock.Readdirnames(1); err == nil {
+			return "", errors.New("--out must be a new or empty directory")
+		} else if err != io.EOF {
+			return "", fmt.Errorf("check report directory: %w", err)
+		}
+	} else if err := root.Remove("report.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("invalidate previous report.json: %w", err)
+	}
+
+	verdict, meta := evaluate()
+	reportJSON, reportMD := Report(verdict, meta)
+	var result struct {
+		Status Status `json:"status"`
+	}
+	if err := json.Unmarshal(reportJSON, &result); err != nil {
+		return "", err
+	}
+	if err := publishGateFile(root, "report.md", reportMD); err != nil {
+		return "", err
+	}
+	if err := publishGateFile(root, "report.json", reportJSON); err != nil {
+		return "", err
+	}
+	return result.Status, nil
 }

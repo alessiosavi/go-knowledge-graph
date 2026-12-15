@@ -35,10 +35,10 @@ type evidenceResult struct {
 	} `json:"mentions"`
 }
 
-func evidenceResolver(raw json.RawMessage) answermarks.Resolver {
+func evidenceResolver(raw json.RawMessage, returned map[string]bool) answermarks.Resolver {
 	products := make(map[string]string)
 	recoverable := make(map[string]string)
-	chunks := make(map[string]bool)
+	chunks := maps.Clone(returned)
 	stores := make(map[string]bool)
 	addProduct := func(product evidenceProduct) {
 		store, err := productobs.ProductStoreFromID(product.ProductID)

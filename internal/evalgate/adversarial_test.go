@@ -116,8 +116,9 @@ func TestAdversarialGoldMarkersInJSONKeys(t *testing.T) {
 
 func TestAdversarialGroupedGoldMarkers(t *testing.T) {
 	const chunk = "0123456789abcdef0123456789abcdef"
-	gold := Gold{Expect: "no_cards", Alternatives: "none", CiteGroups: [][]string{{chunk}, {"record:fixture:p1"}}}
-	row := Row{Response: Response{OutputText: "Reading alpha or reading beta?"}, PreCleaningReply: "Reading alpha or reading beta [[fixture:p1, " + chunk + "]]?"}
+	const other = chunk + "-c1"
+	gold := Gold{Expect: "no_cards", Alternatives: "none", CiteGroups: [][]string{{chunk}, {other}}}
+	row := Row{Response: Response{OutputText: "Reading alpha or reading beta?", Passages: []Passage{{ChunkID: chunk}, {ChunkID: other}}}, PreCleaningReply: "Reading alpha or reading beta [[" + other + ", " + chunk + "]]?"}
 	if !GoldPass(row, gold) {
 		t.Fatal("a valid Responses marker group with both required IDs failed")
 	}

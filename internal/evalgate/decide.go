@@ -19,6 +19,7 @@ type Manifest struct {
 	Domain     string            `json:"domain"`
 	Kind       string            `json:"kind"`
 	Sets       []SetSpec         `json:"sets"`
+	Labels     string            `json:"-"`
 	Gold       string            `json:"gold"`
 	Rubrics    string            `json:"rubrics"`
 	Thresholds Thresholds        `json:"thresholds"`
@@ -72,11 +73,17 @@ type Reason struct {
 	Message      string `json:"message"`
 }
 
+type RuleOutcome struct {
+	Rule   string `json:"rule"`
+	Status string `json:"status"`
+}
+
 type Verdict struct {
-	Status    Status    `json:"status"`
-	Reasons   []Reason  `json:"reasons"`
-	Base      []Metrics `json:"base_metrics"`
-	Candidate []Metrics `json:"candidate_metrics"`
+	Status       Status        `json:"status"`
+	Reasons      []Reason      `json:"reasons"`
+	Base         []Metrics     `json:"base_metrics"`
+	Candidate    []Metrics     `json:"candidate_metrics"`
+	RuleOutcomes []RuleOutcome `json:"rule_outcomes,omitempty"`
 }
 
 // Decide applies input validation, label completeness, control viability and

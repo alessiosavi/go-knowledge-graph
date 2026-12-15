@@ -2297,6 +2297,84 @@ ask runs can continue in their original format without `--snapshot`.
 The version 2 settings projection requires fresh output files and run IDs
 for older snapshot-bound runs.
 
+### Score a frozen answer gate offline
+
+```sh
+gkg eval-gate score --manifest manifest.json --run run-dir --out first-report-dir
+gkg eval-gate labels export --manifest manifest.json --run run-dir > judge-inputs.jsonl
+gkg eval-gate labels import --manifest manifest.json --run run-dir resolved-votes.jsonl
+gkg eval-gate score --manifest manifest.json --run run-dir --out labeled-report-dir
+gkg eval-gate import --panel archived-panel.json --out calibration-report
+```
+
+Each `score` invocation requires a new or empty `--out` directory. The
+scorer atomically publishes `report.md` followed by `report.json`. The
+deploy procedure requires exit 0 from that invocation and reads only
+`report.json` in that invocation's `--out` directory. Deploy requires its
+status to be `PASS`.
+`INCOMPLETE` covers invalid or missing run evidence. `NEEDS-LABELS` means
+the operator can supply verdicts and score the same run again.
+
+A v1 manifest declares a domain, kind (`regression` or `promotion`), a
+`normal` control set and any other fixed sets. Each set has a unique name,
+a question JSONL file with unique `id` values and `include: ["all"]` for
+Responses, and a repeat count that defaults to 3. A promotion manifest
+requires an absolute gold row or rubric for a question in the frozen
+matrix. Each question and completed response carries the manifest's
+`domain`. Paths are relative to the manifest. `files` binds the SHA-256 of
+every question, gold and rubric file.
+Set `thresholds.t1`, `thresholds.t2` and `thresholds.floor`. Set `labels`
+to a separate JSONL path outside `files`. A missing labels file starts an
+empty revision. A gold row can set `min_distinct_eligible` and freeze
+`eligible_product_ids`. Only distinct IDs in the published products
+array count. Citation groups match response markers resolved to passages
+published on that turn. Use passage chunk IDs in each group. Record-only
+citation groups require migration to Spec C.
+
+The run directory holds `run.json`, `receipts/<invocation_id>.json` and
+`outputs/<invocation_id>.jsonl`. For the gate, the runner passes each set
+file's SHA-256 (its digest in the manifest `files`) to `gkg eval-agent
+--manifest`, not the retrieval manifest ID, and uses the run ID as the
+snapshot ID: every output row's `manifest` must equal that set digest and
+its `snapshot_id` the receipt's `run_id`. In version 1, `run.json` records the base
+and candidate SHAs, cap, finalization and start/resume/end probes.
+Each probe includes the in-flight document count and complete watermarks
+with `watermarks.domain` matching the manifest. Use explicit nulls for
+unavailable `active_release_id`, `release_id`,
+`pushed_at` and `materialized_activation_seq`. Write `variant_count: 0`
+when the store listing omits a zero count. When the run pins vocabulary
+under `vocabulary[domain]`, every candidate receipt carries that
+`vocabulary_sha256`. Repeat numbers start at 1. Each arm, set and repeat
+needs receipts numbered consecutively from 1 through one terminal
+successful attempt within the inclusive start and end probe timestamps.
+A failed attempt with written rows or an output artifact requires
+`output_sha256`. The output must match that hash, and each completed
+response must match the manifest domain. A ledger stop (exit 4) on any
+attempt makes the run `INCOMPLETE`.
+Settled spend from all attempts, including failures, must stay within half
+of `cap_usd` for each arm and within `cap_usd` for the whole run. The report
+lists failed attempts separately and binds settings hashes per arm and set.
+The receipt-set digest includes each receipt's exact `settled_usd` number
+as recorded.
+
+Judge input is private JSONL with opaque item IDs. Judges provide a verdict
+for each item. Resolve disagreements before import and record one JSONL
+row per item with `id`, `verdict`, `by` and `at`. Use
+`right|wrong|unsure` for products and `pass|fail|unsure` for rubrics.
+Import with `--manifest` and `--run` to resolve these IDs and merge the
+labels into the manifest's label revision. For resolved card and rubric
+keys already in label format, `labels import FILE` validates and emits
+canonical JSONL. Add `--manifest M` to merge that format into the revision.
+Keep the manifest, run, blind exports and label revisions private.
+
+A calibration panel is version 1 JSON with `provenance` (`source`,
+`base_sha`, `candidate_sha`), the same `thresholds`, and `base` and
+`candidate` arrays. Each entry supplies `set`, `repeat` and pre-decoded
+`rows`. Each row includes `id`, `arm`, boolean `error` and its decoded
+`response`. Supply `labels`, `gold` and `rubrics` as arrays of the
+corresponding JSONL records. The report freezes the panel hash and
+row/repeat mapping and lists rule outcomes under `CALIBRATION`.
+
 ### Replay frozen product and entity rankings offline
 
 Run `gkg eval-retrieval names FILE.jsonl`. Each row records a pair of rankings
