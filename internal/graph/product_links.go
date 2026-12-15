@@ -344,25 +344,29 @@ func (s *Store) resolveProductPageTier(ctx context.Context, selection productPag
 	}
 	matched := productPageSelection{limit: selection.limit, pages: slices.Clone(selection.pages), seen: maps.Clone(selection.seen)}
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		rows, err := tx.Run(ctx, productPageCandidatesQuery, map[string]any{"domain": domain})
-		if err != nil {
-			return err
-		}
-		var ids []string
-		for rows.Next(ctx) {
-			row := rows.Record()
-			if index.pageProductOwner(domain, getString(row, "source")) == id {
-				ids = append(ids, getString(row, "id"))
-			}
-		}
-		if err := rows.Err(); err != nil || len(ids) == 0 {
-			return err
-		}
-		return txAppendProductPages(ctx, tx, productPageDetailsQuery, map[string]any{"ids": ids}, productViaPage, "", &matched)
+		return txAppendProductPageKey(ctx, tx, domain, key, &matched)
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "resolve product page tier", "product", id, "error", err)
 		return selection, productPageUnavailable
 	}
 	return matched, ""
+}
+
+func txAppendProductPageKey(ctx context.Context, tx neo4j.ManagedTransaction, domain, key string, selection *productPageSelection) error {
+	rows, err := tx.Run(ctx, productPageCandidatesQuery, map[string]any{"domain": domain})
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next(ctx) {
+		row := rows.Record()
+		if sourceKey, ok := productobs.SourcePageKey(getString(row, "source")); ok && sourceKey == key {
+			ids = append(ids, getString(row, "id"))
+		}
+	}
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return err
+	}
+	return txAppendProductPages(ctx, tx, productPageDetailsQuery, map[string]any{"ids": ids}, productViaPage, "", selection)
 }

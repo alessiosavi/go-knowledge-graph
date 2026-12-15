@@ -214,7 +214,7 @@ func TestVocabularyPrepareRejectsBindingChangesBetweenTerms(t *testing.T) {
 	for _, name := range []string{"first", "second"} {
 		v.Terms = append(v.Terms, vocabulary.Term{ID: name, Phrases: []string{name}, Readings: []vocabulary.Reading{{
 			ID: "reading-" + name, Label: name, ProductQuery: "sample query", ProductTypeAny: []string{"sample type"},
-			RequireAny: []string{"sample-token"}, Passages: []vocabulary.PassageRef{{
+			RequireAny: []string{"sample"}, Passages: []vocabulary.PassageRef{{
 				ID: vocabularyChunk, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))),
 			}},
 		}}})
@@ -227,3 +227,121 @@ func TestVocabularyPrepareRejectsBindingChangesBetweenTerms(t *testing.T) {
 		t.Fatalf("two bindings at return: status=%+v, active terms=%d", status, len(active.Terms))
 	}
 }
+
+func TestVocabularyProductReadUsesOneScopedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, productDomain, productStore string
+		bindings                          []string
+		wantErr                           error
+	}{
+		{"scoped", vocabularyDomain, vocabularyStore, []string{vocabularyStore}, nil},
+		{"outside_domain", "fixture-other", vocabularyStore, []string{vocabularyStore}, ErrNotFound},
+		{"outside_store", vocabularyDomain, "other.invalid", []string{vocabularyStore}, ErrNotFound},
+		{"binding_changed", vocabularyDomain, vocabularyStore, []string{vocabularyStore, "other.invalid"}, vocabulary.ErrScopeUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &vocabularyProductDriver{t: t, domain: tc.productDomain, store: tc.productStore, bindings: tc.bindings}
+			s := &Store{driver: spy}
+			scope := vocabulary.Scope{Domain: vocabularyDomain, Store: vocabularyStore}
+			got, err := s.GetVocabularyProduct(t.Context(), scope, "fixture-owner")
+			if !errors.Is(err, tc.wantErr) || spy.sessions != 1 || spy.transactions != 1 {
+				t.Fatalf("read = %+v, %v; sessions=%d transactions=%d", got, err, spy.sessions, spy.transactions)
+			}
+			if tc.wantErr != nil {
+				if got.ID != "" {
+					t.Fatalf("failed read returned product: %+v", got)
+				}
+				return
+			}
+			if got.ID != "fixture-owner" || len(got.Features) != 46 || got.Features[45].Raw != "m:7" ||
+				got.ProductTextFields == nil || len(got.Texts) != 0 ||
+				len(got.Pages) != 1 || got.Pages[0].ChunkCount != 1 || len(got.Pages[0].ChunkIDs) != 1 ||
+				got.Pages[0].ChunkIDs[0] != vocabularyChunk {
+				t.Fatalf("snapshot = %+v", got)
+			}
+		})
+	}
+}
+
+type vocabularyProductDriver struct {
+	neo4j.Driver
+	t                      *testing.T
+	domain, store          string
+	bindings               []string
+	sessions, transactions int
+}
+
+func (d *vocabularyProductDriver) NewSession(_ context.Context, cfg neo4j.SessionConfig) neo4j.Session {
+	d.sessions++
+	if cfg.AccessMode != neo4j.AccessModeRead {
+		d.t.Fatal("vocabulary product opened a write session")
+	}
+	return vocabularyProductSession{spy: d}
+}
+
+type vocabularyProductSession struct {
+	neo4j.Session
+	spy *vocabularyProductDriver
+}
+
+func (s vocabularyProductSession) BeginTransaction(context.Context, ...func(*neo4j.TransactionConfig)) (neo4j.ExplicitTransaction, error) {
+	s.spy.transactions++
+	return vocabularyProductTx{spy: s.spy}, nil
+}
+
+func (vocabularyProductSession) Close(context.Context) error { return nil }
+
+type vocabularyProductTx struct {
+	neo4j.ExplicitTransaction
+	spy *vocabularyProductDriver
+}
+
+func (tx vocabularyProductTx) Run(_ context.Context, query string, p map[string]any) (neo4j.Result, error) {
+	result := &nameSnapshotRows{}
+	switch query {
+	case vocabularySingleStore + "RETURN bound_store":
+		if len(tx.spy.bindings) == 1 && p["domain"] == vocabularyDomain && p["store"] == tx.spy.bindings[0] {
+			result.records = []*neo4j.Record{{Keys: []string{"bound_store"}, Values: []any{tx.spy.bindings[0]}}}
+		}
+	case getScopedProductQuery:
+		if !strings.Contains(query, "p.domain = $seed_domain") || !strings.Contains(query, "p.store = $seed_store") {
+			tx.spy.t.Fatal("product read is missing its exact domain or store predicate")
+		}
+		if p["seed_domain"] == tx.spy.domain && p["seed_store"] == tx.spy.store && p["id"] == "fixture-owner" {
+			for i := 0; i < 46; i++ {
+				raw := "fixture"
+				if i == 45 {
+					raw = "m:7"
+				}
+				result.records = append(result.records, &neo4j.Record{
+					Keys: []string{"product", "feature", "edge", "page_domain", "has_variants", "selected_variant"},
+					Values: []any{
+						map[string]any{"id": "fixture-owner", "domain": tx.spy.domain, "store": tx.spy.store},
+						map[string]any{"id": fmt.Sprintf("feature-%d", i)}, map[string]any{"raw": raw, "release_id": "fixture-release"},
+						tx.spy.domain, false, "",
+					},
+				})
+			}
+		}
+	case getProductTextsMatch + " RETURN count(e) AS total":
+		result.records = []*neo4j.Record{{Keys: []string{"total"}, Values: []any{int64(0)}}}
+	case productRefPagesQuery:
+		if p["scope"] != vocabularyDomain {
+			tx.spy.t.Fatal("product page lookup left the domain")
+		}
+		result.records = []*neo4j.Record{{
+			Keys:   []string{"id", "title", "source", "source_kind"},
+			Values: []any{"fixture-doc", "fixture page", "fixture/page", "sample"},
+		}}
+	case productPageChunksQuery:
+		result.records = []*neo4j.Record{{
+			Keys: []string{"id", "chunk_id", "seq"}, Values: []any{"fixture-doc", vocabularyChunk, int64(0)},
+		}}
+	default:
+		tx.spy.t.Fatalf("unexpected operation in vocabulary snapshot: %s", query)
+	}
+	return result, nil
+}
+
+func (vocabularyProductTx) Commit(context.Context) error { return nil }
+func (vocabularyProductTx) Close(context.Context) error  { return nil }

@@ -136,6 +136,12 @@ func validateReading(r Reading, ids map[string]bool) error {
 			return err
 		}
 	}
+	for i, value := range r.RequireAny {
+		folded := Fold(value)
+		if folded != strings.Trim(folded, ".:") || strings.ContainsFunc(folded, outsideToken) {
+			return fmt.Errorf("require_any entry %d must fold to exactly one eligibility token", i)
+		}
+	}
 	for i, record := range r.Records {
 		if err := validateRecord(record); err != nil {
 			return fmt.Errorf("records[%d]: %w", i, err)
