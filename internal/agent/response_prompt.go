@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
@@ -32,8 +33,10 @@ func (ref responsePromptReference) hasConversation() bool {
 }
 
 func (ref responsePromptReference) hasHistory() bool {
-	return ref.checkpointSummary != "" || len(ref.replayedTurns)+len(ref.cardOrders)+len(ref.products)+len(ref.passages) != 0 ||
-		ref.context != nil && len(ref.context.History) != 0
+	hasText := func(turn HistoryTurn) bool { return strings.TrimSpace(turn.Text) != "" }
+	return ref.checkpointSummary != "" || len(ref.cardOrders)+len(ref.products)+len(ref.passages) != 0 ||
+		slices.ContainsFunc(ref.replayedTurns, hasText) ||
+		ref.context != nil && slices.ContainsFunc(ref.context.History, hasText)
 }
 
 type responsePromptProduct struct {

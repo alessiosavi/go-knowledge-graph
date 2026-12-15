@@ -26,6 +26,9 @@ func TestConversationPromptGolden(t *testing.T) {
 		}{
 			{name: "absent"},
 			{name: "empty", fields: `,"context":{}`},
+			{name: "empty-history", fields: `,"context":{"history":[]}`},
+			{name: "empty-turn", fields: `,"context":{"history":[{"role":"user","text":""}]}`},
+			{name: "blank-turn", fields: `,"context":{"history":[{"role":"user","text":" \t\n\u00a0"}]}`},
 			{name: "catalogue-only", catalogue: true},
 			{name: "screen-products-only", fields: `,"context":{"product_ids":["` + lampB + `"]}`},
 			{name: "history", fields: history},
