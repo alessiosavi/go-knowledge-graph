@@ -26,8 +26,8 @@ func TestJournaldDropInAndTimestamp(t *testing.T) {
 		}
 	}
 	const restart = "systemctl restart systemd-journald.service"
-	if h.count(restart) != 1 || h.count("journalctl --flush") != 2 {
-		t.Fatal("an unchanged drop-in should flush without restarting")
+	if h.count(restart) != 2 || h.count("journalctl --flush") != 2 {
+		t.Fatal("every run must restart journald and flush, also with an unchanged drop-in")
 	}
 	if _, err := os.Stat(filepath.Join(h.root, "logging.mode")); !os.IsNotExist(err) {
 		t.Fatal("configuring host limits must leave the mode file absent")
@@ -35,7 +35,7 @@ func TestJournaldDropInAndTimestamp(t *testing.T) {
 
 	h.ok("box/journald.sh", "4G", "35000")
 	want := strings.NewReplacer("2G", "4G", "20000", "35000").Replace(dropIn)
-	if got := h.read("journal-config/50-gkg.conf"); got != want || h.count(restart) != 2 {
+	if got := h.read("journal-config/50-gkg.conf"); got != want || h.count(restart) != 3 {
 		t.Fatalf("changed settings were not applied: %q", got)
 	}
 }
@@ -545,8 +545,8 @@ func TestJournaldSetupFailurePreservesWorkingDropIn(t *testing.T) {
 			if err != nil || after.Mode() != before.Mode() {
 				t.Fatal("the previous drop-in mode must be preserved")
 			}
-			if tc.limit == "2G" && (!os.SameFile(before, after) || h.count(restart) != 1) {
-				t.Fatal("an identical rerun must keep the original file and skip restarting")
+			if tc.limit == "2G" && (!os.SameFile(before, after) || h.count(restart) != 2) {
+				t.Fatal("an identical rerun must keep the original file and restart journald once more")
 			}
 			beforeRetry := h.count(restart)
 			h.ok("box/journald.sh", tc.limit, "20000")
@@ -554,6 +554,21 @@ func TestJournaldSetupFailurePreservesWorkingDropIn(t *testing.T) {
 				t.Fatal("retry must apply changed settings and restart journald")
 			}
 		})
+	}
+}
+
+// A run killed after publishing the drop-in but before restarting journald
+// leaves the new file in place; an identical rerun must still apply it.
+func TestJournaldSetupIdenticalRerunRestartsJournald(t *testing.T) {
+	h := newJournaldBox(t)
+	h.write("repo/logging.mode", "journald\n")
+	h.ok("box/journald.sh", "2G", "20000")
+	const restart = "systemctl restart systemd-journald.service"
+	before := h.count(restart)
+	previous := h.read("journal-config/50-gkg.conf")
+	h.ok("box/journald.sh", "2G", "20000")
+	if h.count(restart) != before+1 || h.read("journal-config/50-gkg.conf") != previous {
+		t.Fatal("an identical rerun must keep the drop-in and restart journald")
 	}
 }
 

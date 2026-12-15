@@ -64,8 +64,10 @@ setup() (
     chmod 644 "$tmp" || return 1
     installing=1
     mv -fT -- "$tmp" "$conf" || return 1
-    systemctl restart systemd-journald.service || return 1
   fi
+  # Restart even when the drop-in is unchanged: an earlier run may have been
+  # killed after publishing it and before journald applied it.
+  systemctl restart systemd-journald.service || return 1
   journalctl --flush || return 1
   installing=0
 )
