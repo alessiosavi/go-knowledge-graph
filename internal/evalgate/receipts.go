@@ -78,12 +78,18 @@ func readReceipts(root *os.Root) ([]Receipt, string, []Reason) {
 		if path.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		raw, err := root.ReadFile(path.Join("receipts", entry.Name()))
+		name := entry.Name()
+		raw, err := root.ReadFile(path.Join("receipts", name))
 		receipt, invalid := decodeReceipt(raw)
-		if err != nil || invalid != nil || entry.Name() != receipt.InvocationID+".json" {
-			message := "invalid receipt or invocation filename"
-			if invalid != nil && err == nil {
-				message = invalid.Error()
+		if err != nil || invalid != nil || name != receipt.InvocationID+".json" {
+			var message string
+			switch {
+			case err != nil:
+				message = fmt.Sprintf("receipt %s: cannot read: %v", name, err)
+			case invalid != nil:
+				message = fmt.Sprintf("receipt %s: %v", name, invalid)
+			default:
+				message = fmt.Sprintf("receipt %s: file name does not match invocation_id %q", name, receipt.InvocationID)
 			}
 			reasons = append(reasons, Reason{Rule: "validation", Message: message})
 			continue
@@ -211,7 +217,7 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 			return errors.New("unexpected or duplicate output row")
 		}
 		if row.Arm != receipt.Arm || row.SnapshotID != receipt.RunID || row.Manifest != receipt.QuestionsSHA256 {
-			return errors.New("output row bindings do not match receipt")
+			return fmt.Errorf("output row %s bindings do not match receipt: want arm %q, snapshot_id equal to run_id, manifest equal to the set file sha256 %s", row.ID, receipt.Arm, receipt.QuestionsSHA256)
 		}
 		if err := checkResponseDomain(row.Response.Status, row.Response.Domain, question.Domain); err != nil {
 			return err

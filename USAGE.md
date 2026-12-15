@@ -2332,7 +2332,11 @@ published on that turn. Use passage chunk IDs in each group. Record-only
 citation groups require migration to Spec C.
 
 The run directory holds `run.json`, `receipts/<invocation_id>.json` and
-`outputs/<invocation_id>.jsonl`. In version 1, `run.json` records the base
+`outputs/<invocation_id>.jsonl`. For the gate, the runner passes each set
+file's SHA-256 (its digest in the manifest `files`) to `gkg eval-agent
+--manifest`, not the retrieval manifest ID, and uses the run ID as the
+snapshot ID: every output row's `manifest` must equal that set digest and
+its `snapshot_id` the receipt's `run_id`. In version 1, `run.json` records the base
 and candidate SHAs, cap, finalization and start/resume/end probes.
 Each probe includes the in-flight document count and complete watermarks
 with `watermarks.domain` matching the manifest. Use explicit nulls for
