@@ -2,6 +2,7 @@ package evalgate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -40,6 +41,7 @@ type Meta struct {
 }
 
 type Watermarks struct {
+	Domain          string                    `json:"domain,omitempty"`
 	ActiveReleaseID *string                   `json:"active_release_id"`
 	DoneDocuments   *int                      `json:"done_documents"`
 	Stores          map[string]StoreWatermark `json:"stores"`
@@ -247,16 +249,9 @@ func writeMetrics(md *strings.Builder, arm string, metrics []Metrics) {
 	}
 }
 
-// PublishReport renders both formats to owner-only files. JSON is published
-// last and carries the status used by the CLI.
-func PublishReport(dir string, verdict Verdict, meta Meta) (Status, error) {
-	reportJSON, reportMD := Report(verdict, meta)
-	var result struct {
-		Status Status `json:"status"`
-	}
-	if err := json.Unmarshal(reportJSON, &result); err != nil {
-		return "", err
-	}
+// PublishReport invalidates the previous verdict before evaluating and holds the
+// directory lock until both owner-only files are published. JSON is written last.
+func PublishReport(dir string, evaluate func() (Verdict, Meta)) (Status, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -270,6 +265,18 @@ func PublishReport(dir string, verdict Verdict, meta Meta) (Status, error) {
 		return "", err
 	}
 	defer lock.Close()
+	if err := root.Remove("report.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("invalidate previous report.json: %w", err)
+	}
+
+	verdict, meta := evaluate()
+	reportJSON, reportMD := Report(verdict, meta)
+	var result struct {
+		Status Status `json:"status"`
+	}
+	if err := json.Unmarshal(reportJSON, &result); err != nil {
+		return "", err
+	}
 	if err := publishGateFile(root, "report.md", reportMD); err != nil {
 		return "", err
 	}

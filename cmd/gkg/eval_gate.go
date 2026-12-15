@@ -68,8 +68,9 @@ func runEvalGate(args []string, stdout, stderr io.Writer) int {
 		if manifest == "" || runDir == "" || out == "" || flags.NArg() != 0 {
 			return badUsage()
 		}
-		verdict, meta := evalgate.ScoreRun(manifest, runDir)
-		return publishEvalGate(out, verdict, meta, stdout, fail)
+		return publishEvalGate(out, func() (evalgate.Verdict, evalgate.Meta) {
+			return evalgate.ScoreRun(manifest, runDir)
+		}, stdout, fail)
 	case "import":
 		if panel == "" || out == "" || flags.NArg() != 0 {
 			return badUsage()
@@ -78,7 +79,9 @@ func runEvalGate(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		return publishEvalGate(out, verdict, meta, stdout, fail)
+		return publishEvalGate(out, func() (evalgate.Verdict, evalgate.Meta) {
+			return verdict, meta
+		}, stdout, fail)
 	case "labels export":
 		if manifest == "" || runDir == "" || flags.NArg() != 0 {
 			return badUsage()
@@ -116,8 +119,8 @@ func runEvalGate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func publishEvalGate(out string, verdict evalgate.Verdict, meta evalgate.Meta, stdout io.Writer, fail func(error) int) int {
-	status, err := evalgate.PublishReport(out, verdict, meta)
+func publishEvalGate(out string, evaluate func() (evalgate.Verdict, evalgate.Meta), stdout io.Writer, fail func(error) int) int {
+	status, err := evalgate.PublishReport(out, evaluate)
 	if err != nil {
 		return fail(err)
 	}

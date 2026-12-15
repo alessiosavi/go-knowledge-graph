@@ -3,6 +3,7 @@ package evalgate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -53,6 +54,13 @@ func LoadGold(r io.Reader) (map[string]Gold, error) {
 		}
 		if entry.MinDistinctEligible < 0 || entry.MinDistinctEligible > len(eligible) {
 			return errors.New("gold min_distinct_eligible exceeds the frozen eligible set or is negative")
+		}
+		for i, group := range entry.CiteGroups {
+			if len(group) > 0 && !slices.ContainsFunc(group, func(id string) bool {
+				return !strings.HasPrefix(strings.TrimSpace(id), "record:")
+			}) {
+				return fmt.Errorf("gold citation group %d contains only record: IDs. Use returned passage chunk IDs or migrate record citations to Spec C", i+1)
+			}
 		}
 		if _, ok := gold[entry.RowID]; ok {
 			return errors.New("duplicate gold row")

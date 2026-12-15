@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path"
 	"slices"
@@ -13,8 +14,9 @@ import (
 )
 
 const (
-	baseArm      = "base"
-	candidateArm = "candidate"
+	baseArm              = "base"
+	candidateArm         = "candidate"
+	ledgerStopExitStatus = 4 // eval-agent receipt contract
 )
 
 var gateArms = [...]string{baseArm, candidateArm}
@@ -43,6 +45,9 @@ type Receipt struct {
 	InvocationID         string  `json:"invocation_id"`
 	StartedAt            string  `json:"started_at"`
 	EndedAt              string  `json:"ended_at"`
+
+	startedAt, endedAt time.Time
+	settledUSD         *big.Rat
 }
 
 type receiptSlot struct {
@@ -93,16 +98,21 @@ func decodeReceipt(raw []byte) (Receipt, error) {
 	var r Receipt
 	wire := struct {
 		*Receipt
-		ExitStatus     *int     `json:"exit_status"`
-		RowsWritten    *int     `json:"rows_written"`
-		TruncatedBytes *int64   `json:"truncated_bytes"`
-		SettledUSD     *float64 `json:"settled_usd"`
+		ExitStatus     *int            `json:"exit_status"`
+		RowsWritten    *int            `json:"rows_written"`
+		TruncatedBytes *int64          `json:"truncated_bytes"`
+		SettledUSD     json.RawMessage `json:"settled_usd"`
 	}{Receipt: &r}
 	if json.Unmarshal(raw, &wire) != nil || wire.ExitStatus == nil || wire.RowsWritten == nil ||
-		wire.TruncatedBytes == nil || wire.SettledUSD == nil {
+		wire.TruncatedBytes == nil {
 		return Receipt{}, errors.New("receipt requires v1 terminal fields including exit status, row count, truncation and settled spend")
 	}
-	r.ExitStatus, r.RowsWritten, r.TruncatedBytes, r.SettledUSD = *wire.ExitStatus, *wire.RowsWritten, *wire.TruncatedBytes, *wire.SettledUSD
+	spend, exact := decodeGateUSD(wire.SettledUSD)
+	if exact == nil {
+		return Receipt{}, errors.New("receipt requires valid settled spend")
+	}
+	r.ExitStatus, r.RowsWritten, r.TruncatedBytes = *wire.ExitStatus, *wire.RowsWritten, *wire.TruncatedBytes
+	r.SettledUSD, r.settledUSD = *spend, exact
 	start, startErr := time.Parse(time.RFC3339, r.StartedAt)
 	end, endErr := time.Parse(time.RFC3339, r.EndedAt)
 	if r.Version != 1 || r.RunID == "" || (r.Arm != baseArm && r.Arm != candidateArm) ||
@@ -111,11 +121,25 @@ func decodeReceipt(raw []byte) (Receipt, error) {
 		(r.RenderedConfigSHA256 != "" && !validSHA256(r.RenderedConfigSHA256)) ||
 		(r.VocabularySHA256 != "" && !validSHA256(r.VocabularySHA256)) ||
 		!validSHA256(r.QuestionsSHA256) || (r.ExitStatus == 0 || r.OutputSHA256 != "") && !validSHA256(r.OutputSHA256) ||
-		r.RowsWritten < 0 || r.TruncatedBytes < 0 || r.SettledUSD < 0 || strings.TrimSpace(r.Ledger) == "" ||
+		r.RowsWritten < 0 || r.TruncatedBytes < 0 || strings.TrimSpace(r.Ledger) == "" ||
 		startErr != nil || endErr != nil || end.Before(start) {
 		return Receipt{}, errors.New("invalid v1 receipt identity, digests or terminal evidence")
 	}
+	r.startedAt, r.endedAt = start, end
 	return r, nil
+}
+
+// Keep exact amounts for cap checks and keep the existing numeric report fields.
+func decodeGateUSD(raw json.RawMessage) (*float64, *big.Rat) {
+	var reported *float64
+	if json.Unmarshal(raw, &reported) != nil || reported == nil {
+		return nil, nil
+	}
+	exact, ok := new(big.Rat).SetString(string(raw))
+	if !ok || exact.Sign() < 0 {
+		return nil, nil
+	}
+	return reported, exact
 }
 
 func receiptOutput(root *os.Root, receipt Receipt) ([]byte, error) {
@@ -127,6 +151,28 @@ func receiptOutput(root *os.Root, receipt Receipt) ([]byte, error) {
 		return nil, errors.New("output hash differs from receipt")
 	}
 	return raw, nil
+}
+
+func checkResponseDomain(response Response, domain string) error {
+	if response.Status == "completed" && response.Domain != domain {
+		return errors.New("completed response domain differs from manifest")
+	}
+	return nil
+}
+
+func checkFailedOutput(root *os.Root, receipt Receipt, domain string) error {
+	raw, err := receiptOutput(root, receipt)
+	if err != nil || domain == "" {
+		return err
+	}
+	return readJSONLines(bytes.NewReader(raw), func(raw []byte) error {
+		row, err := DecodeRow(raw)
+		if err != nil {
+			// A failed invocation may leave an incomplete output line.
+			return nil
+		}
+		return checkResponseDomain(row.Response, domain)
+	})
 }
 
 func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQuestion) (Invocation, string, error) {
@@ -142,11 +188,15 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 		if err != nil {
 			return err
 		}
-		if _, ok := questions[row.ID]; !ok || seen[row.ID] {
+		question, ok := questions[row.ID]
+		if !ok || seen[row.ID] {
 			return errors.New("unexpected or duplicate output row")
 		}
 		if row.Arm != receipt.Arm || row.SnapshotID != receipt.RunID || row.Manifest != receipt.QuestionsSHA256 {
 			return errors.New("output row bindings do not match receipt")
+		}
+		if err := checkResponseDomain(row.Response, question.Domain); err != nil {
+			return err
 		}
 		if !validSHA256(row.SettingsHash) || settingsHash != "" && row.SettingsHash != settingsHash {
 			return errors.New("missing or mixed settings hash within invocation")

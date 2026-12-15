@@ -2307,34 +2307,44 @@ gkg eval-gate score --manifest manifest.json --run run-dir --out report-dir
 gkg eval-gate import --panel archived-panel.json --out calibration-report
 ```
 
-The scorer writes `report.json` and `report.md` and prints the published
-status. Exit 0 means the report was written. Use the report status to decide
-whether the gate passed. `INCOMPLETE` covers invalid or missing run evidence.
-`NEEDS-LABELS` means the operator can supply verdicts and score the same run again.
+The scorer invalidates any previous `report.json` before rescoring and
+atomically publishes `report.md` followed by `report.json`. The deploy
+procedure requires exit 0 from that score command and reads only the newly
+published `report.json`. Deploy requires its status to be `PASS`.
+`INCOMPLETE` covers invalid or missing run evidence. `NEEDS-LABELS` means
+the operator can supply verdicts and score the same run again.
 
 A v1 manifest declares a domain, kind (`regression` or `promotion`), a
 `normal` control set and any other fixed sets. Each set has a unique name,
 a question JSONL file with unique `id` values and `include: ["all"]` for
-Responses, and a repeat count that defaults to 3. Paths are relative to the
-manifest. `files` binds the SHA-256 of every question, gold and rubric file.
+Responses, and a repeat count that defaults to 3. A promotion manifest
+requires an absolute gold row or rubric for a question in the frozen
+matrix. Each question and completed response carries the manifest's
+`domain`. Paths are relative to the manifest. `files` binds the SHA-256 of
+every question, gold and rubric file.
 Set `thresholds.t1`, `thresholds.t2` and `thresholds.floor`. Set `labels`
 to a separate JSONL path outside `files`. A missing labels file starts an
 empty revision. A gold row can set `min_distinct_eligible` and freeze
 `eligible_product_ids`. Only distinct IDs in the published products
 array count. Citation groups match response markers resolved to passages
-published on that turn.
+published on that turn. Use passage chunk IDs in each group. Record-only
+citation groups require migration to Spec C.
 
 The run directory holds `run.json`, `receipts/<invocation_id>.json` and
 `outputs/<invocation_id>.jsonl`. In version 1, `run.json` records the base
 and candidate SHAs, cap, finalization and start/resume/end probes.
-Each probe includes the in-flight document count and complete watermarks,
-with explicit nulls for unavailable `active_release_id`, `release_id`,
+Each probe includes the in-flight document count and complete watermarks
+with `watermarks.domain` matching the manifest. Use explicit nulls for
+unavailable `active_release_id`, `release_id`,
 `pushed_at` and `materialized_activation_seq`. Write `variant_count: 0`
 when the store listing omits a zero count. When the run pins vocabulary
 under `vocabulary[domain]`, every candidate receipt carries that
 `vocabulary_sha256`. Repeat numbers start at 1. Each arm, set and repeat
-needs one terminal successful attempt. The report lists failed attempts
-separately and binds settings hashes per arm and set.
+needs one terminal successful attempt within the inclusive start and end
+probe timestamps. A ledger stop (exit 4) on any attempt makes the run
+`INCOMPLETE`. The recorded `cap_usd` covers settled spend from all attempts,
+including failed attempts. The report lists failed attempts separately and
+binds settings hashes per arm and set.
 
 Judge input is private JSONL with opaque item IDs. Judges provide a verdict
 for each item. Resolve disagreements before import and record one JSONL

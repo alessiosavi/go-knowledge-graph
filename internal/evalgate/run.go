@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"slices"
@@ -23,6 +24,8 @@ type RunRecord struct {
 	TerminalFailure *string           `json:"terminal_failure"`
 	Phases          []RunPhase        `json:"phases"`
 	Vocabulary      map[string]string `json:"vocabulary,omitempty"`
+
+	capUSD *big.Rat
 }
 
 type RunPhase struct {
@@ -34,6 +37,10 @@ type RunPhase struct {
 
 type IdleProbe struct {
 	InFlightDocuments *int `json:"in_flight_documents"`
+}
+
+type probeWindow struct {
+	start, end time.Time
 }
 
 type gateRun struct {
@@ -93,27 +100,36 @@ func loadGateRun(manifestPath, runDir string) gateRun {
 	}
 	defer root.Close()
 	run, err := readRunRecord(root)
+	var window *probeWindow
 	if err != nil {
 		g.issue(err.Error())
 	} else {
-		g.checkRunRecord(run)
+		window = g.checkRunRecord(run, m.Domain)
 	}
 
 	receipts, digest, issues := readReceipts(root)
 	g.meta.ReceiptSetDigest = digest
 	g.issues = append(g.issues, issues...)
+	var settled big.Rat
 	for _, r := range receipts {
+		settled.Add(&settled, r.settledUSD)
+		if r.ExitStatus == ledgerStopExitStatus {
+			g.issues = append(g.issues, r.slot().reason(fmt.Sprintf("ledger stop (exit 4) recorded on attempt %d", r.Attempt)))
+		}
 		if r.ExitStatus != 0 {
 			g.meta.FailedAttempts = append(g.meta.FailedAttempts, r)
 			if r.OutputSHA256 != "" {
-				if _, err := receiptOutput(root, r); err != nil {
+				if err := checkFailedOutput(root, r, m.Domain); err != nil {
 					g.issues = append(g.issues, r.slot().reason("failed attempt: "+err.Error()))
 				}
 			}
 		}
 	}
+	if run.capUSD != nil && settled.Cmp(run.capUSD) > 0 {
+		g.issue("settled spend exceeds run cap")
+	}
 	if err == nil && manifestErr == nil {
-		g.checkReceipts(root, run, receipts)
+		g.checkReceipts(root, run, window, receipts)
 	}
 	return g
 }
@@ -124,16 +140,21 @@ func readRunRecord(root *os.Root) (RunRecord, error) {
 	if err != nil {
 		return run, errors.New("cannot read run.json")
 	}
-	if json.Unmarshal(raw, &run) != nil {
+	wire := struct {
+		*RunRecord
+		CapUSD json.RawMessage `json:"cap_usd"`
+	}{RunRecord: &run}
+	if json.Unmarshal(raw, &wire) != nil {
 		return run, errors.New("invalid run.json JSON or field type")
 	}
+	run.CapUSD, run.capUSD = decodeGateUSD(wire.CapUSD)
 	return run, nil
 }
 
-func (g *gateRun) checkRunRecord(run RunRecord) {
+func (g *gateRun) checkRunRecord(run RunRecord, domain string) *probeWindow {
 	g.meta.RunID, g.meta.CapUSD, g.meta.Vocabulary = run.RunID, run.CapUSD, run.Vocabulary
 	if run.Version != 1 || strings.TrimSpace(run.RunID) == "" || !validHex(run.BaseSHA, 40) ||
-		!validHex(run.CandidateSHA, 40) || run.CapUSD == nil || *run.CapUSD < 0 {
+		!validHex(run.CandidateSHA, 40) || run.CapUSD == nil {
 		g.issue("run.json requires v1 identity, recorded arm SHAs and cap")
 	}
 	if !run.Finalized {
@@ -149,10 +170,12 @@ func (g *gateRun) checkRunRecord(run RunRecord) {
 		}
 	}
 
-	if len(run.Phases) < 2 {
+	validWindow := len(run.Phases) >= 2
+	if !validWindow {
 		g.issue("run.json requires start and end phases")
 	}
 	var start *Watermarks
+	var window probeWindow
 	var previous time.Time
 	for i, phase := range run.Phases {
 		want := "resume"
@@ -165,6 +188,10 @@ func (g *gateRun) checkRunRecord(run RunRecord) {
 		at, err := time.Parse(time.RFC3339, phase.At)
 		if phase.Phase != want || err != nil || at.Before(previous) {
 			g.issue(fmt.Sprintf("invalid phase %d sequence or timestamp", i+1))
+			validWindow = false
+		}
+		if i == 0 {
+			window.start = at
 		}
 		previous = at
 		if phase.Idle.InFlightDocuments == nil {
@@ -176,6 +203,9 @@ func (g *gateRun) checkRunRecord(run RunRecord) {
 			g.issue(fmt.Sprintf("missing watermarks in phase %d", i+1))
 			continue
 		}
+		if domain != "" && phase.Watermarks.Domain != domain {
+			g.issue(fmt.Sprintf("phase %d watermark domain differs from manifest", i+1))
+		}
 		for _, issue := range phase.Watermarks.provenanceIssues() {
 			g.issue(fmt.Sprintf("phase %d: %s", i+1, issue.Message))
 		}
@@ -186,9 +216,14 @@ func (g *gateRun) checkRunRecord(run RunRecord) {
 			g.issue(fmt.Sprintf("watermarks differ from start in phase %d", i+1))
 		}
 	}
+	if !validWindow {
+		return nil
+	}
+	window.end = previous
+	return &window
 }
 
-func (g *gateRun) checkReceipts(root *os.Root, run RunRecord, receipts []Receipt) {
+func (g *gateRun) checkReceipts(root *os.Root, run RunRecord, window *probeWindow, receipts []Receipt) {
 	specs := make(map[string]SetSpec, len(g.inputs.Sets))
 	for _, set := range g.inputs.Sets {
 		specs[set.Name] = set
@@ -230,6 +265,10 @@ func (g *gateRun) checkReceipts(root *os.Root, run RunRecord, receipts []Receipt
 				receipt, err := successfulReceipt(slots[slot])
 				if err != nil {
 					g.issues = append(g.issues, slot.reason(err.Error()))
+					continue
+				}
+				if window != nil && (receipt.startedAt.Before(window.start) || receipt.endedAt.After(window.end)) {
+					g.issues = append(g.issues, slot.reason("successful receipt is outside the probe window"))
 					continue
 				}
 				if receipt.QuestionsSHA256 != g.inputs.Files[set.File] {

@@ -71,6 +71,7 @@ func gateFilePath(path string) bool {
 
 type frozenQuestion struct {
 	ID           string          `json:"id"`
+	Domain       string          `json:"domain"`
 	Input        string          `json:"input"`
 	Instructions string          `json:"instructions,omitempty"`
 	Context      json.RawMessage `json:"context,omitempty"`
@@ -117,6 +118,9 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 			if json.Unmarshal(raw, &q) != nil || strings.TrimSpace(q.ID) == "" {
 				return errors.New("question needs a valid JSON record with a nonempty id")
 			}
+			if q.Domain != m.Domain {
+				return errors.New("question domain differs from manifest")
+			}
 			if _, duplicate := questions[q.ID]; duplicate {
 				return errors.New("duplicate question id")
 			}
@@ -131,7 +135,26 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 		}
 		input.questions[set.Name] = questions
 	}
+	if m.Kind == "promotion" && !input.hasAbsoluteCheck() {
+		return gateInputs{}, errors.New("promotion manifest requires an absolute gold row or rubric in the frozen matrix")
+	}
 	return input, nil
+}
+
+func (g gateInputs) hasAbsoluteCheck() bool {
+	for _, rubric := range g.rubrics {
+		if _, exists := g.questions[rubric.Set][rubric.RowID]; exists && rubric.Absolute {
+			return true
+		}
+	}
+	for _, questions := range g.questions {
+		for id := range questions {
+			if g.gold[id].Absolute {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readLabelRevision(manifestPath string, m Manifest) ([]byte, error) {

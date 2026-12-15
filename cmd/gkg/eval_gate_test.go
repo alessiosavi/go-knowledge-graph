@@ -62,8 +62,8 @@ func newEvalGateFiles(t *testing.T) gateTestFiles {
 	f := gateTestFiles{root, filepath.Join(root, "manifest.json"), filepath.Join(root, "run"), filepath.Join(root, "report")}
 	pins := map[string]string{}
 	for path, content := range map[string]string{
-		"normal.jsonl":  "{\"id\":\"n1\",\"input\":\"Synthetic input A\"}\n{\"id\":\"n2\",\"input\":\"Synthetic input B\"}\n",
-		"other.jsonl":   "{\"id\":\"o1\",\"input\":\"Synthetic input C\"}\n",
+		"normal.jsonl":  "{\"id\":\"n1\",\"input\":\"Synthetic input A\",\"domain\":\"fixture\",\"include\":[\"all\"]}\n{\"id\":\"n2\",\"input\":\"Synthetic input B\",\"domain\":\"fixture\",\"include\":[\"all\"]}\n",
+		"other.jsonl":   "{\"id\":\"o1\",\"input\":\"Synthetic input C\",\"domain\":\"fixture\",\"include\":[\"all\"]}\n",
 		"gold.jsonl":    "",
 		"rubrics.jsonl": "{\"set\":\"normal\",\"row_id\":\"n1\",\"rubric_id\":\"r1\",\"text\":\"Synthetic rubric\",\"absolute\":false}\n",
 	} {
@@ -82,7 +82,7 @@ func newEvalGateFiles(t *testing.T) gateTestFiles {
 	}
 	evalGateWrite(t, f.manifest, evalGateJSON(t, manifest))
 	watermarks := map[string]any{
-		"active_release_id": nil, "done_documents": 3,
+		"domain": "fixture", "active_release_id": nil, "done_documents": 3,
 		"stores": map[string]any{"fixture": map[string]any{
 			"seen_seq": 0, "snapshot_seq": 0, "product_count": 1, "variant_count": 0, "edge_count": 0,
 			"pushed_at": nil, "release_id": nil, "materialized_activation_seq": nil,
@@ -90,7 +90,11 @@ func newEvalGateFiles(t *testing.T) gateTestFiles {
 	}
 	var phases []map[string]any
 	for _, phase := range []string{"start", "resume", "end"} {
-		phases = append(phases, map[string]any{"phase": phase, "at": "2026-01-01T00:00:00Z",
+		at := "2026-01-01T00:00:00Z"
+		if phase == "end" {
+			at = "2026-01-01T00:00:01Z"
+		}
+		phases = append(phases, map[string]any{"phase": phase, "at": at,
 			"idle": map[string]int{"in_flight_documents": 0}, "watermarks": watermarks})
 	}
 	baseSHA, candidateSHA, vocabulary := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 64)
@@ -112,7 +116,7 @@ func newEvalGateFiles(t *testing.T) gateTestFiles {
 				inv := fmt.Sprintf("fixture-run-%s-%s-%d-1", arm, set, repeat)
 				var rows []byte
 				for _, id := range ids {
-					answer := fmt.Sprintf(`{"contract":"gkg-answer/2","id":"fixture-result","status":"completed","output_text":"Sample.","products":[{"product_id":"p1","title":"Part A"}],"alternatives":[{"product_id":"p2","title":"Part B"}],"passages":[],"usage":%s}`, gateTestUsage)
+					answer := fmt.Sprintf(`{"contract":"gkg-answer/2","id":"fixture-result","status":"completed","domain":"fixture","output_text":"Sample.","products":[{"product_id":"p1","title":"Part A"}],"alternatives":[{"product_id":"p2","title":"Part B"}],"passages":[],"usage":%s}`, gateTestUsage)
 					row := map[string]any{
 						"id": id, "arm": arm, "route": "responses", "http_status": 200, "response": json.RawMessage(answer),
 						"pre_cleaning_reply": "Sample.", "settings_hash": evalGateDigest([]byte(arm + set)),
@@ -163,6 +167,24 @@ func TestEvalGateScoreBlindLabelsAndRescore(t *testing.T) {
 		!strings.Contains(blind, "Part A") || !strings.Contains(blind, "Part B") || !strings.Contains(blind, "Synthetic input A") {
 		t.Fatalf("blind export = (%d, %q, %q)", code, blind, stderr)
 	}
+	importEvalGateVotes(t, f, blind)
+	last := f.score(t, "PASS")["meta"].(map[string]any)
+	if first["manifest_digest"] != last["manifest_digest"] || first["receipt_set_digest"] != last["receipt_set_digest"] || first["label_revision_digest"] == last["label_revision_digest"] {
+		t.Fatal("rescore must change only the label revision binding")
+	}
+	cand := last["candidate"].(map[string]any)
+	settings := cand["settings_hashes"].(map[string]any)
+	if cand["vocabulary_sha256"] != strings.Repeat("d", 64) || len(settings) != 2 || settings["normal"] == settings["other"] ||
+		cand["settings_hash"] != evalGateDigest(evalGateJSON(t, settings)) {
+		t.Fatalf("unexpected candidate bindings: %v", cand)
+	}
+	if code, got, err := f.invoke(t, "labels", "export", "--manifest", f.manifest, "--run", f.run); code != 0 || got != "" {
+		t.Fatalf("labeled export = (%d, %q, %q)", code, got, err)
+	}
+}
+
+func importEvalGateVotes(t *testing.T, f gateTestFiles, blind string) {
+	t.Helper()
 	var votes bytes.Buffer
 	enc := json.NewEncoder(&votes)
 	for _, raw := range strings.Split(strings.TrimSpace(blind), "\n") {
@@ -177,22 +199,9 @@ func TestEvalGateScoreBlindLabelsAndRescore(t *testing.T) {
 	}
 	path := filepath.Join(f.root, "votes.jsonl")
 	evalGateWrite(t, path, votes.Bytes())
-	code, _, stderr = f.invoke(t, "labels", "import", "--manifest", f.manifest, "--run", f.run, path)
+	code, _, stderr := f.invoke(t, "labels", "import", "--manifest", f.manifest, "--run", f.run, path)
 	if code != 0 {
 		t.Fatalf("import = (%d, %q)", code, stderr)
-	}
-	last := f.score(t, "PASS")["meta"].(map[string]any)
-	if first["manifest_digest"] != last["manifest_digest"] || first["receipt_set_digest"] != last["receipt_set_digest"] || first["label_revision_digest"] == last["label_revision_digest"] {
-		t.Fatal("rescore must change only the label revision binding")
-	}
-	cand := last["candidate"].(map[string]any)
-	settings := cand["settings_hashes"].(map[string]any)
-	if cand["vocabulary_sha256"] != strings.Repeat("d", 64) || len(settings) != 2 || settings["normal"] == settings["other"] ||
-		cand["settings_hash"] != evalGateDigest(evalGateJSON(t, settings)) {
-		t.Fatalf("unexpected candidate bindings: %v", cand)
-	}
-	if code, got, err := f.invoke(t, "labels", "export", "--manifest", f.manifest, "--run", f.run); code != 0 || got != "" {
-		t.Fatalf("labeled export = (%d, %q, %q)", code, got, err)
 	}
 }
 
@@ -301,7 +310,7 @@ func TestEvalGateAttempts(t *testing.T) {
 			path := filepath.Join(f.run, "receipts", inv+".json")
 			r := evalGateObject(t, evalGateRead(t, path))
 			if !success {
-				r["exit_status"] = 4
+				r["exit_status"] = 2
 				evalGateWrite(t, path, evalGateJSON(t, r))
 			}
 			r["invocation_id"], r["attempt"], r["exit_status"] = retry, 2, 0

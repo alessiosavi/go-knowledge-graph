@@ -34,6 +34,7 @@ type Response struct {
 	Contract     string    `json:"contract"`
 	ID           string    `json:"id"`
 	Status       string    `json:"status"`
+	Domain       string    `json:"domain,omitempty"`
 	OutputText   string    `json:"output_text"`
 	Products     []Card    `json:"products"`
 	Alternatives []Card    `json:"alternatives"`

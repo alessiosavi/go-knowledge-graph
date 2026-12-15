@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+func TestEvalGateGoldRecordOnlyCitationMigration(t *testing.T) {
+	const entry = `{"row_id":"q","absolute":true,"expect":"cards","alternatives":"any","cite_groups":`
+	const chunk = "0123456789abcdef0123456789abcdef-c1"
+	mixed := `[["record:p1","` + chunk + `"]]`
+	if _, err := LoadGold(strings.NewReader(entry + mixed + "}")); err != nil {
+		t.Fatalf("mixed group with a chunk ID: %v", err)
+	}
+	groups := `[["` + chunk + `"],["record:p1","record:p2"]]`
+	if _, err := LoadGold(strings.NewReader(entry + groups + "}")); err == nil || !strings.Contains(err.Error(), "Spec C") {
+		t.Fatalf("record-only citation group needs a migration error, got %v", err)
+	}
+}
+
 func TestEvalGateGoldDistinctEligibleAndReturnedCitations(t *testing.T) {
 	const chunk = "0123456789abcdef0123456789abcdef-c1"
 	const goldJSON = `{"row_id":"q","absolute":true,"expect":"cards","alternatives":"any","min_distinct_eligible":3,"eligible_product_ids":["p1","p2","p3"],"cite_groups":[["` + chunk + `"]]}`
