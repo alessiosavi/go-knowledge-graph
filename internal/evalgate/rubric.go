@@ -16,12 +16,13 @@ type Rubric struct {
 }
 
 type RubricKey struct {
-	Set          string `json:"set"`
-	RowID        string `json:"row_id"`
-	Repeat       int    `json:"repeat"`
-	Arm          string `json:"arm"`
-	OutputSHA256 string `json:"output_sha256"`
-	RubricID     string `json:"rubric_id"`
+	Set           string `json:"set"`
+	RowID         string `json:"row_id"`
+	Repeat        int    `json:"repeat"`
+	Arm           string `json:"arm"`
+	OutputSHA256  string `json:"output_sha256"`
+	HistorySHA256 string `json:"history_sha256,omitempty"`
+	RubricID      string `json:"rubric_id"`
 }
 
 type RubricLabel struct {
@@ -65,14 +66,20 @@ func LoadRubrics(r io.Reader) ([]Rubric, error) {
 	return rubrics, nil
 }
 
-// Key binds a resolved label to the exact raw reply in one invocation.
+// Key binds a resolved label to the raw reply and verified request history.
 func (r Rubric) Key(row Row, repeat int) RubricKey {
-	return RubricKey{Set: r.Set, RowID: r.RowID, Repeat: repeat, Arm: row.Arm,
+	key := RubricKey{Set: r.Set, RowID: r.RowID, Repeat: repeat, Arm: row.Arm,
 		OutputSHA256: sha256Hex([]byte(row.PreCleaningReply)), RubricID: r.RubricID}
+	if len(row.history) > 0 {
+		raw, _ := json.Marshal(row.history)
+		key.HistorySHA256 = sha256Hex(raw)
+	}
+	return key
 }
 
 func (key RubricKey) valid() bool {
-	return key.Repeat >= 0 && (key.Arm == "base" || key.Arm == "candidate") && validSHA256(key.OutputSHA256)
+	return key.Repeat >= 0 && (key.Arm == "base" || key.Arm == "candidate") && validSHA256(key.OutputSHA256) &&
+		(key.HistorySHA256 == "" || validSHA256(key.HistorySHA256))
 }
 
 func rubricVerdict(v string) bool { return v == "pass" || v == "fail" || v == "unsure" }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
 
@@ -93,7 +94,7 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 				inv := fmt.Sprintf("fixture-run-%s-other-%d-1", arm, repeat)
 				path := filepath.Join(fixture.run, "outputs", inv+".jsonl")
 				metadata := evalAgentMetadata{Arm: arm, Manifest: evalGateDigest(questions), SnapshotID: "fixture-run",
-					SettingsHash: evalGateDigest([]byte(arm + "other"))}
+					SettingsHash: evalGateDigest([]byte(arm + "other")), RunID: inv}
 				var output bytes.Buffer
 				encoder := json.NewEncoder(&output)
 				calls := 0
@@ -106,7 +107,7 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 					}
 					io.WriteString(w, reply)
 				})
-				err := runEvalAgentChain(t.Context(), handler, nil, selected[0], metadata, evalHistoryCommerce,
+				err := runEvalAgentChain(t.Context(), handler, nil, selected[0], metadata, evalgate.HistoryCommerce,
 					func() error { return nil }, func(row evalAgentStructuredAnswer) error { return encoder.Encode(row) })
 				if err != nil {
 					t.Fatal(err)
@@ -114,6 +115,7 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 				evalGateWrite(t, path, output.Bytes())
 				fixture.edit(t, filepath.Join(fixture.run, "receipts", inv+".json"), func(r map[string]any) {
 					r["questions_sha256"], r["output_sha256"], r["rows_written"] = evalGateDigest(questions), evalGateDigest(output.Bytes()), 4
+					r["history_profile"] = evalgate.HistoryCommerce
 				})
 			}
 		}
@@ -153,10 +155,10 @@ func readEvalAgentHistoryGoldens(t *testing.T) []evalAgentHistoryGolden {
 func TestEvalAgentHistoryProfileGoldens(t *testing.T) {
 	for _, golden := range readEvalAgentHistoryGoldens(t) {
 		for profile, expected := range map[string][]agent.HistoryTurn{
-			evalHistoryWebUI: golden.WebUI, evalHistoryCommerce: golden.Commerce,
+			evalgate.HistoryWebUI: golden.WebUI, evalgate.HistoryCommerce: golden.Commerce,
 		} {
 			t.Run(golden.Name+"/"+profile, func(t *testing.T) {
-				window, _, err := evalAgentHistoryWindow(profile, golden.History)
+				window, _, err := evalgate.HistoryWindow(profile, golden.History)
 				if err != nil || !slices.Equal(window, expected) {
 					t.Fatalf("profile window differs from original client: got %d entries, want %d (%v)", len(window), len(expected), err)
 				}
@@ -171,11 +173,11 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 	replies := []string{golden.History[1].Text, golden.History[3].Text,
 		golden.History[5].Text + "[[fixture.invalid:missing]]", "Synthetic final reply."}
 	firstPair := golden.History[:2]
-	for _, profile := range []string{evalHistoryWebUI, evalHistoryCommerce} {
+	for _, profile := range []string{evalgate.HistoryWebUI, evalgate.HistoryCommerce} {
 		for _, resume := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/resume=%t", profile, resume), func(t *testing.T) {
 				wantHistory := [][]agent.HistoryTurn{nil, firstPair, golden.History[2:4], golden.WebUI}
-				if profile == evalHistoryCommerce {
+				if profile == evalgate.HistoryCommerce {
 					wantHistory[2] = []agent.HistoryTurn{golden.History[0], golden.History[2]}
 					wantHistory[3] = golden.Commerce
 				}
@@ -201,7 +203,7 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 					Auth: config.AuthStatic, APIKey: "fixture-key",
 				}}
 				opt := evalAgentOptions{route: evalResponsesRoute, questions: f.questions, snapshotID: f.runID,
-					out: f.out, arm: "DS", providerArm: "DS", manifest: f.manifest, historyProfile: profile}
+					out: f.out, arm: "DS", providerArm: "DS", manifest: f.manifest, historyProfile: profile, runID: f.runID}
 				questions, err := readEvalAgentQuestions(opt, cfg.Agent)
 				if err != nil || len(questions) != 1 {
 					t.Fatalf("load chain: %v, %v", questions, err)
@@ -212,10 +214,10 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 					t.Fatal(err)
 				}
 				other := opt
-				if profile == evalHistoryWebUI {
-					other.historyProfile = evalHistoryCommerce
+				if profile == evalgate.HistoryWebUI {
+					other.historyProfile = evalgate.HistoryCommerce
 				} else {
-					other.historyProfile = evalHistoryWebUI
+					other.historyProfile = evalgate.HistoryWebUI
 				}
 				if changed, err := boundEvalAgentSettings(cfg, other, questions, nil); err != nil || changed == opt.settingsHash {
 					t.Fatalf("history profile must bind the settings hash: %q, %v", changed, err)
@@ -267,7 +269,7 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 					t.Fatal(err)
 				}
 				metadata := evalAgentMetadata{ID: q.id, Arm: opt.arm, Model: agentEvalTestModel, Manifest: f.manifest,
-					SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash}
+					SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash, RunID: opt.runID}
 				execute := func(ctx context.Context, out *os.File, after func(evalAgentStructuredAnswer)) error {
 					enc := json.NewEncoder(out)
 					return runEvalAgentChain(ctx, handler, transport, q, metadata, profile, func() error {
@@ -298,7 +300,7 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					var done map[string]evalAgentSavedAnswer
+					var done map[string]*evalgate.ChainRecord
 					out, done, err = openEvalAgentResume(opt, agentEvalTestModel, info)
 					if err != nil {
 						t.Fatal(err)
@@ -321,7 +323,8 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 				rows := agentEvalRows(t, f, 4)
 				for i, row := range rows {
 					id := fmt.Sprintf("chain#t%d", i+1)
-					if row["id"] != id || row["input"] != turns[i] || row["turn"] != float64(i+1) || row["status"] != "completed" {
+					if row["id"] != id || row["input"] != turns[i] || row["turn"] != float64(i+1) || row["status"] != "completed" ||
+						row["run_id"] != f.runID || row["history_profile"] != profile {
 						t.Fatalf("wrong turn row: %v", row)
 					}
 					entries := row["history_window"].([]any)
@@ -364,6 +367,7 @@ func TestEvalAgentFailedChainStopsSending(t *testing.T) {
 		{"timeout", `{"error":"timeout"}`, "timeout", http.StatusGatewayTimeout},
 		{"plain timeout", "timeout", "timeout", http.StatusGatewayTimeout},
 		{"refusal", `{"contract":"gkg-answer/2","status":"failed","output_text":"","warnings":["no_answer"]}`, "no_answer", http.StatusOK},
+		{"incomplete", `{"contract":"gkg-answer/2","status":"incomplete","output_text":"Partial fixture.","warnings":["truncated"]}`, "truncated", http.StatusOK},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
 			requests := 0
@@ -379,7 +383,7 @@ func TestEvalAgentFailedChainStopsSending(t *testing.T) {
 			q := evalAgentQuestion{id: "chain", answer: []byte(`{"domain":"fixture","store":false,"include":["all"]}`),
 				turns: []string{"First", "Second", "Third", "Fourth"}}
 			var rows []evalAgentStructuredAnswer
-			err := runEvalAgentChain(t.Context(), handler, nil, q, evalAgentMetadata{}, evalHistoryCommerce, func() error { return nil },
+			err := runEvalAgentChain(t.Context(), handler, nil, q, evalAgentMetadata{}, evalgate.HistoryCommerce, func() error { return nil },
 				func(row evalAgentStructuredAnswer) error {
 					rows = append(rows, row)
 					return nil
@@ -395,7 +399,7 @@ func TestEvalAgentFailedChainStopsSending(t *testing.T) {
 				}
 				if row.ID != fmt.Sprintf("chain#t%d", i+1) || row.Turn != i+1 || row.Status != wantStatus ||
 					row.Reason != reason || row.ErrorClass != reason {
-					t.Fatalf("wrong row for turn %d: %+v, %+v", i+1, row, row.evalAgentTurn)
+					t.Fatalf("wrong row for turn %d: %+v, %+v", i+1, row, row.ChainTurn)
 				}
 				if i >= 2 && (len(row.HistoryWindow) != 0 || len(row.Calls) != 0 || row.HTTPStatus != 0) {
 					t.Fatalf("unsent row has request evidence: %+v", row)

@@ -33,6 +33,7 @@ type evalAgentOptions struct {
 	questions, out, arm, family, manifest, ledger, genesis, runID, allotment, only string
 	route, providerArm, snapshotID, settingsHash, validRows, validSubset           string
 	historyProfile                                                                 string
+	bindInvocation                                                                 bool
 	exactScope                                                                     bool
 	legs                                                                           map[string]bool
 }
@@ -48,7 +49,7 @@ type evalAgentQuestion struct {
 	ask      agent.AskRequest
 	sse      bool
 	answer   []byte
-	turns    evalgate.QuestionTurns
+	turns    []string
 	progress evalAgentChainProgress
 }
 
@@ -59,6 +60,7 @@ type evalAgentMetadata struct {
 	Manifest     string `json:"manifest"`
 	SnapshotID   string `json:"snapshot_id,omitempty"`
 	SettingsHash string `json:"settings_hash,omitempty"`
+	RunID        string `json:"run_id,omitempty"`
 }
 
 type evalAgentAnswer struct {
@@ -89,7 +91,7 @@ type evalAgentStructuredAnswer struct {
 	SearchLegs       []map[string]int     `json:"search_legs"`
 
 	NamedProducts *agent.EvalNamedProducts `json:"named_products,omitempty"`
-	*evalAgentTurn
+	*evalgate.ChainTurn
 }
 
 type evalAgentSSE struct {
@@ -126,11 +128,11 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.manifest, "manifest", "", "frozen manifest SHA")
 	fs.StringVar(&opt.ledger, "ledger", "", "existing provider ledger")
 	fs.StringVar(&opt.genesis, "ledger-genesis", "", "SHA-256 of the ledger header line")
-	fs.StringVar(&opt.runID, "run-id", "", "run ID for ledger accounting")
+	fs.StringVar(&opt.runID, "run-id", "", "invocation ID for ledger accounting and chained output")
 	fs.StringVar(&opt.allotment, "allotment", "", "run allotment in USD")
 	fs.StringVar(&opt.only, "only", "", "comma-separated frozen question row IDs")
 	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask or responses)")
-	fs.StringVar(&opt.historyProfile, "history-profile", evalHistoryCommerce, "history profile for chained responses (webui or commerce)")
+	fs.StringVar(&opt.historyProfile, "history-profile", evalgate.HistoryCommerce, "history profile for chained responses (webui or commerce)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -176,8 +178,8 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	}
 	switch opt.historyProfile {
 	case "":
-		opt.historyProfile = evalHistoryCommerce
-	case evalHistoryWebUI, evalHistoryCommerce:
+		opt.historyProfile = evalgate.HistoryCommerce
+	case evalgate.HistoryWebUI, evalgate.HistoryCommerce:
 	default:
 		return fail(errors.New("history profile must be webui or commerce"))
 	}
@@ -247,6 +249,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			return fail(err)
 		}
 	}
+	opt.bindInvocation = slices.ContainsFunc(questions, func(q evalAgentQuestion) bool { return len(q.turns) != 0 })
 	if opt.snapshotID != "" {
 		opt.settingsHash, err = boundEvalAgentSettings(cfg, opt, questions, validManifest)
 		if err != nil {
@@ -355,6 +358,9 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		}
 		metadata := evalAgentMetadata{ID: q.id, Arm: opt.arm, Model: model, Manifest: opt.manifest,
 			SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash}
+		if opt.bindInvocation {
+			metadata.RunID = opt.runID
+		}
 		if len(q.turns) != 0 {
 			stopCode := 2
 			check := func() error {
@@ -563,10 +569,13 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	}
 	selectID := func(id string) bool { return len(onlyIDs) == 0 || selected[id] }
 	err = scanEvalJSONL(f, func(raw []byte) error {
+		turns, err := evalgate.ReadQuestionTurns(raw)
+		if err != nil {
+			return err
+		}
 		if opt.route == evalResponsesRoute {
 			var row struct {
-				ID    string                 `json:"id"`
-				Turns evalgate.QuestionTurns `json:"turns"`
+				ID string `json:"id"`
 			}
 			if err := json.Unmarshal(raw, &row); err != nil {
 				return err
@@ -575,12 +584,12 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 				return errors.New("question needs a unique nonempty id")
 			}
 			ids[row.ID] = true
-			if len(row.Turns) == 0 {
+			if len(turns) == 0 {
 				if err := addOutputID(row.ID); err != nil {
 					return err
 				}
 			}
-			for i := range row.Turns {
+			for i := range turns {
 				if err := addOutputID(evalgate.TurnID(row.ID, i+1)); err != nil {
 					return err
 				}
@@ -591,28 +600,27 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 				if err != nil {
 					return err
 				}
-				if len(row.Turns) != 0 {
+				if len(turns) != 0 {
 					payload, err = evalAgentChainPayload(payload)
 					if err != nil {
 						return fmt.Errorf("chain %q: %w", row.ID, err)
 					}
 				}
-				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload, turns: row.Turns})
+				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload, turns: turns})
 			}
 			return nil
 		}
 		var row struct {
-			ID              string          `json:"id"`
-			Question        string          `json:"question"`
-			Domain          string          `json:"domain"`
-			SSE             *bool           `json:"sse"`
-			ReasoningEffort *string         `json:"reasoning_effort"`
-			Turns           json.RawMessage `json:"turns"`
+			ID              string  `json:"id"`
+			Question        string  `json:"question"`
+			Domain          string  `json:"domain"`
+			SSE             *bool   `json:"sse"`
+			ReasoningEffort *string `json:"reasoning_effort"`
 		}
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return err
 		}
-		if row.Turns != nil {
+		if turns != nil {
 			return errors.New("turns require --route responses")
 		}
 		if strings.TrimSpace(row.ID) == "" || ids[row.ID] || row.SSE == nil {
@@ -682,7 +690,7 @@ func evalResponsesPayload(raw []byte) ([]byte, error) {
 	return append(payload, '}'), nil
 }
 
-func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileInfo) (*os.File, map[string]evalAgentSavedAnswer, error) {
+func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileInfo) (*os.File, map[string]*evalgate.ChainRecord, error) {
 	f, err := os.OpenFile(opt.out, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -704,7 +712,7 @@ func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileI
 		_ = f.Close()
 		return nil, nil, fmt.Errorf("lock answer file: %w", err)
 	}
-	done := make(map[string]evalAgentSavedAnswer)
+	done := make(map[string]*evalgate.ChainRecord)
 	err = scanEvalJSONL(f, func(raw []byte) error {
 		var row struct {
 			evalAgentMetadata
@@ -733,21 +741,14 @@ func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileI
 		if _, duplicate := done[row.ID]; row.ID == "" || duplicate {
 			return errors.New("missing or duplicate answer id")
 		}
-		var saved evalAgentSavedAnswer
+		if (opt.bindInvocation || row.Turn != nil || row.RunID != "") && (row.RunID == "" || row.RunID != opt.runID) {
+			return errors.New("answer invocation run id mismatch")
+		}
+		var saved *evalgate.ChainRecord
 		if row.Turn != nil {
-			saved.turn = new(evalAgentTurn)
-			chained := struct {
-				*evalAgentTurn
-				Response json.RawMessage `json:"response"`
-			}{evalAgentTurn: saved.turn}
-			if err := json.Unmarshal(raw, &chained); err != nil {
+			saved = new(evalgate.ChainRecord)
+			if err := json.Unmarshal(raw, saved); err != nil {
 				return err
-			}
-			if chained.Status == "completed" {
-				saved.outputText, err = evalAgentResponseText(chained.Response)
-				if err != nil {
-					return err
-				}
 			}
 		}
 		done[row.ID] = saved

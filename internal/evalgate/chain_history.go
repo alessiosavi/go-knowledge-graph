@@ -1,8 +1,9 @@
-package main
+package evalgate
 
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,29 +11,40 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 )
 
 const (
-	evalHistoryWebUI    = "webui"
-	evalHistoryCommerce = "commerce"
-	evalHistoryEntries  = 6
-	evalHistoryChars    = 1000
-	evalHistoryBytes    = 4096
+	HistoryWebUI       = "webui"
+	HistoryCommerce    = "commerce"
+	evalHistoryEntries = 6
+	evalHistoryChars   = 1000
+	evalHistoryBytes   = 4096
 )
 
-type evalAgentHistoryEntry struct {
+type HistoryEvidence struct {
 	Role   string `json:"role"`
 	SHA256 string `json:"sha256"`
 	Bytes  int    `json:"bytes"`
 }
 
-func evalAgentHistoryWindow(profile string, history []agent.HistoryTurn) ([]agent.HistoryTurn, []evalAgentHistoryEntry, error) {
-	var window []agent.HistoryTurn
+func (h *HistoryEvidence) UnmarshalJSON(raw []byte) error {
+	type evidence HistoryEvidence
+	// A missing or null byte count must differ even from an empty entry.
+	decoded := evidence{Bytes: -1}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*h = HistoryEvidence(decoded)
+	return nil
+}
+
+func HistoryWindow(profile string, history []conversation.HistoryTurn) ([]conversation.HistoryTurn, []HistoryEvidence, error) {
+	var window []conversation.HistoryTurn
 	switch profile {
-	case evalHistoryWebUI:
+	case HistoryWebUI:
 		window = evalWebUIHistory(history)
-	case evalHistoryCommerce:
+	case HistoryCommerce:
 		window = evalCommerceHistory(history)
 	default:
 		return nil, nil, fmt.Errorf("unknown history profile %q", profile)
@@ -41,7 +53,7 @@ func evalAgentHistoryWindow(profile string, history []agent.HistoryTurn) ([]agen
 	if len(window) > evalHistoryEntries {
 		return nil, nil, errors.New("profile history exceeds the Responses entry limit")
 	}
-	evidence := make([]evalAgentHistoryEntry, 0, len(window))
+	evidence := make([]HistoryEvidence, 0, len(window))
 	total := 0
 	for _, turn := range window {
 		if (turn.Role != "user" && turn.Role != "assistant") || !utf8.ValidString(turn.Text) ||
@@ -49,7 +61,7 @@ func evalAgentHistoryWindow(profile string, history []agent.HistoryTurn) ([]agen
 			return nil, nil, errors.New("profile produced an invalid Responses history entry")
 		}
 		total += len(turn.Text)
-		evidence = append(evidence, evalAgentHistoryEntry{Role: turn.Role,
+		evidence = append(evidence, HistoryEvidence{Role: turn.Role,
 			SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(turn.Text))), Bytes: len(turn.Text)})
 	}
 	if total > evalHistoryBytes {
@@ -58,8 +70,28 @@ func evalAgentHistoryWindow(profile string, history []agent.HistoryTurn) ([]agen
 	return window, evidence, nil
 }
 
+// ChainReplay reconstructs the bounded request history from recorded replies.
+type ChainReplay struct {
+	Failed  bool
+	history []conversation.HistoryTurn
+}
+
+func (c *ChainReplay) Window(profile string) ([]conversation.HistoryTurn, []HistoryEvidence, error) {
+	return HistoryWindow(profile, c.history)
+}
+
+func (c *ChainReplay) Remember(profile, user, assistant string) {
+	c.history = append(c.history, conversation.HistoryTurn{Role: "user", Text: user})
+	if profile != HistoryWebUI || assistant != "" {
+		c.history = append(c.history, conversation.HistoryTurn{Role: "assistant", Text: assistant})
+	}
+	// Web UI truncates on append. Commerce can look farther back for a
+	// user entry, but this runner appends a user entry with every reply.
+	c.history = c.history[max(0, len(c.history)-evalHistoryEntries):]
+}
+
 // evalWebUIHistory ports boundedAnswerHistory from internal/webui/assets/app.js.
-func evalWebUIHistory(history []agent.HistoryTurn) []agent.HistoryTurn {
+func evalWebUIHistory(history []conversation.HistoryTurn) []conversation.HistoryTurn {
 	window := slices.Clone(history[max(0, len(history)-evalHistoryEntries):])
 	total := 0
 	for i, turn := range window {
@@ -76,7 +108,7 @@ func evalWebUIHistory(history []agent.HistoryTurn) []agent.HistoryTurn {
 
 // evalCommerceHistory ports _graph_history from commerce-agent/document_graph.py.
 // The runner constructs typed entries, so the Python mapping checks are implicit.
-func evalCommerceHistory(history []agent.HistoryTurn) []agent.HistoryTurn {
+func evalCommerceHistory(history []conversation.HistoryTurn) []conversation.HistoryTurn {
 	first := max(0, len(history)-evalHistoryEntries)
 	recent := make([]int, 0, evalHistoryEntries+1)
 	hasUser := false
@@ -102,7 +134,7 @@ func evalCommerceHistory(history []agent.HistoryTurn) []agent.HistoryTurn {
 		}
 		return cmp.Compare(j, i)
 	})
-	retained := make(map[int]agent.HistoryTurn, evalHistoryEntries)
+	retained := make(map[int]conversation.HistoryTurn, evalHistoryEntries)
 	remaining := evalHistoryBytes
 	for _, i := range recent {
 		turn := history[i]
@@ -121,7 +153,7 @@ func evalCommerceHistory(history []agent.HistoryTurn) []agent.HistoryTurn {
 		}
 	}
 	slices.Sort(recent)
-	window := make([]agent.HistoryTurn, 0, len(retained))
+	window := make([]conversation.HistoryTurn, 0, len(retained))
 	for _, i := range recent {
 		if turn, ok := retained[i]; ok {
 			window = append(window, turn)

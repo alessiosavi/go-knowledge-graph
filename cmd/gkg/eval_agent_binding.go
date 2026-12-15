@@ -8,6 +8,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
 )
 
@@ -40,7 +41,7 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		if len(q.turns) != 0 {
 			profile := opt.historyProfile
 			if profile == "" {
-				profile = evalHistoryCommerce
+				profile = evalgate.HistoryCommerce
 			}
 			settings["history_profile"] = profile
 		}

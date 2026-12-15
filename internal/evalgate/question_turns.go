@@ -7,22 +7,26 @@ import (
 	"strings"
 )
 
-// QuestionTurns is optional in a frozen question. When present it must contain
-// at least one user text.
-type QuestionTurns []string
-
-func (t *QuestionTurns) UnmarshalJSON(raw []byte) error {
+// ReadQuestionTurns recognizes only the exact turns key in a frozen row.
+func ReadQuestionTurns(raw []byte) ([]string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	value, exists := fields["turns"]
+	if !exists {
+		return nil, nil
+	}
 	var turns []string
-	if err := json.Unmarshal(raw, &turns); err != nil || len(turns) == 0 {
-		return errors.New("turns must be a nonempty array of user texts")
+	if err := json.Unmarshal(value, &turns); err != nil || len(turns) == 0 {
+		return nil, errors.New("turns must be a nonempty array of user texts")
 	}
 	for _, text := range turns {
 		if strings.TrimSpace(text) == "" {
-			return errors.New("turns must contain nonblank user texts")
+			return nil, errors.New("turns must contain nonblank user texts")
 		}
 	}
-	*t = turns
-	return nil
+	return turns, nil
 }
 
 // TurnID identifies one 1-based turn in both output and frozen scoring rows.

@@ -7,42 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
 
-const evalAgentPriorTurnFailed = "prior_turn_failed"
-
-type evalAgentTurn struct {
-	Turn          int                     `json:"turn"`
-	Input         string                  `json:"input"`
-	HistoryWindow []evalAgentHistoryEntry `json:"history_window"`
-	Status        string                  `json:"status"`
-	Reason        string                  `json:"reason,omitempty"`
-}
-
-type evalAgentSavedAnswer struct {
-	turn       *evalAgentTurn
-	outputText *string
-}
-
 type evalAgentChainProgress struct {
-	next    int
-	history []agent.HistoryTurn
-	failed  bool
-}
-
-func (c *evalAgentChainProgress) remember(profile, user, assistant string) {
-	c.history = append(c.history, agent.HistoryTurn{Role: "user", Text: user})
-	if profile != evalHistoryWebUI || assistant != "" {
-		c.history = append(c.history, agent.HistoryTurn{Role: "assistant", Text: assistant})
-	}
-	// Web UI truncates on append. Commerce can look farther back for a
-	// user entry, but this runner appends a user entry with every reply.
-	c.history = c.history[max(0, len(c.history)-evalHistoryEntries):]
+	evalgate.ChainReplay
+	next int
 }
 
 // Base fields are shared across turns. Caller history and a stored response ID
@@ -91,17 +64,8 @@ func evalAgentTurnPayload(base []byte, input string, history []agent.HistoryTurn
 	return json.Marshal(wire)
 }
 
-func evalAgentResponseText(raw json.RawMessage) (*string, error) {
-	var response struct {
-		OutputText *string `json:"output_text"`
-	}
-	err := json.Unmarshal(raw, &response)
-	return response.OutputText, err
-}
-
-// Resume from a durable prefix. A saved success supplies the cleaned text
-// from that turn; a saved failure supplies only the terminal chain state.
-func resumeEvalAgentChain(q evalAgentQuestion, done map[string]evalAgentSavedAnswer, profile string) (evalAgentChainProgress, error) {
+// Resume from a durable prefix, verifying the same evidence the scorer uses.
+func resumeEvalAgentChain(q evalAgentQuestion, done map[string]*evalgate.ChainRecord, profile string) (evalAgentChainProgress, error) {
 	var progress evalAgentChainProgress
 	for i, input := range q.turns {
 		id := evalgate.TurnID(q.id, i+1)
@@ -109,33 +73,11 @@ func resumeEvalAgentChain(q evalAgentQuestion, done map[string]evalAgentSavedAns
 		if !ok {
 			continue
 		}
-		turn := saved.turn
-		if i != progress.next || turn == nil || turn.Turn != i+1 || turn.Input != input {
+		if i != progress.next || saved == nil {
 			return progress, fmt.Errorf("saved turn %q does not match the frozen chain prefix", id)
 		}
-		if progress.failed {
-			if turn.Status != "failed" || turn.Reason != evalAgentPriorTurnFailed || len(turn.HistoryWindow) != 0 {
-				return progress, fmt.Errorf("saved turn %q follows a failed turn", id)
-			}
-		} else {
-			_, evidence, err := evalAgentHistoryWindow(profile, progress.history)
-			if err != nil || !slices.Equal(evidence, turn.HistoryWindow) || turn.Reason == evalAgentPriorTurnFailed {
-				return progress, fmt.Errorf("saved turn %q does not match its history window", id)
-			}
-			switch turn.Status {
-			case "completed":
-				if saved.outputText == nil || turn.Reason != "" {
-					return progress, fmt.Errorf("saved turn %q has no completed reply", id)
-				}
-				progress.remember(profile, input, *saved.outputText)
-			case "failed":
-				if turn.Reason == "" {
-					return progress, fmt.Errorf("saved turn %q has no failure reason", id)
-				}
-				progress.failed = true
-			default:
-				return progress, fmt.Errorf("saved turn %q has an invalid status", id)
-			}
+		if _, err := progress.VerifyTurn(profile, i+1, input, *saved); err != nil {
+			return progress, fmt.Errorf("saved turn %q: %w", id, err)
 		}
 		progress.next++
 	}
@@ -147,14 +89,18 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 	progress := q.progress
 	var stop error
 	for i := progress.next; i < len(q.turns); i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		input := q.turns[i]
 		metadata.ID = evalgate.TurnID(q.id, i+1)
-		turn := &evalAgentTurn{Turn: i + 1, Input: input, HistoryWindow: []evalAgentHistoryEntry{}}
-		if progress.failed {
-			turn.Status, turn.Reason = "failed", evalAgentPriorTurnFailed
+		turn := &evalgate.ChainTurn{Turn: i + 1, Input: input, HistoryProfile: profile,
+			HistoryWindow: []evalgate.HistoryEvidence{}}
+		if progress.Failed {
+			turn.Status, turn.Reason = "failed", evalgate.PriorTurnFailed
 			row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
 				ErrorClass: turn.Reason, VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{},
-				evalAgentTurn: turn}
+				ChainTurn: turn}
 			if err := appendRow(row); err != nil {
 				return err
 			}
@@ -163,7 +109,7 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 		if err := check(); err != nil {
 			return err
 		}
-		history, evidence, err := evalAgentHistoryWindow(profile, progress.history)
+		history, evidence, err := progress.Window(profile)
 		if err != nil {
 			return fmt.Errorf("turn %q: %w", metadata.ID, err)
 		}
@@ -181,21 +127,26 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 			}
 		}
 		turn.HistoryWindow = evidence
-		turn.Status = "completed"
-		if row.ErrorClass == "" {
-			if row.HTTPStatus != http.StatusOK {
-				row.ErrorClass = "http"
-			} else if output, err := evalAgentResponseText(row.Response); err != nil || output == nil {
+		reply := evalgate.ChainRecord{HTTPStatus: row.HTTPStatus, ErrorClass: row.ErrorClass, Response: row.Response}
+		status, text := reply.ReplayOutcome(profile)
+		if status == "failed" {
+			if row.ErrorClass == "" {
 				row.ErrorClass = "decode"
-			} else {
-				progress.remember(profile, input, *output)
+				if row.HTTPStatus != http.StatusOK {
+					row.ErrorClass = "http"
+				}
 			}
+			progress.Failed = true
+		} else {
+			progress.Remember(profile, input, text)
 		}
-		if row.ErrorClass != "" {
-			progress.failed = true
-			turn.Status, turn.Reason = "failed", row.ErrorClass
+		turn.Status, turn.Reason = status, row.ErrorClass
+		row.ChainTurn = turn
+		// An invocation interruption leaves the active turn pending. A
+		// handler timeout with a live invocation is a recorded failure.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		row.evalAgentTurn = turn
 		if err := appendRow(row); err != nil {
 			return err
 		}
@@ -203,7 +154,7 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 		if stop == nil {
 			stop = answerErr
 		}
-		if stop != nil && !progress.failed {
+		if stop != nil && !progress.Failed {
 			return stop
 		}
 	}

@@ -75,6 +75,9 @@ type frozenQuestion struct {
 	Input        string          `json:"input"`
 	Instructions string          `json:"instructions,omitempty"`
 	Context      json.RawMessage `json:"context,omitempty"`
+
+	chainID string
+	turn    int
 }
 
 type gateInputs struct {
@@ -115,11 +118,12 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 		questions := make(map[string]frozenQuestion)
 		ids := make(map[string]bool)
 		err := readJSONLines(bytes.NewReader(files[set.File]), func(raw []byte) error {
-			var q struct {
-				frozenQuestion
-				Turns QuestionTurns `json:"turns"`
-			}
+			var q frozenQuestion
 			if err := json.Unmarshal(raw, &q); err != nil {
+				return fmt.Errorf("invalid question: %w", err)
+			}
+			turns, err := ReadQuestionTurns(raw)
+			if err != nil {
 				return fmt.Errorf("invalid question: %w", err)
 			}
 			if strings.TrimSpace(q.ID) == "" {
@@ -139,12 +143,13 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 				questions[question.ID] = question
 				return nil
 			}
-			if len(q.Turns) == 0 {
-				return add(q.frozenQuestion)
+			if len(turns) == 0 {
+				return add(q)
 			}
-			for i, text := range q.Turns {
-				turn := q.frozenQuestion
+			for i, text := range turns {
+				turn := q
 				turn.ID, turn.Input = TurnID(q.ID, i+1), text
+				turn.chainID, turn.turn = q.ID, i+1
 				if err := add(turn); err != nil {
 					return err
 				}
