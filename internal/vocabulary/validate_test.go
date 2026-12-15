@@ -47,7 +47,13 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 				term(v).Readings = append(term(v).Readings, other)
 			}
 		},
-		"duplicate_reading":  func(v *Vocabulary) { term(v).Readings = append(term(v).Readings, *reading(v)) },
+		"duplicate_reading": func(v *Vocabulary) { term(v).Readings = append(term(v).Readings, *reading(v)) },
+		"unselectable_reading": func(v *Vocabulary) {
+			other := *reading(v)
+			other.ID = "reading-b"
+			other.PickPhrases, other.OtherTypePhrases, other.OtherTypeNote = nil, nil, ""
+			term(v).Readings = append(term(v).Readings, other)
+		},
 		"long_pick":          func(v *Vocabulary) { reading(v).PickPhrases[0] = strings.Repeat("a", 41) },
 		"long_other_type":    func(v *Vocabulary) { reading(v).OtherTypePhrases[0] = strings.Repeat("a", 41) },
 		"long_label":         func(v *Vocabulary) { reading(v).Label = strings.Repeat("a", 161) },
@@ -109,6 +115,17 @@ func TestValidateVocabulary(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.OtherTypePhrases, r.OtherTypeNote, r.Records, r.PickPhrases = nil, "", nil, nil
+		if err := Validate(v); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("multiple_selectable_readings", func(t *testing.T) {
+		v := validVocabulary()
+		term := &v.Terms[0]
+		pickOnly, otherTypeOnly := term.Readings[0], term.Readings[0]
+		pickOnly.OtherTypePhrases, pickOnly.OtherTypeNote = nil, ""
+		otherTypeOnly.ID, otherTypeOnly.PickPhrases = "reading-b", nil
+		term.Readings = []Reading{pickOnly, otherTypeOnly}
 		if err := Validate(v); err != nil {
 			t.Fatal(err)
 		}

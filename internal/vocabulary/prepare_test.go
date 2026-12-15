@@ -22,21 +22,26 @@ func (b bindingStub) DomainStores(context.Context, string) (bool, []string, erro
 }
 
 type evidenceStub struct {
-	passages map[string]string
-	record   string
-	scope    Scope
+	passages   map[string]string
+	record     string
+	scope      Scope
+	passageErr error
+	recordErr  error
 }
 
 func (e evidenceStub) Passage(_ context.Context, scope Scope, id string) (Passage, error) {
+	if e.passageErr != nil {
+		return Passage{}, e.passageErr
+	}
 	text, found := e.passages[id]
 	if scope != e.scope || !found {
-		return Passage{}, errors.New("passage unavailable")
+		return Passage{}, fmt.Errorf("scoped read: %w", ErrPassageNotFound)
 	}
 	return Passage{ID: id, Text: []byte(text), SHA256: testDigest(text)}, nil
 }
 
 func (e evidenceStub) RecordText(_ context.Context, scope Scope, _, _ string) (string, bool, error) {
-	return e.record, scope == e.scope, nil
+	return e.record, scope == e.scope, e.recordErr
 }
 
 func TestPrepareStoreBinding(t *testing.T) {
@@ -109,6 +114,31 @@ func TestPrepareUnavailableEvidence(t *testing.T) {
 			want := []DisabledTerm{{Term: v.Terms[0].ID, Reason: tc.reason}}
 			if len(active.Terms) != 0 || status.State != "off" || !reflect.DeepEqual(status.Disabled, want) {
 				t.Fatalf("Prepare = %+v, %+v, want the term disabled for %s", active, status, tc.reason)
+			}
+		})
+	}
+}
+
+func TestPrepareEvidenceReadErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*evidenceStub)
+	}{
+		{"passage_timeout", func(e *evidenceStub) { e.passageErr = context.DeadlineExceeded }},
+		{"record_failure", func(e *evidenceStub) { e.recordErr = errors.New("temporary read failure") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := validVocabulary()
+			store := bindingStub{ids: []string{"catalogue.invalid"}}
+			ev := evidenceStub{
+				passages: map[string]string{v.Terms[0].Readings[0].Passages[0].ID: "source text"},
+				record:   "sample value", scope: Scope{Domain: v.Domain, Store: store.ids[0]},
+			}
+			tc.mutate(&ev)
+			active, status := Prepare(t.Context(), v, "file-digest", store, ev)
+			want := []DisabledTerm{{Term: v.Terms[0].ID, Reason: "evidence_read_error"}}
+			if len(active.Terms) != 0 || status.State != "error" || !reflect.DeepEqual(status.Disabled, want) {
+				t.Fatalf("Prepare = %+v, %+v, want the term disabled for a read error", active, status)
 			}
 		})
 	}

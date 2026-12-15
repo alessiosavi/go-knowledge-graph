@@ -59,7 +59,8 @@ var ErrPassageNotFound = errors.New("vocabulary passage not found")
 
 // EvidenceChecker reads exact stored evidence within a single-store domain.
 // Passage returns the raw bytes and their SHA-256. RecordText returns the
-// stored text for the exact key, with found=false if the scoped key is absent.
+// stored text for the exact key on the canonical owner, with found=false if
+// the scoped owner or key is absent.
 type EvidenceChecker interface {
 	Passage(ctx context.Context, scope Scope, id string) (Passage, error)
 	RecordText(ctx context.Context, scope Scope, productID, textKey string) (string, bool, error)

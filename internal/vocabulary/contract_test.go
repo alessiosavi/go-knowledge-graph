@@ -2,6 +2,7 @@ package vocabulary
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestSourceContract(t *testing.T) {
@@ -74,6 +76,31 @@ func TestSourceContract(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestVocabularyFileSourceSizeLimit(t *testing.T) {
+	const limit = 256 << 10
+	v := validVocabulary()
+	path := filepath.Join(t.TempDir(), v.Domain+".json")
+	source := FileSource(filepath.Dir(path))
+	encoded := vocabularyJSON(t, v)
+	atLimit := append(encoded, bytes.Repeat([]byte(" "), limit-len(encoded))...)
+	if err := os.WriteFile(path, atLimit, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := source.Load(t.Context(), v.Domain)
+	if err != nil || !bytes.Equal(raw, atLimit) {
+		t.Fatalf("Load at size limit: read %d bytes, error %v", len(raw), err)
+	}
+	if err := os.WriteFile(path, append(atLimit, ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, raw, err = source.Load(ctx, v.Domain)
+	if err == nil || raw != nil || ctx.Err() != nil {
+		t.Fatalf("oversized Load: read %d bytes, error %v, context %v", len(raw), err, ctx.Err())
 	}
 }
 

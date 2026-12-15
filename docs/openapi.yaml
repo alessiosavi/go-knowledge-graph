@@ -3475,7 +3475,7 @@ components:
             state:
               type: string
               enum: ['on', 'off', error]
-              description: On when any domain has active terms. With no active domains, error indicates a load or binding error and off indicates a dormant vocabulary.
+              description: On when any domain has active terms. With no active domains, error indicates a file, binding, or evidence read error and off indicates a dormant vocabulary.
             domains:
               type: array
               items:
@@ -3492,7 +3492,10 @@ components:
                       required: [term, reason]
                       properties:
                         term: { type: string }
-                        reason: { type: string, enum: [stale_passage, missing_passage, record_mismatch] }
+                        reason:
+                          type: string
+                          enum: [stale_passage, missing_passage, record_mismatch, evidence_read_error]
+                          description: An evidence_read_error indicates a failed or timed-out startup evidence read. The term stays disabled until restart.
         deprecated_routes:
           type: object
           nullable: true

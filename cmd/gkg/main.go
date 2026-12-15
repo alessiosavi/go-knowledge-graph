@@ -601,7 +601,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	defer startChunkVectorWorker(ctx, chunkWorker)()
 
-	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary.Dir, st, st)
+	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
 	rest := newAPIServer(state, cfg, st, pipe, emb, metrics, vocab)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,

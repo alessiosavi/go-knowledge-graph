@@ -44,9 +44,10 @@ type Config struct {
 	Limits       LimitsConfig      `yaml:"limits"`
 }
 
-// VocabularyConfig locates the private per-domain vocabulary files.
+// VocabularyConfig controls loading the private per-domain vocabulary files.
 type VocabularyConfig struct {
-	Dir string `yaml:"dir"`
+	Dir            string        `yaml:"dir"`
+	StartupTimeout time.Duration `yaml:"startup_timeout"`
 }
 
 // MemgraphConfig points at the Memgraph instance.
@@ -377,9 +378,11 @@ func (c LimitsConfig) ReadTimeout() time.Duration {
 
 func defaults() Config {
 	return Config{
-		Memgraph:   MemgraphConfig{URI: "bolt://localhost:7687"},
-		Server:     ServerConfig{Addr: ":8080"},
-		Vocabulary: VocabularyConfig{Dir: "/etc/gkg/data/vocabulary"},
+		Memgraph: MemgraphConfig{URI: "bolt://localhost:7687"},
+		Server:   ServerConfig{Addr: ":8080"},
+		Vocabulary: VocabularyConfig{
+			Dir: "/etc/gkg/data/vocabulary", StartupTimeout: 10 * time.Second,
+		},
 		Extractor: ExtractorConfig{
 			Mode:    "sidecar",
 			OpenAI:  OpenAIConfig{BaseURL: "https://api.openai.com/v1", Model: "deepseek-v4.1-flash"},
@@ -492,6 +495,9 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.ProductText.validate(); err != nil {
 		return Config{}, err
+	}
+	if cfg.Vocabulary.StartupTimeout <= 0 {
+		return Config{}, errors.New("config: GKG_VOCABULARY_STARTUP_TIMEOUT must be a positive duration")
 	}
 	if err := cfg.validateLLM(); err != nil {
 		return Config{}, err

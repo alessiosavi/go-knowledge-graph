@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
@@ -25,12 +26,14 @@ type vocabularyStatus struct {
 
 // LoadVocabulary discovers and verifies the staged files once at startup. File
 // and evidence failures stay local to the affected vocabulary.
-func LoadVocabulary(ctx context.Context, dir string, stores vocabulary.StoreBinding, ev vocabulary.EvidenceChecker) VocabularyStartup {
+func LoadVocabulary(ctx context.Context, cfg config.VocabularyConfig, stores vocabulary.StoreBinding, ev vocabulary.EvidenceChecker) VocabularyStartup {
 	startup := VocabularyStartup{status: vocabularyStatus{State: "off", Domains: []vocabulary.Status{}}}
-	if dir == "" {
+	if cfg.Dir == "" {
 		return startup
 	}
-	source := vocabulary.FileSource(dir)
+	ctx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)
+	defer cancel()
+	source := vocabulary.FileSource(cfg.Dir)
 	domains, err := source.Domains()
 	if errors.Is(err, fs.ErrNotExist) {
 		return startup

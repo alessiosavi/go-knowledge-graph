@@ -54,6 +54,9 @@ func validateTerm(term Term, terms, readings map[string]bool) error {
 		return fmt.Errorf("term must contain 1 to 4 readings")
 	}
 	for i, reading := range term.Readings {
+		if len(term.Readings) > 1 && len(reading.PickPhrases) == 0 && len(reading.OtherTypePhrases) == 0 {
+			return fmt.Errorf("readings[%d] must have pick_phrases or other_type_phrases in a multi-reading term", i)
+		}
 		if err := validateReading(reading, readings); err != nil {
 			return fmt.Errorf("readings[%d]: %w", i, err)
 		}
