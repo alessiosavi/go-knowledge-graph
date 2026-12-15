@@ -95,23 +95,6 @@ func TestAWSBoxUsesOperatorLoggingMode(t *testing.T) {
 	}
 }
 
-func TestAWSDeployRevisionBeforeJournald(t *testing.T) {
-	for _, mode := range []string{"absent", "json-file"} {
-		t.Run(mode, func(t *testing.T) {
-			h := newAWS(t)
-			h.write("repo/.deployed-sha", "prev123\n")
-			if mode == "json-file" {
-				h.write("repo/logging.mode", "json-file\n")
-			}
-			h.mode("before-journald")
-			h.ok("box/deploy.sh", "old123")
-			if h.count("journalctl") != 0 || h.count("make up") != 1 {
-				t.Fatal("deploy of an older revision should start the stack without journal setup")
-			}
-		})
-	}
-}
-
 const journalOverride = "-f deploy/compose.journald.yml"
 
 func TestAWSDeployRollbackKeepsOperatorLoggingMode(t *testing.T) {
@@ -174,59 +157,90 @@ func TestAWSDeployRollbackKeepsOperatorLoggingMode(t *testing.T) {
 	}
 }
 
-func TestAWSLegacyUpgradeCannotEnableJournaldBeforeHostSetup(t *testing.T) {
+const volatileJournalWarning = "gkg-box: warning: logs go to the volatile journal until deploy/aws/box/journald.sh is run\n"
+const legacyRollbackWarning = "gkg-box: warning: rollback revision lacks logging.mode support; logs fall back to json-file until the next deploy\n"
+
+func TestAWSDeployRollbackToLegacyWarnsAndRestarts(t *testing.T) {
 	h := newJournaldBox(t)
 	h.write("repo/logging.mode", "journald\n")
-	h.write("repo/deploy/aws/box/deploy.sh", legacyJournaldFixture(t, "deploy.sh"))
-	h.write("legacy.mk", legacyJournaldFixture(t, "Makefile"))
-	// Checkout of the target leaves the current Makefile in place. Rollback
-	// replaces it with the pinned pre-journald commands.
-	writeJournaldExecutable(t, filepath.Join(h.bin, "git"), `#!/bin/sh
-case "$1" in
-  fetch) exit 0 ;;
-  rev-parse) printf '%s\n' next123 ;;
-  checkout) [ "$3" != prev123 ] || /bin/cp "$STUB_DIR/legacy.mk" "$GKG_ROOT/Makefile" ;;
-  *) exit 99 ;;
-esac
-`)
-	_, code := h.run("box/deploy.sh", "next123")
-	if code == 0 || h.read("repo/.deployed-sha") != "prev123\n" {
-		t.Fatal("the legacy deploy entry must fail and retain the previous SHA")
+	h.ok("box/journald.sh", "2G", "20000")
+	h.env = append(h.env, "FAIL_COMPOSE_ARG=--build")
+	useLegacyJournaldRevision(t, h, "prev123")
+
+	var stdout, stderr bytes.Buffer
+	code := h.runWithOutput(&stdout, &stderr, "box/deploy.sh", "next123")
+	if code != 1 || stdout.Len() != 0 ||
+		stderr.String() != legacyRollbackWarning+"gkg-box: stack startup failed; previous revision restored (private diagnostics withheld)\n" {
+		t.Fatal("a failed deploy must warn and report successful rollback to the legacy revision")
+	}
+	if h.read("repo/.deployed-sha") != "prev123\n" || h.read("repo/logging.mode") != "journald\n" {
+		t.Fatal("rollback must preserve both the previous SHA and the operator's mode")
+	}
+	var starts []string
+	for _, call := range strings.Split(h.read("compose-calls"), "\n") {
+		if strings.Contains(call, " up -d ") {
+			starts = append(starts, call)
+		}
+	}
+	if len(starts) != 2 || !strings.Contains(starts[0], journalOverride) || strings.Contains(starts[1], journalOverride) {
+		t.Fatal("target startup must use journald and legacy rollback must start with json-file")
 	}
 	beforeBoot := h.read("compose-calls")
-	if strings.Contains(beforeBoot, " up -d ") || strings.Contains(beforeBoot, journalOverride) {
-		t.Fatal("only the legacy rollback build may reach Compose")
-	}
 	runBoxMake(t, h, "up-cached")
-	boot := strings.TrimPrefix(h.read("compose-calls"), beforeBoot)
-	if !strings.Contains(boot, "--no-build --pull never") || strings.Contains(boot, journalOverride) {
+	if boot := strings.TrimPrefix(h.read("compose-calls"), beforeBoot); !strings.Contains(boot, "--no-build --pull never") || strings.Contains(boot, journalOverride) {
 		t.Fatal("the legacy revision must still boot with its default driver")
 	}
 }
 
-func TestAWSDeployLegacyTargetRejectsJournald(t *testing.T) {
-	h := newJournaldBox(t)
-	h.write("repo/logging.mode", "journald\n")
-	h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
-	h.mode("before-journald")
-	out, code := h.run("box/deploy.sh", "old123")
-	if code == 0 || !strings.Contains(out, "target revision lacks journald support") ||
-		h.read("compose-calls") != "" || h.read("repo/.deployed-sha") != "prev123\n" {
-		t.Fatal("an explicit journald setting must reject a legacy target before build or startup")
+func TestAWSDeployLegacyTargetStartsWithDefaultDriver(t *testing.T) {
+	for _, mode := range []string{"absent", "json-file", "journald"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newJournaldBox(t)
+			if mode != "absent" {
+				h.write("repo/logging.mode", mode+"\n")
+			}
+			h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
+			useLegacyJournaldRevision(t, h, "old123")
+			h.ok("box/deploy.sh", "old123")
+			if calls := h.read("compose-calls"); !strings.Contains(calls, " up -d ") || strings.Contains(calls, journalOverride) ||
+				h.count("gkg preflight") != 1 || h.count(journalOverride) != 0 || h.count("journalctl") != 0 ||
+				h.read("repo/.deployed-sha") != "old123\n" {
+				t.Fatal("deploy must start a legacy target with its default driver")
+			}
+		})
 	}
 }
 
-func TestJournaldStartupRequiresHostDropIn(t *testing.T) {
-	h := newJournaldBox(t)
-	h.write("repo/logging.mode", "journald\n")
-	h.write("repo/.env", "MEMGRAPH_PASSWORD=fixture\n")
-	h.write("repo/deploy/edge/htpasswd", "fixture:synthetic\n")
-	for _, target := range []string{"up", "up-cached", "build", "restart", "ps"} {
-		t.Run(target, func(t *testing.T) {
-			cmd := boxMake(h, target)
-			out, err := cmd.CombinedOutput()
-			if err == nil || !bytes.Contains(out, []byte("50-gkg.conf")) || h.read("compose-calls") != "" {
-				t.Fatal("missing host drop-in must stop Make before Compose and name the missing file")
+func TestJournaldStartupWarnsWithoutHostDropIn(t *testing.T) {
+	for _, targets := range [][]string{{"up"}, {"up-cached"}, {"restart"}, {"up", "up-cached"}} {
+		t.Run(strings.Join(targets, "+"), func(t *testing.T) {
+			h := newJournaldBox(t)
+			h.write("repo/logging.mode", "journald\n")
+			h.write("repo/.env", "MEMGRAPH_PASSWORD=fixture\n")
+			h.write("repo/deploy/edge/htpasswd", "fixture:synthetic\n")
+			cmd := boxMake(h, targets...)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil || stdout.Len() != 0 || stderr.String() != volatileJournalWarning ||
+				strings.Count(h.read("compose-calls"), journalOverride) != len(targets) {
+				t.Fatalf("make %v must warn once on stderr and run Compose with journald: %v, %q", targets, err, stderr.String())
+			}
+		})
+	}
+	for _, task := range []string{"deploy", "bootstrap"} {
+		t.Run(task, func(t *testing.T) {
+			h := newJournaldBox(t)
+			if task == "bootstrap" {
+				if err := os.Remove(filepath.Join(h.root, ".deployed-sha")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.write("repo/logging.mode", "journald\n")
+			var stdout, stderr bytes.Buffer
+			if code := h.runWithOutput(&stdout, &stderr, "box/"+task+".sh", "next123"); code != 0 ||
+				strings.Contains(stdout.String(), "warning") || stderr.String() != volatileJournalWarning ||
+				!strings.Contains(h.read("compose-calls"), journalOverride+" up -d ") {
+				t.Fatalf("%s must warn once on stderr and start with journald: exit %d, %q", task, code, stderr.String())
 			}
 		})
 	}
@@ -234,7 +248,7 @@ func TestJournaldStartupRequiresHostDropIn(t *testing.T) {
 
 func TestJournaldDefaultStartParity(t *testing.T) {
 	h := newJournaldBox(t)
-	h.write("repo/legacy.mk", legacyJournaldFixture(t, "Makefile"))
+	h.write("repo/legacy.mk", legacyJournaldMakefile(t))
 	// Dotenv content must never participate in mode selection.
 	h.write("repo/.env", "OTHER='line one\nGKG_LOG_DRIVER: journald\nline three'\nGKG_LOG_DRIVER=journald\n")
 	for _, mode := range []string{"", "json-file", "json-file\n"} {
@@ -275,6 +289,17 @@ func TestJournaldModeFileParsing(t *testing.T) {
 	h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
 	const modePath = "repo/operator's logging.mode"
 	modeArg := "LOGGING_MODE_FILE=" + filepath.Join(h.dir, modePath)
+	for _, file := range []string{modePath, "repo/absent/nested/logging.mode"} {
+		if out := runBoxMake(t, h, "-n", "ps", "LOGGING_MODE_FILE="+filepath.Join(h.dir, file)); strings.Contains(out, journalOverride) {
+			t.Fatal("an absent mode file must select json-file")
+		}
+	}
+	for _, content := range []string{"json-file", "json-file\n"} {
+		h.write(modePath, content)
+		if out := runBoxMake(t, h, "-n", "ps", modeArg); strings.Contains(out, journalOverride) {
+			t.Fatal("a single json-file token must select the default driver")
+		}
+	}
 	for _, content := range []string{"journald", "journald\n"} {
 		h.write(modePath, content)
 		if out := runBoxMake(t, h, "-n", "ps", modeArg); !strings.Contains(out, journalOverride+" ps") {
@@ -314,6 +339,46 @@ func TestJournaldModeFileParsing(t *testing.T) {
 	}
 }
 
+func TestJournaldModeFileInaccessible(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission checks require an unprivileged user")
+	}
+	for _, tc := range []struct {
+		name, file, restricted string
+		perm                   os.FileMode
+	}{
+		{"unreadable-file", "logging.mode", "logging.mode", 0},
+		{"unsearchable-parent", "private/logging.mode", "private", 0600},
+		{"unsearchable-ancestor", "private/nested/logging.mode", "private", 0600},
+		{"missing-under-unsearchable-parent", "private/missing/logging.mode", "private", 0600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newJournaldBox(t)
+			path := filepath.Join(h.root, tc.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "missing-under-unsearchable-parent" {
+				if err := os.Remove(filepath.Dir(path)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte("journald\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			restricted := filepath.Join(h.root, tc.restricted)
+			t.Cleanup(func() { _ = os.Chmod(restricted, 0700) })
+			if err := os.Chmod(restricted, tc.perm); err != nil {
+				t.Fatal(err)
+			}
+			out, err := boxMake(h, "build", "LOGGING_MODE_FILE="+path).CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("logging.mode")) || h.read("compose-calls") != "" ||
+				bytes.Contains(out, []byte(path)) {
+				t.Fatal("inaccessible mode file must stop Make before Compose with a sanitized diagnostic")
+			}
+		})
+	}
+}
+
 func TestJournaldSelectorErrorsStopMake(t *testing.T) {
 	h := newJournaldBox(t)
 	h.write("repo/.env", "MEMGRAPH_PASSWORD=fixture\n")
@@ -324,6 +389,55 @@ func TestJournaldSelectorErrorsStopMake(t *testing.T) {
 		if err == nil || !bytes.Contains(out, []byte("logging mode")) || h.read("compose-calls") != "" {
 			t.Errorf("%s must fail with a diagnostic before invoking Compose", target)
 		}
+	}
+}
+
+func TestJournaldSetupRejectsDirectoryDestination(t *testing.T) {
+	h := newJournaldBox(t)
+	h.write("repo/logging.mode", "journald\n")
+	conf := filepath.Join(h.dir, "journal-config", "50-gkg.conf")
+	if err := os.Mkdir(conf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := h.runWithOutput(&stdout, &stderr, "box/journald.sh", "2G", "20000"); code == 0 ||
+		stdout.Len() != 0 || stderr.String() != "gkg-box: journal drop-in destination must be a regular file\n" ||
+		h.count("systemctl restart") != 0 {
+		t.Fatal("a directory destination must fail before restart with a sanitized error")
+	}
+	if entries, err := os.ReadDir(conf); err != nil || len(entries) != 0 {
+		t.Fatal("setup must leave the destination directory untouched")
+	}
+}
+
+func TestJournaldSetupFailureWarnsAndRetryAppliesDropIn(t *testing.T) {
+	for _, failure := range []string{"journal-restart-fail", "journal-flush-fail"} {
+		t.Run(failure, func(t *testing.T) {
+			h := newJournaldBox(t)
+			h.write("repo/logging.mode", "journald\n")
+			h.mode(failure)
+			var stdout, stderr bytes.Buffer
+			if code := h.runWithOutput(&stdout, &stderr, "box/journald.sh", "2G", "20000"); code != 0 ||
+				stderr.String() != volatileJournalWarning || stdout.String() != "2026-01-02T03:04:05+0000\n" {
+				t.Fatalf("incomplete setup must warn once and still probe retention: exit %d, %q", code, stderr.String())
+			}
+			dropIn := filepath.Join(h.dir, "journal-config", "50-gkg.conf")
+			if _, err := os.Stat(dropIn); !os.IsNotExist(err) {
+				t.Fatal("incomplete setup must leave no drop-in so future starts warn")
+			}
+			h.write("repo/.env", "MEMGRAPH_PASSWORD=fixture\n")
+			h.write("repo/deploy/edge/htpasswd", "fixture:synthetic\n")
+			cmd := boxMake(h, "up-cached")
+			stderr.Reset()
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil || stderr.String() != volatileJournalWarning {
+				t.Fatal("cached start must warn once and continue after setup failed")
+			}
+			h.ok("box/journald.sh", "2G", "20000")
+			if h.count("systemctl restart systemd-journald.service") != 2 || h.read("journal-config/50-gkg.conf") == "" {
+				t.Fatal("retry must install and apply the drop-in")
+			}
+		})
 	}
 }
 
@@ -345,6 +459,7 @@ exit 74
 func newJournaldBox(t *testing.T) *awsHarness {
 	t.Helper()
 	h := newAWS(t)
+	h.stubFilesystemCommand("mv")
 	makePath, err := exec.LookPath("make")
 	if err != nil {
 		t.Fatal(err)
@@ -354,6 +469,7 @@ func newJournaldBox(t *testing.T) *awsHarness {
 		t.Fatal(err)
 	}
 	h.write("repo/.deployed-sha", "prev123\n")
+	h.write("repo/deploy/compose.journald.yml", "services: {}\n")
 	h.write("repo/scripts/repo-modes.sh", "exit 0\n")
 	if err := os.MkdirAll(filepath.Join(h.root, "deploy/edge"), 0700); err != nil {
 		t.Fatal(err)
@@ -373,9 +489,28 @@ done
 	return h
 }
 
-func legacyJournaldFixture(t *testing.T, name string) string {
+func useLegacyJournaldRevision(t *testing.T, h *awsHarness, sha string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/testdata/legacy-journald", name))
+	h.write("legacy.mk", legacyJournaldMakefile(t))
+	h.env = append(h.env, "LEGACY_SHA="+sha)
+	writeJournaldExecutable(t, filepath.Join(h.bin, "git"), `#!/bin/sh
+case "$1" in
+  fetch) exit 0 ;;
+  rev-parse) printf '%s\n' "${3%%^*}" ;;
+  checkout)
+    if [ "$3" = "$LEGACY_SHA" ]; then
+      cp "$STUB_DIR/legacy.mk" "$GKG_ROOT/Makefile" &&
+        rm -f "$GKG_ROOT/deploy/aws/box/logging-mode.sh" "$GKG_ROOT/deploy/compose.journald.yml"
+    fi
+    ;;
+  *) exit 99 ;;
+esac
+`)
+}
+
+func legacyJournaldMakefile(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy/testdata/legacy-journald/Makefile"))
 	if err != nil {
 		t.Fatal(err)
 	}

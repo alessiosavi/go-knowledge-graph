@@ -50,9 +50,10 @@ endif
 ifeq ($(origin COMPOSE_EXTRA),command line)
 COMPOSE_FILES += $(if $(strip $(COMPOSE_EXTRA)),-f $(call quote,$(COMPOSE_EXTRA)))
 endif
-# Read the same host mode for every Compose recipe, including up-cached.
+# Read the host mode on the first Compose recipe so Make warns at most once.
 # Make 3.81 discards $(shell)'s exit status, so carry a failure marker.
-JOURNAL_COMPOSE_FILE = $(shell /bin/sh deploy/aws/box/logging-mode.sh $(call quote,$(LOGGING_MODE_FILE)) || printf '%s\n' logging-mode-failed)
+JOURNAL_COMPOSE_FILE = $(eval JOURNAL_COMPOSE_FILE := $(shell /bin/sh deploy/aws/box/logging-mode.sh \
+  $(call quote,$(LOGGING_MODE_FILE)) || printf '%s\n' logging-mode-failed))$(JOURNAL_COMPOSE_FILE)
 journal_file_arg = $(if $(filter logging-mode-failed,$(1)),$(error logging mode check failed),$(if $(1), -f $(1)))
 COMPOSE_CMD = $(DOCKER) compose $(COMPOSE_PROJECT) --env-file "$(ENV_FILE)" $(COMPOSE_FILES)$(call journal_file_arg,$(JOURNAL_COMPOSE_FILE))
 

@@ -532,13 +532,6 @@ func awsStub() {
 			if mode == "checkout-fail" && !has("prev123") {
 				die("checkout failed")
 			}
-			if mode == "before-journald" && has("abc123") {
-				for _, file := range []string{"journald.sh", "logging-mode.sh"} {
-					if err := os.Remove(filepath.Join(dir, "repo", "deploy/aws/box", file)); err != nil && !os.IsNotExist(err) {
-						unexpected()
-					}
-				}
-			}
 		case has("clone"):
 		default:
 			unexpected()
@@ -656,6 +649,14 @@ func awsStub() {
 		}
 		emit("Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 100 0 " + available + " 0% /\n")
 	case "mkdir", "mktemp", "mv":
+		// The production box uses GNU mv; model its no-target-directory
+		// rename with the same filesystem semantics on macOS and Linux.
+		if name == "mv" && len(a) == 4 && a[0] == "-fT" && a[1] == "--" {
+			if err := os.Rename(a[2], a[3]); err != nil {
+				die("file rename failed")
+			}
+			break
+		}
 		// Virtualize only the fixed host backup directory. Everything else is
 		// still an ordinary operation within the harness's temporary directory.
 		mapped := append([]string(nil), a...)
@@ -685,6 +686,12 @@ func awsStub() {
 		}
 	case "journalctl":
 		if slices.Equal(a, []string{"--flush"}) {
+			if mode == "journal-flush-fail" {
+				if _, e := os.Stat(filepath.Join(dir, "journal-flush-failed")); os.IsNotExist(e) {
+					os.WriteFile(filepath.Join(dir, "journal-flush-failed"), nil, 0600)
+					die("injected journal flush failure")
+				}
+			}
 			break
 		}
 		if !slices.Equal(a, []string{"--quiet", "--no-pager", "--utc", "-o", "short-iso", "CONTAINER_TAG=gkg"}) {
@@ -818,6 +825,29 @@ func (h *awsHarness) read(name string) string {
 	return string(b)
 }
 func (h *awsHarness) mode(s string) { h.env = append(h.env, "STUB_MODE="+s) }
+func (h *awsHarness) stubFilesystemCommand(name string) {
+	h.t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// A wrapper preserves argv[0] for multicall coreutils.
+	wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
+	if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
+		h.t.Fatal(err)
+	}
+	command := filepath.Join(h.bin, name)
+	if err := os.Remove(command); err != nil {
+		h.t.Fatal(err)
+	}
+	stub, err := os.ReadFile(filepath.Join(h.bin, "aws"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(command, stub, 0700); err != nil {
+		h.t.Fatal(err)
+	}
+}
 func (h *awsHarness) run(script string, args ...string) (string, int) {
 	h.t.Helper()
 	var output bytes.Buffer
@@ -2566,19 +2596,7 @@ fi
 `
 			os.WriteFile(filepath.Join(containerBin, "mgconsole"), []byte(console), 0700)
 			for _, name := range []string{"mkdir", "mktemp", "mv"} {
-				path, err := exec.LookPath(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// A wrapper, not a renamed symlink: multi-call coreutils
-				// (uutils on CI) refuse to run under a foreign argv[0].
-				wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
-				if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
-					t.Fatal(err)
-				}
-				os.Remove(filepath.Join(h.bin, name))
-				stub, _ := os.ReadFile(filepath.Join(h.bin, "aws"))
-				os.WriteFile(filepath.Join(h.bin, name), stub, 0700)
+				h.stubFilesystemCommand(name)
 			}
 			var stdout, stderr bytes.Buffer
 			code := h.runWithOutput(&stdout, &stderr, "box/snapshot.sh")

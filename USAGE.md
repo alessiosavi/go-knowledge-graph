@@ -1962,17 +1962,18 @@ the host journal disk limit and the number of messages allowed in a
 ```sh
 sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
   printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
-  sudo make -C /opt/gkg up-cached
+  sudo make -C /opt/gkg up
 ```
 
-On AWS, use a redeploy or restart `gkg-stack.service` in place of running
-`make up-cached` directly. Compose recreates `gkg` and sends its logs to
-the host journal with `CONTAINER_TAG=gkg`. Build, startup, and cached boot
-require `/etc/systemd/journald.conf.d/50-gkg.conf` in journald mode.
+On AWS, a redeploy also applies the new mode. Compose recreates `gkg` and sends
+its logs to the host journal with `CONTAINER_TAG=gkg`. If journal setup is
+incomplete, startup continues and warns that logs go to the volatile journal
+until you run `deploy/aws/box/journald.sh` successfully.
 
 The mode file accepts the single word `journald` or `json-file`.
 An absent file selects Docker's file rotation. To return to file rotation,
-write `json-file` to the mode file and apply the change the same way.
+write `json-file` to the mode file. Apply a mode change with `make up` or a
+redeploy. `make restart` retains the existing container's logging driver.
 
 The host drop-in configures persistent storage with a 30-day ceiling.
 Disk pressure can shorten the retention window. Rerun the setup command

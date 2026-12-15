@@ -30,14 +30,20 @@ startup_failed() {
 }
 # Only Git may create public repository files; diagnostics and secrets stay private.
 repo_git() ( umask 022; git "$@"; )
-restore_revision() { repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'revision rollback failed'; }
+checkout_previous() {
+  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || return 1
+  if [ -n "$journal_override" ] && [ ! -f "$logging_selector" ]; then
+    printf '%s\n' 'gkg-box: warning: rollback revision lacks logging.mode support; logs fall back to json-file until the next deploy' >&2
+  fi
+}
+restore_revision() { checkout_previous || failed "${1:-revision rollback failed}"; }
 # Rebuild after restoring the revision so cached image tags match it too.
 restore_image_tags() { make build >"$work/rebuild" 2>&1 || failed 'previous image rebuild failed; recovery required'; }
 # Once startup begins, recover the selected files and the running stack.
 # Continue to make up after a failed rebuild so recovery is best effort.
 rollback_stack() {
   local reason=$1 recovered=1
-  if repo_git checkout --detach "$prev" >"$work/rollback-checkout" 2>&1; then
+  if checkout_previous; then
     make build >"$work/rollback-build" 2>&1 || recovered=0
     make up >"$work/rollback-up" 2>&1 || recovered=0
   else
@@ -54,24 +60,20 @@ journal_override=$(/bin/sh "$logging_selector" "${LOGGING_MODE_FILE:-}") || fail
 repo_git fetch --tags origin >"$work/git" 2>&1 || { restore_revision; failed 'fetch failed; previous revision restored'; }
 sha=$(git rev-parse --verify "$1^{commit}" 2>"$work/git") || { restore_revision; failed 'REF is not a commit; previous revision restored'; }
 if ! repo_git checkout --detach "$sha" >"$work/git" 2>&1; then
-  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'checkout and rollback failed'
+  restore_revision 'checkout and rollback failed'
   failed 'checkout failed; previous revision restored'
 fi
-if [ -n "$journal_override" ]; then
-  if [ ! -f "$logging_selector" ]; then
-    restore_revision
-    failed 'target revision lacks journald support; previous revision restored'
-  fi
+if [ -n "$journal_override" ] && [ -f "$journal_override" ]; then
   compose+=(-f "$journal_override")
 fi
 # Invoke from the selected checkout so secret rotation applies to every deploy.
 if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
-  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'secret fetch and rollback failed'
+  restore_revision 'secret fetch and rollback failed'
   failed 'secret fetch failed; previous revision restored'
 fi
 # make build uses the same compose file and substitutions as make up.
 if ! make build >"$work/build" 2>&1; then
-  repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || failed 'build and checkout rollback failed'
+  restore_revision 'build and checkout rollback failed'
   restore_image_tags
   failed 'build failed; previous revision and image tags restored'
 fi

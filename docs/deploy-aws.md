@@ -303,17 +303,21 @@ limits, then publish the mode and recreate the container.
 ```sh
 sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
   printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
-  sudo systemctl restart gkg-stack.service
+  sudo flock /run/gkg-ops.lock make -C /opt/gkg up
 ```
 
-You can redeploy a revision with mode-file support in place of restarting
-the service. To switch back to Docker's file rotation, write `json-file`
-to `/opt/gkg/logging.mode` and restart or redeploy. An absent mode file also
-selects file rotation.
+You can also redeploy a revision with mode-file support. To switch back
+to Docker's file rotation, write `json-file` to `/opt/gkg/logging.mode`.
+An absent mode file also selects file rotation. Apply a mode change with
+`make up` or a redeploy. `make restart` retains the existing container's
+logging driver.
 
-When journald is selected, build, startup, and cached boot require
-`/etc/systemd/journald.conf.d/50-gkg.conf`. See [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts)
-for retention settings and journal queries.
+With journald selected and `/etc/systemd/journald.conf.d/50-gkg.conf` missing,
+startup and cached boot continue with a warning that logs go to the volatile
+journal until you run `deploy/aws/box/journald.sh` successfully. Deploy also
+warns if it rolls back to a revision without mode-file support. That revision
+uses `json-file` until the next deploy restores mode-file support. For retention
+settings and journal queries, see [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts).
 
 AL2023 repositories are release-locked. Monthly, run `make box-update` in a
 maintenance window: it runs `dnf upgrade --releasever=latest -y`, then schedules
