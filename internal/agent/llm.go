@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -120,6 +121,17 @@ type toolCall struct {
 		Arguments string `json:"arguments"`
 	} `json:"function"`
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+}
+
+// syntheticToolCall attaches any endpoint metadata before request sizing or sending.
+func (c *client) syntheticToolCall(id, name, arguments string) toolCall {
+	call := toolCall{
+		ID:           id,
+		Type:         "function",
+		ExtraContent: json.RawMessage(c.syntheticCallExtra),
+	}
+	call.Function.Name, call.Function.Arguments = name, arguments
+	return call
 }
 
 type chatRequest struct {
@@ -246,14 +258,15 @@ var errStreamClosedBeforeEvent = errors.New("agent: stream closed before the fir
 // only on rate limits/5xx/network, classified errors that never echo the
 // endpoint or the key.
 type client struct {
-	baseURL      string
-	apiKey       string
-	redactAPIKey func(string) string
-	tokens       llmauth.TokenProvider
-	model        string
-	http         *http.Client
-	backoff      []time.Duration
-	attemptGate  func() error // eval only
+	baseURL            string
+	apiKey             string
+	redactAPIKey       func(string) string
+	tokens             llmauth.TokenProvider
+	model              string
+	http               *http.Client
+	backoff            []time.Duration
+	attemptGate        func() error // eval only
+	syntheticCallExtra string
 
 	// mu guards stream negotiation and the token estimate for this client's model.
 	mu                     sync.Mutex
@@ -301,16 +314,38 @@ func ResolveEndpoint(cfg config.AgentConfig) (base, model string) {
 	return base, model
 }
 
+// syntheticToolExtraForEndpoint selects the Gemini thought-signature
+// placeholder for server-created calls on Google-hosted chat endpoints.
+func syntheticToolExtraForEndpoint(baseURL string) string {
+	endpoint, err := url.Parse(baseURL)
+	if err != nil {
+		return ""
+	}
+	const placeholder = `{"google":{"thought_signature":"skip_thought_signature_validator"}}`
+	// A fully qualified name may end in the DNS root dot.
+	host := strings.TrimSuffix(strings.ToLower(endpoint.Hostname()), ".")
+	switch host {
+	case "generativelanguage.googleapis.com", "aiplatform.googleapis.com":
+		return placeholder
+	}
+	service, domain, _ := strings.Cut(host, ".")
+	if region, ok := strings.CutSuffix(service, "-aiplatform"); ok && region != "" && domain == "googleapis.com" {
+		return placeholder
+	}
+	return ""
+}
+
 // newClient builds the chat client from the Agent configuration.
 func newClient(cfg config.AgentConfig) *client {
 	base, model := ResolveEndpoint(cfg)
 	c := &client{
-		baseURL:      base,
-		apiKey:       cfg.APIKey,
-		redactAPIKey: llmauth.SecretRedactor(cfg.APIKey),
-		model:        model,
-		http:         &http.Client{Timeout: 120 * time.Second},
-		backoff:      []time.Duration{time.Second, 4 * time.Second},
+		baseURL:            base,
+		apiKey:             cfg.APIKey,
+		redactAPIKey:       llmauth.SecretRedactor(cfg.APIKey),
+		model:              model,
+		http:               &http.Client{Timeout: 120 * time.Second},
+		backoff:            []time.Duration{time.Second, 4 * time.Second},
+		syntheticCallExtra: syntheticToolExtraForEndpoint(base),
 	}
 	if cfg.Auth == config.AuthGCP {
 		c.tokens = llmauth.GCE()

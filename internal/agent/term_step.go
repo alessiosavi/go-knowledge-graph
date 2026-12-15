@@ -105,7 +105,7 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 			}
 		}
 	}
-	round, err := term.evidenceRound(evidence)
+	round, err := term.evidenceRound(evidence, s.llm.syntheticToolCall)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 	return nil
 }
 
-func (t *termTurn) evidenceRound(evidence TermEvidence) ([]chatMessage, error) {
+func (t *termTurn) evidenceRound(evidence TermEvidence, newToolCall func(id, name, arguments string) toolCall) ([]chatMessage, error) {
 	if t.outcome == TermRetrievalFailed || len(evidence.Passages) == 0 {
 		return nil, nil
 	}
@@ -166,8 +166,7 @@ func (t *termTurn) evidenceRound(evidence TermEvidence) ([]chatMessage, error) {
 		if err != nil {
 			return err
 		}
-		call := toolCall{ID: "gkg_term_" + strconv.Itoa(len(round)), Type: "function"}
-		call.Function.Name, call.Function.Arguments = tool, string(arguments)
+		call := newToolCall("gkg_term_"+strconv.Itoa(len(round)), tool, string(arguments))
 		assistant.ToolCalls = append(assistant.ToolCalls, call)
 		round = append(round, chatMessage{Role: "tool", ToolCallID: call.ID, Content: string(raw)})
 		return nil
