@@ -73,6 +73,13 @@ func (s *termStepStore) ProductCardsWithFeatureValues(ctx context.Context, domai
 
 func newTermStepServer(t *testing.T, replies ...stubResponse) (*Server, *llmStub, *termStepStore, VocabularyStartup) {
 	t.Helper()
+	stub := newLLMStub(t, replies...)
+	s, sim, startup := newTermStepServerForEndpoint(t, stub.srv.URL)
+	return s, stub, sim, startup
+}
+
+func newTermStepServerForEndpoint(t *testing.T, baseURL string) (*Server, *termStepStore, VocabularyStartup) {
+	t.Helper()
 	base := answerJourneyStoreWithChunks(termJourneyChunkA, termJourneyChunkB)
 	base.cards.AsOf.Stores = []graph.StoreWatermark{{Store: "shop.example"}}
 	sim := &termStepStore{
@@ -111,8 +118,7 @@ func newTermStepServer(t *testing.T, replies ...stubResponse) (*Server, *llmStub
 		}
 		return sim.hits, nil
 	}
-	stub := newLLMStub(t, replies...)
-	cfg := enabledCfg(stub.srv.URL)
+	cfg := enabledCfg(baseURL)
 	cfg.Agent.AnswerEnabled, cfg.Agent.MaxSteps = true, 1
 	s := NewServer(cfg, nil, nil)
 	s.store, s.llm.backoff = sim, nil
@@ -133,7 +139,7 @@ func newTermStepServer(t *testing.T, replies ...stubResponse) (*Server, *llmStub
 		t.Fatalf("fixture vocabulary not active: %+v", status)
 	}
 	sim.passReads = 0
-	return s, stub, sim, VocabularyStartup{active: map[string]vocabulary.Active{answerTestDomain: active}}
+	return s, sim, VocabularyStartup{active: map[string]vocabulary.Active{answerTestDomain: active}}
 }
 
 func termPost(s *Server, ctx context.Context, fields map[string]any) *httptest.ResponseRecorder {
