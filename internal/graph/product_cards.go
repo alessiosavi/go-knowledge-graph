@@ -51,9 +51,11 @@ CALL {
     WHERE e.release_id = release_id
     WITH p, requested_ids, f, e ORDER BY f.id, e.source_key
     WITH p, requested_ids, collect(CASE WHEN e IS NOT NULL THEN {feature:f, edge:e} END) AS evidence
-    WITH p, requested_ids, size(evidence) AS total, evidence[..$max_features] AS selected
+    WITH p, requested_ids, size(evidence) AS total, evidence[..$max_features] AS selected,
+        CASE WHEN $include_feature_values THEN [row IN evidence | row.edge.raw] ELSE [] END AS feature_values
     RETURN collect({product:properties(p), requested_ids:requested_ids, features_omitted:total-size(selected),
-        features:[row IN selected | {feature:properties(row.feature), edge:properties(row.edge)}]}) AS cards
+        features:[row IN selected | {feature:properties(row.feature), edge:properties(row.edge)}],
+        feature_values:feature_values}) AS cards
 }
 RETURN release_id, activation_seq, stores, cards`
 
@@ -61,6 +63,18 @@ RETURN release_id, activation_seq, stores, cards`
 // Cards are keyed by the owner's source product ID, including for variant lookups.
 // Missing and out-of-domain IDs are omitted.
 func (s *Store) ProductCards(ctx context.Context, domain string, productIDs []string, maxFeatures int) (ProductCards, error) {
+	return s.productCards(ctx, domain, productIDs, maxFeatures, nil)
+}
+
+// ProductCardsWithFeatureValues includes uncapped raw feature values keyed by
+// canonical product ID from the same snapshot as the display cards.
+func (s *Store) ProductCardsWithFeatureValues(ctx context.Context, domain string, productIDs []string, maxFeatures int) (ProductCards, map[string][]string, error) {
+	values := make(map[string][]string)
+	cards, err := s.productCards(ctx, domain, productIDs, maxFeatures, values)
+	return cards, values, err
+}
+
+func (s *Store) productCards(ctx context.Context, domain string, productIDs []string, maxFeatures int, featureValues map[string][]string) (ProductCards, error) {
 	products := make([]map[string]any, 0, len(productIDs))
 	seen := make(map[string]bool, len(productIDs))
 	for _, productID := range productIDs {
@@ -78,14 +92,15 @@ func (s *Store) ProductCards(ctx context.Context, domain string, productIDs []st
 	}
 	rows, err := s.runRead(ctx, productCardsQuery, map[string]any{
 		"domain": domain, "products": products, "max_features": min(maxCardFeatures, max(0, maxFeatures)),
+		"include_feature_values": featureValues != nil,
 	})
 	if err != nil {
 		return ProductCards{}, fmt.Errorf("graph: product cards: %w", err)
 	}
-	return readProductCards(rows[0].AsMap())
+	return readProductCards(rows[0].AsMap(), featureValues)
 }
 
-func readProductCards(row map[string]any) (ProductCards, error) {
+func readProductCards(row map[string]any, featureValues map[string][]string) (ProductCards, error) {
 	stores := productProp[[]any](row, "stores")
 	cards := productProp[[]any](row, "cards")
 	out := ProductCards{
@@ -129,6 +144,16 @@ func readProductCards(row map[string]any) (ProductCards, error) {
 			item.Features = append(item.Features, value)
 		}
 		out.Cards[item.ProductID] = item
+		if featureValues != nil {
+			raw := productProp[[]any](props, "feature_values")
+			values := make([]string, 0, len(raw))
+			for _, value := range raw {
+				if text, ok := value.(string); ok {
+					values = append(values, text)
+				}
+			}
+			featureValues[item.ProductID] = values
+		}
 		for _, requested := range productProp[[]any](props, "requested_ids") {
 			if id, ok := requested.(string); ok {
 				out.Resolved[id] = item.ProductID

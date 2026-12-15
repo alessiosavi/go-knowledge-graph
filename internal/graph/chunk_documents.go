@@ -4,12 +4,23 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
 type ChunkDocument struct {
 	DocumentID, Title, Source, SourceKind, Domain string
 	DocumentDate                                  *time.Time
 	DocumentDateSource                            *string
+}
+
+func recordChunkDocument(row *neo4j.Record) ChunkDocument {
+	date, source := recordDocumentDate(row)
+	return ChunkDocument{
+		DocumentID: getString(row, "doc_id"), Title: getString(row, "title"), Source: getString(row, "source"),
+		SourceKind: getString(row, "source_kind"), Domain: getString(row, "domain"),
+		DocumentDate: date, DocumentDateSource: source,
+	}
 }
 
 // ChunkDocuments reads the owning document metadata for chunks whose document is in scope.
@@ -39,12 +50,7 @@ RETURN c.id AS chunk_id, d.id AS doc_id, d.title AS title, d.source AS source,
 		return nil, fmt.Errorf("graph: chunk documents: %w", err)
 	}
 	for _, row := range rows {
-		date, source := recordDocumentDate(row)
-		out[getString(row, "chunk_id")] = ChunkDocument{
-			DocumentID: getString(row, "doc_id"), Title: getString(row, "title"), Source: getString(row, "source"),
-			SourceKind: getString(row, "source_kind"), Domain: getString(row, "domain"),
-			DocumentDate: date, DocumentDateSource: source,
-		}
+		out[getString(row, "chunk_id")] = recordChunkDocument(row)
 	}
 	return out, nil
 }

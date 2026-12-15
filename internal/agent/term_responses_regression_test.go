@@ -1,0 +1,182 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
+)
+
+func TestTermStoredAskContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		store       bool
+		context     AnswerContext
+	}{
+		{name: "unstored_reply", input: "I mean the drive"},
+		{name: "saved_history_delta", input: "Which " + termJourneyPhrase + " products do you have?", store: true,
+			context: AnswerContext{History: []HistoryTurn{{Role: "user", Text: "I mean the drive"}, {Role: "assistant", Text: "Understood."}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, stub, _, startup := newTermStepServer(t, contentReply(termJourneyAskBack), contentReply(termJourneyMarkDrive))
+			s.SetVocabulary(startup)
+			memory := conversation.NewMemory(conversation.MemoryOptions{})
+			s.SetConversationStore(memory)
+			first := checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase}))
+			parent := responseID(t, first)
+			replay, err := memory.Replay(t.Context(), responseAccess(t.Context(), answerTestDomain), parent)
+			if err != nil || len(replay.Turns) != 1 || len(replay.Turns[0].Evidence.CitedPassages) != 2 {
+				t.Fatalf("initial ASK was not stored with its passages: %s (%v)", first["passages"], err)
+			}
+			out := checkResponse(t, termPost(s, t.Context(), map[string]any{
+				"input": tc.input, "previous_response_id": parent, "store": tc.store, "context": tc.context,
+			}))
+			stub.srv.Close()
+			if len(stub.requests) != 2 || !strings.Contains(requestMessages(t, stub.requests[1])[0]["content"].(string), "Use this meaning.") {
+				t.Fatal("continuation did not send the RESOLVED prompt")
+			}
+			assertTermCards(t, out, []string{lampA, lampB, "shop.example:e"})
+		})
+	}
+}
+
+func TestTermAskProjectsVerifiedDocumentMetadata(t *testing.T) {
+	s, _, sim, startup := newTermStepServer(t, contentReply(termJourneyAskBack))
+	s.SetVocabulary(startup)
+	date, source := time.Date(2024, time.January, 2, 0, 0, 0, 0, time.UTC), "caller"
+	for id, doc := range sim.docs {
+		doc.DocumentDate, doc.DocumentDateSource = &date, &source
+		sim.docs[id] = doc
+	}
+	sim.readDocs = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	deadline, reserve := 100*time.Millisecond, time.Second
+	s.cfg.Term.Deadline, s.cfg.Term.ReplyReserve = &deadline, &reserve
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	out := checkResponse(t, termPost(s, ctx, map[string]any{"input": termJourneyPhrase, "store": false}))
+	if sim.passReads != 2 || sim.documentReads != 0 {
+		t.Fatalf("passage reads=%d; document reads=%d", sim.passReads, sim.documentReads)
+	}
+	passages := termResponsePassages(t, out)
+	if len(passages) != 2 {
+		t.Fatalf("ASK projected %d passages, want 2", len(passages))
+	}
+	for _, p := range passages {
+		doc := sim.docs[p.ChunkID]
+		if p.DocumentID == "" || p.DocumentID != doc.DocumentID || p.DocumentTitle != doc.Title || p.Source != doc.Source ||
+			p.DocumentDate == nil || !p.DocumentDate.Equal(date) || p.DocumentDateSource == nil || *p.DocumentDateSource != source {
+			t.Errorf("projection lost verified document metadata: %+v", p)
+		}
+	}
+	assertTermCards(t, out, nil)
+}
+
+func TestTermAskProjectionReadUsesTermBudget(t *testing.T) {
+	s, stub, sim, startup := newTermStepServer(t, contentReply("Please try again."))
+	s.SetVocabulary(startup)
+	sim.readCards = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	deadline, reserve := 100*time.Millisecond, time.Second
+	s.cfg.Term.Deadline, s.cfg.Term.ReplyReserve = &deadline, &reserve
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	out := checkResponse(t, termPost(s, ctx, map[string]any{"input": termJourneyPhrase, "store": false}))
+	assertTermFailurePrompt(t, stub)
+	if sim.passReads != 2 || sim.cardReads != 1 || sim.documentReads != 0 || len(termResponsePassages(t, out)) != 0 {
+		t.Fatalf("passage reads=%d card reads=%d document reads=%d reply passages=%s", sim.passReads, sim.cardReads, sim.documentReads, out["passages"])
+	}
+	assertTermCards(t, out, nil)
+}
+
+func TestTermZeroBudgetPreflightsOnlyFinalPrompt(t *testing.T) {
+	s, stub, sim, startup := newTermStepServer(t, contentReply("Please try again."))
+	s.SetVocabulary(startup)
+	s.timeout = 3500 * time.Millisecond
+	ctx := ensureAnswerScope(t.Context(), answerTestDomain)
+	base := s.chatRequest(nil, nil)
+	base.Tools, base.ToolChoice = modelTools[true], "auto"
+	answer := &answerLoopState{
+		answerRun: answerRun{maxProducts: s.cfg.Agent.AnswerProductLimit()},
+		responses: &responseRunState{},
+	}
+	req, prompt, err := s.buildResponsesRequest(ctx, termJourneyPhrase, answer, s.cfg.Agent.ToolCallLimit(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := marshalChatRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Agent.CompactTokens = (len(raw) + 2) / 3
+	prompt.appendTermRule(termRule(vocabulary.Decision{Phrase: termJourneyPhrase}, TermRetrievalFailed))
+	req.Messages = prompt.messages
+	if err := s.responsePreflight(req); !errors.Is(err, errResponseTokenBudget) {
+		t.Fatalf("unused tool request should exceed input budget: %v", err)
+	}
+	if err := s.responsePreflight(prompt.finalRequest(req)); err != nil {
+		t.Fatalf("tools-less failure request must fit: %v", err)
+	}
+	out := checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}))
+	assertTermFailurePrompt(t, stub)
+	if sim.query != "" || sim.passReads != 0 || sim.cardReads != 0 || sim.documentReads != 0 {
+		t.Fatalf("zero-budget fallback performed graph retrieval: query=%q passages=%d cards=%d documents=%d", sim.query, sim.passReads, sim.cardReads, sim.documentReads)
+	}
+	assertTermCards(t, out, nil)
+}
+
+func TestTermFailureUsesToolsLessProviderFallback(t *testing.T) {
+	for _, name := range []string{"ordinary", "term"} {
+		t.Run(name, func(t *testing.T) {
+			s, stub, _, startup := newTermStepServer(t, stubResponse{status: http.StatusBadGateway, body: `{"error":{"message":"temporary failure"}}`})
+			if name == "term" {
+				s.SetVocabulary(startup)
+			}
+			s.cfg.Agent.CompactTokens = 4300
+			s.timeout = 3500 * time.Millisecond
+			out := checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}))
+			if name == "term" {
+				assertTermFailurePrompt(t, stub)
+			} else {
+				stub.srv.Close()
+				if len(stub.requests) != 1 || stub.requests[0]["tools"] != nil {
+					t.Fatalf("expected one tools-less request; requests=%d", len(stub.requests))
+				}
+			}
+			if string(out["status"]) != `"failed"` || !strings.Contains(string(out["warnings"]), `"final_turn_failed"`) {
+				t.Fatalf("expected structured final turn failure, got %s %s", out["status"], out["warnings"])
+			}
+		})
+	}
+}
+
+func TestTermParentCancellationPropagates(t *testing.T) {
+	s, stub, sim, startup := newTermStepServer(t)
+	s.SetVocabulary(startup)
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sim.readPassage = func(ctx context.Context) error {
+		cancel()
+		return ctx.Err()
+	}
+	_, err := s.runStructuredAnswer(parent, AnswerRequest{Domain: answerTestDomain, Question: termJourneyPhrase}, []string{startup.active[answerTestDomain].Scope.Store}, &responseRunState{})
+	stub.srv.Close()
+	if !errors.Is(err, context.Canceled) || len(stub.requests) != 0 || sim.passReads != 1 {
+		t.Fatalf("cancellation error=%v; provider requests=%d; passage reads=%d", err, len(stub.requests), sim.passReads)
+	}
+}
+
+func assertTermFailurePrompt(t *testing.T, stub *llmStub) {
+	t.Helper()
+	stub.srv.Close()
+	if len(stub.requests) != 1 || stub.requests[0]["tools"] != nil || stub.requests[0]["tool_choice"] != nil {
+		t.Fatalf("expected one tools-less request, got %d requests", len(stub.requests))
+	}
+	messages := requestMessages(t, stub.requests[0])
+	if len(messages) != 2 || !strings.Contains(messages[0]["content"].(string), "the catalogue and the store documents could not be checked now") {
+		t.Fatal("provider did not receive the retrieval failure rule without evidence")
+	}
+}

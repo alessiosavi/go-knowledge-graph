@@ -39,6 +39,7 @@ type Config struct {
 	Domain       DomainConfig      `yaml:"domain"`
 	Agent        AgentConfig       `yaml:"agent"`
 	Vocabulary   VocabularyConfig  `yaml:"vocabulary"`
+	Term         TermConfig        `yaml:"term"`
 	Ingest       IngestConfig      `yaml:"ingest"`
 	Labels       LabelsConfig      `yaml:"labels"`
 	Limits       LimitsConfig      `yaml:"limits"`
@@ -48,6 +49,23 @@ type Config struct {
 type VocabularyConfig struct {
 	Dir            string        `yaml:"dir"`
 	StartupTimeout time.Duration `yaml:"startup_timeout"`
+}
+
+// TermConfig bounds the trade-term read within a Responses request.
+type TermConfig struct {
+	Deadline     *time.Duration `yaml:"deadline"`
+	ReplyReserve *time.Duration `yaml:"reply_reserve"`
+}
+
+func (c TermConfig) ReadLimits() (deadline, reserve time.Duration) {
+	deadline, reserve = 3*time.Second, 10*time.Second
+	if c.Deadline != nil {
+		deadline = *c.Deadline
+	}
+	if c.ReplyReserve != nil {
+		reserve = *c.ReplyReserve
+	}
+	return deadline, reserve
 }
 
 // MemgraphConfig points at the Memgraph instance.

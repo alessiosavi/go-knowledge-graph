@@ -1194,3 +1194,18 @@ func TestVocabularyStartupTimeoutConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestTermReadLimitsConfig(t *testing.T) {
+	if deadline, reserve := (config.TermConfig{}).ReadLimits(); deadline != 3*time.Second || reserve != 10*time.Second {
+		t.Fatalf("term defaults deadline=%v, reserve=%v", deadline, reserve)
+	}
+	t.Setenv("GKG_TERM_DEADLINE", "125ms")
+	t.Setenv("GKG_TERM_REPLY_RESERVE", "3500ms")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deadline, reserve := cfg.Term.ReadLimits(); deadline != 125*time.Millisecond || reserve != 3500*time.Millisecond {
+		t.Fatalf("configured term deadline=%v, reserve=%v", deadline, reserve)
+	}
+}

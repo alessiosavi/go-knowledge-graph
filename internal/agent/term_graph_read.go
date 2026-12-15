@@ -91,19 +91,13 @@ func (r termGraphReader) ReadProduct(ctx context.Context, scope Scope, productID
 	if err != nil {
 		return TermProduct{}, err
 	}
-	record := vocabulary.ProductRecord{
-		Title: detail.Title, Category: detail.Category, Subcategory: detail.Subcategory,
-		FeatureValues: make([]string, 0, len(detail.Features)),
-	}
-	if detail.ProductType != nil {
-		record.ProductType = *detail.ProductType
-	}
+	values := make([]string, 0, len(detail.Features))
 	for _, feature := range detail.Features {
-		record.FeatureValues = append(record.FeatureValues, feature.Raw)
+		values = append(values, feature.Raw)
 	}
 	return TermProduct{
 		CanonicalID: detail.ID,
-		Record:      record,
+		Record:      termProductRecord(detail.Product, values),
 		fitPayload: func() (json.RawMessage, error) {
 			// Use with_mentions:false. Mentions require a separate read across snapshots.
 			fitted, err := fitProductDetail(graph.ProductDetailWithMentions{ProductDetail: detail})
@@ -113,4 +107,12 @@ func (r termGraphReader) ReadProduct(ctx context.Context, scope Scope, productID
 			return json.Marshal(fitted)
 		},
 	}, nil
+}
+
+func termProductRecord(product graph.Product, values []string) vocabulary.ProductRecord {
+	record := vocabulary.ProductRecord{Title: product.Title, Category: product.Category, Subcategory: product.Subcategory, FeatureValues: values}
+	if product.ProductType != nil {
+		record.ProductType = *product.ProductType
+	}
+	return record
 }

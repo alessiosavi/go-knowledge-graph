@@ -29,7 +29,8 @@ func (s *Store) Passage(ctx context.Context, scope vocabulary.Scope, id string) 
 MATCH (c:Chunk {id:$id})
 MATCH (d:Document {id:c.doc_id})
 WHERE c.domain = $domain AND d.domain = $domain AND d.status = $done
-RETURN c.id AS id, c.text AS text`, map[string]any{
+RETURN c.id AS id, c.seq AS seq, c.text AS text, d.id AS doc_id, d.title AS title, d.source AS source,
+       d.source_kind AS source_kind, d.domain AS domain, `+documentDateColumns("d"), map[string]any{
 		"id": id, "domain": scope.Domain, "store": scope.Store, "done": string(StatusDone),
 	})
 	if err != nil {
@@ -46,7 +47,13 @@ RETURN c.id AS id, c.text AS text`, map[string]any{
 		return vocabulary.Passage{}, vocabulary.ErrPassageNotFound
 	}
 	raw := []byte(text)
-	return vocabulary.Passage{ID: getString(rows[0], "id"), Text: raw, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw))}, nil
+	doc := recordChunkDocument(rows[0])
+	return vocabulary.Passage{
+		ID: getString(rows[0], "id"), DocumentID: doc.DocumentID, Seq: getInt(rows[0], "seq"),
+		Text: raw, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		DocumentTitle: doc.Title, Source: doc.Source, SourceKind: doc.SourceKind,
+		DocumentDate: doc.DocumentDate, DocumentDateSource: doc.DocumentDateSource,
+	}, nil
 }
 
 // RecordText reads a canonical Product's own attribute using its graph ID or
