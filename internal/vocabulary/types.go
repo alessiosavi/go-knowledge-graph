@@ -81,6 +81,7 @@ type Active struct {
 type Status struct {
 	Domain   string         `json:"domain"`
 	State    string         `json:"state"`
+	Reason   string         `json:"reason,omitempty"`
 	Digest   string         `json:"digest"`
 	Disabled []DisabledTerm `json:"disabled"`
 }

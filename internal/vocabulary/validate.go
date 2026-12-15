@@ -3,6 +3,7 @@ package vocabulary
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -54,14 +55,51 @@ func validateTerm(term Term, terms, readings map[string]bool) error {
 		return fmt.Errorf("term must contain 1 to 4 readings")
 	}
 	for i, reading := range term.Readings {
-		if len(term.Readings) > 1 && len(reading.PickPhrases) == 0 && len(reading.OtherTypePhrases) == 0 {
-			return fmt.Errorf("readings[%d] must have pick_phrases or other_type_phrases in a multi-reading term", i)
-		}
 		if err := validateReading(reading, readings); err != nil {
 			return fmt.Errorf("readings[%d]: %w", i, err)
 		}
 	}
+	if len(term.Readings) > 1 {
+		return validateSelectors(term.Readings)
+	}
 	return nil
+}
+
+func validateSelectors(readings []Reading) error {
+	selectors := make([][]string, len(readings))
+	for i, reading := range readings {
+		selectors[i] = slices.Concat(reading.PickPhrases, reading.OtherTypePhrases)
+		for j, phrase := range selectors[i] {
+			selectors[i][j] = Fold(phrase)
+		}
+	}
+	for i := range selectors {
+		if !hasUniqueSelector(selectors, i) {
+			return fmt.Errorf("readings[%d] must have a pick phrase or other-type phrase unique across readings", i)
+		}
+	}
+	return nil
+}
+
+func hasUniqueSelector(selectors [][]string, reading int) bool {
+candidate:
+	for _, phrase := range selectors[reading] {
+		if phrase == "" {
+			continue
+		}
+		for i, others := range selectors {
+			if i == reading {
+				continue
+			}
+			for _, other := range others {
+				if other != "" && (strings.HasPrefix(phrase, other) || strings.HasPrefix(other, phrase)) {
+					continue candidate
+				}
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func validateReading(r Reading, ids map[string]bool) error {

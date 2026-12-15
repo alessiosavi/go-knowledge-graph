@@ -202,3 +202,28 @@ func TestVocabularyPrepareRejectsSecondBindingBetweenReads(t *testing.T) {
 		})
 	}
 }
+
+func TestVocabularyPrepareRejectsBindingChangesBetweenTerms(t *testing.T) {
+	const raw = "source text"
+	bindings := []string{vocabularyStore}
+	store := &Store{driver: evidenceDriver{session: evidenceSession{
+		t: t, chunkText: raw, documentDomain: vocabularyDomain, documentStatus: string(StatusDone), bindings: &bindings,
+		afterPassage: func() { bindings = []string{vocabularyStore, "another.invalid"} },
+	}}}
+	v := vocabulary.Vocabulary{Domain: vocabularyDomain, Version: 2}
+	for _, name := range []string{"first", "second"} {
+		v.Terms = append(v.Terms, vocabulary.Term{ID: name, Phrases: []string{name}, Readings: []vocabulary.Reading{{
+			ID: "reading-" + name, Label: name, ProductQuery: "sample query", ProductTypeAny: []string{"sample type"},
+			RequireAny: []string{"sample-token"}, Passages: []vocabulary.PassageRef{{
+				ID: vocabularyChunk, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(raw))),
+			}},
+		}}})
+	}
+	if err := vocabulary.Validate(v); err != nil {
+		t.Fatal(err)
+	}
+	active, status := vocabulary.Prepare(t.Context(), v, "file-digest", store, store)
+	if status.State != "off" || status.Reason != "binding_changed" || len(active.Terms) != 0 {
+		t.Fatalf("two bindings at return: status=%+v, active terms=%d", status, len(active.Terms))
+	}
+}

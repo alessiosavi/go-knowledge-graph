@@ -69,6 +69,8 @@ func TestPrepareStalePassageDisablesOnlyWholeTerm(t *testing.T) {
 	v := validVocabulary()
 	stale := v.Terms[0].Readings[0]
 	stale.ID = "reading-stale"
+	stale.PickPhrases = []string{"alternate choice"}
+	stale.OtherTypePhrases, stale.OtherTypeNote = nil, ""
 	stale.Passages = []PassageRef{{ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-c1", SHA256: testDigest("previous text")}}
 	v.Terms[0].Readings = append(v.Terms[0].Readings, stale)
 	other := validVocabulary().Terms[0]
@@ -141,5 +143,32 @@ func TestPrepareEvidenceReadErrors(t *testing.T) {
 				t.Fatalf("Prepare = %+v, %+v, want the term disabled for a read error", active, status)
 			}
 		})
+	}
+}
+
+type cancelAfterRecord struct {
+	evidenceStub
+	cancel context.CancelFunc
+}
+
+func (e cancelAfterRecord) RecordText(ctx context.Context, scope Scope, productID, key string) (string, bool, error) {
+	text, found, err := e.evidenceStub.RecordText(ctx, scope, productID, key)
+	e.cancel()
+	return text, found, err
+}
+
+func TestPrepareRejectsRecordReadAfterContextCancellation(t *testing.T) {
+	v := validVocabulary()
+	store := bindingStub{ids: []string{"catalogue.invalid"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ev := cancelAfterRecord{cancel: cancel, evidenceStub: evidenceStub{
+		passages: map[string]string{v.Terms[0].Readings[0].Passages[0].ID: "source text"},
+		record:   "sample value", scope: Scope{Domain: v.Domain, Store: store.ids[0]},
+	}}
+	active, status := Prepare(ctx, v, "file-digest", store, ev)
+	want := []DisabledTerm{{Term: v.Terms[0].ID, Reason: "evidence_read_error"}}
+	if len(active.Terms) != 0 || status.State != "error" || !reflect.DeepEqual(status.Disabled, want) {
+		t.Fatalf("Prepare = %+v, %+v, want canceled record read to disable the term", active, status)
 	}
 }

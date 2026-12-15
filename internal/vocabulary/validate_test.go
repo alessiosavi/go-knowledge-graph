@@ -131,3 +131,41 @@ func TestValidateVocabulary(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateRejectsReadingsWithIdenticalSelectionPhrases(t *testing.T) {
+	v := validVocabulary()
+	term := &v.Terms[0]
+	second := term.Readings[0]
+	second.ID = "reading-b"
+	second.Label = "Another advertised choice"
+	term.Readings = append(term.Readings, second)
+	if err := Validate(v); err == nil {
+		t.Fatal("Validate accepted identical selectors across readings")
+	}
+}
+
+func TestValidateReadingSelectorPrefixes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		pick, other []string
+		wantError   bool
+	}{
+		{"shared_and_unique", []string{"shared", "first option"}, []string{"SHARED", "second option"}, false},
+		{"folded_prefix", []string{"SÁMPLE-CHOI"}, []string{"sample choice", "second option"}, true},
+		{"reverse_folded_prefix", []string{"sample choice"}, []string{"SA\u0301MPLE-CHOI", "second option"}, true},
+		{"empty_after_folding", []string{"-"}, []string{"second option"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := validVocabulary()
+			first, second := v.Terms[0].Readings[0], v.Terms[0].Readings[0]
+			first.PickPhrases = tc.pick
+			first.OtherTypePhrases, first.OtherTypeNote = nil, ""
+			second.ID, second.PickPhrases = "reading-b", nil
+			second.OtherTypePhrases = tc.other
+			v.Terms[0].Readings = []Reading{first, second}
+			if err := Validate(v); (err != nil) != tc.wantError {
+				t.Fatalf("Validate = %v, want error %t", err, tc.wantError)
+			}
+		})
+	}
+}

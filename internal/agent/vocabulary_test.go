@@ -124,8 +124,12 @@ func TestVocabularyStartupSharedDeadline(t *testing.T) {
 	start := time.Now()
 	startup := LoadVocabulary(t.Context(), config.VocabularyConfig{Dir: dir, StartupTimeout: timeout}, ev, ev)
 	end := time.Now()
-	if len(ev.deadlineLog) != 2 || !ev.deadlineLog[0].Equal(ev.deadlineLog[1]) ||
-		ev.deadlineLog[0].Before(start.Add(timeout)) || ev.deadlineLog[0].After(end.Add(timeout)) {
+	if len(ev.deadlineLog) != 3 {
+		t.Fatalf("startup binding reads = %d, want one for the multi-store domain and two for the single-store domain", len(ev.deadlineLog))
+	}
+	deadline := ev.deadlineLog[0]
+	if !deadline.Equal(ev.deadlineLog[1]) || !deadline.Equal(ev.deadlineLog[2]) ||
+		deadline.Before(start.Add(timeout)) || deadline.After(end.Add(timeout)) {
 		t.Fatalf("startup evidence deadlines = %v, want one shared %v budget", ev.deadlineLog, timeout)
 	}
 	if startup.status.State != "on" {
@@ -144,6 +148,28 @@ func TestVocabularyStartupDeadlineStopsBlockedEvidenceRead(t *testing.T) {
 		len(startup.status.Domains) != 1 || len(startup.status.Domains[0].Disabled) != 1 ||
 		startup.status.Domains[0].Disabled[0].Reason != "evidence_read_error" {
 		t.Fatalf("deadline startup = %+v, reads = %d, parent context = %v", startup.status, ev.reads, ctx.Err())
+	}
+}
+
+type lateStartupEvidence struct {
+	startupEvidence
+}
+
+func (s *lateStartupEvidence) Passage(ctx context.Context, scope vocabulary.Scope, id string) (vocabulary.Passage, error) {
+	passage, err := s.startupEvidence.Passage(ctx, scope, id)
+	<-ctx.Done()
+	return passage, err
+}
+
+func TestVocabularyStartupRejectsResultAfterDeadline(t *testing.T) {
+	dir := t.TempDir()
+	writeStartupVocabulary(t, dir, "fixture-primary")
+	ev := &lateStartupEvidence{}
+	startup := LoadVocabulary(t.Context(), config.VocabularyConfig{Dir: dir, StartupTimeout: 250 * time.Millisecond}, ev, ev)
+	if ev.reads != 1 || startup.status.State != "error" || len(startup.active) != 0 ||
+		len(startup.status.Domains) != 1 || len(startup.status.Domains[0].Disabled) != 1 ||
+		startup.status.Domains[0].Disabled[0].Reason != "evidence_read_error" {
+		t.Fatalf("successful passage returned after the startup deadline: status=%+v, active=%d, reads=%d", startup.status, len(startup.active), ev.reads)
 	}
 }
 

@@ -3484,6 +3484,10 @@ components:
                 properties:
                   domain: { type: string }
                   state: { type: string, enum: ['on', 'off', error] }
+                  reason:
+                    type: string
+                    enum: [binding_changed]
+                    description: The original single-store binding no longer held after startup evidence checks, so the domain has no active terms.
                   digest: { type: string, description: Lowercase SHA-256 of the file bytes. Empty when the file could not be read. }
                   disabled:
                     type: array
