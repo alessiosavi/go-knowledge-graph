@@ -37,10 +37,11 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 			other.Readings[0].ID = "other-reading"
 			v.Terms = append(v.Terms, other)
 		},
-		"no_phrases":   func(v *Vocabulary) { term(v).Phrases = nil },
-		"blank_phrase": func(v *Vocabulary) { term(v).Phrases[0] = " " },
-		"long_phrase":  func(v *Vocabulary) { term(v).Phrases[0] = strings.Repeat("é", 41) },
-		"no_readings":  func(v *Vocabulary) { term(v).Readings = nil },
+		"no_phrases":          func(v *Vocabulary) { term(v).Phrases = nil },
+		"blank_phrase":        func(v *Vocabulary) { term(v).Phrases[0] = " " },
+		"folded_empty_phrase": func(v *Vocabulary) { term(v).Phrases = append(term(v).Phrases, "---") },
+		"long_phrase":         func(v *Vocabulary) { term(v).Phrases[0] = strings.Repeat("é", 41) },
+		"no_readings":         func(v *Vocabulary) { term(v).Readings = nil },
 		"too_many_readings": func(v *Vocabulary) {
 			for i := 1; i < 5; i++ {
 				other := *reading(v)
@@ -55,19 +56,23 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 			other.PickPhrases, other.OtherTypePhrases, other.OtherTypeNote = nil, nil, ""
 			term(v).Readings = append(term(v).Readings, other)
 		},
-		"long_pick":          func(v *Vocabulary) { reading(v).PickPhrases[0] = strings.Repeat("a", 41) },
-		"long_other_type":    func(v *Vocabulary) { reading(v).OtherTypePhrases[0] = strings.Repeat("a", 41) },
-		"long_label":         func(v *Vocabulary) { reading(v).Label = strings.Repeat("a", 161) },
-		"missing_note":       func(v *Vocabulary) { reading(v).OtherTypeNote = " " },
-		"unpaired_note":      func(v *Vocabulary) { reading(v).OtherTypePhrases = nil },
-		"long_note":          func(v *Vocabulary) { reading(v).OtherTypeNote = strings.Repeat("a", 301) },
-		"blank_query":        func(v *Vocabulary) { reading(v).ProductQuery = " " },
-		"long_query":         func(v *Vocabulary) { reading(v).ProductQuery = strings.Repeat("a", 121) },
-		"no_product_types":   func(v *Vocabulary) { reading(v).ProductTypeAny = nil },
-		"blank_product_type": func(v *Vocabulary) { reading(v).ProductTypeAny[0] = " " },
-		"no_required_tokens": func(v *Vocabulary) { reading(v).RequireAny = nil },
-		"blank_token":        func(v *Vocabulary) { reading(v).RequireAny[0] = " " },
-		"no_passages":        func(v *Vocabulary) { reading(v).Passages = nil },
+		"long_pick":                 func(v *Vocabulary) { reading(v).PickPhrases[0] = strings.Repeat("a", 41) },
+		"folded_empty_pick":         func(v *Vocabulary) { reading(v).PickPhrases[0] = "---" },
+		"long_other_type":           func(v *Vocabulary) { reading(v).OtherTypePhrases[0] = strings.Repeat("a", 41) },
+		"folded_empty_other_type":   func(v *Vocabulary) { reading(v).OtherTypePhrases[0] = "---" },
+		"long_label":                func(v *Vocabulary) { reading(v).Label = strings.Repeat("a", 161) },
+		"missing_note":              func(v *Vocabulary) { reading(v).OtherTypeNote = " " },
+		"unpaired_note":             func(v *Vocabulary) { reading(v).OtherTypePhrases = nil },
+		"long_note":                 func(v *Vocabulary) { reading(v).OtherTypeNote = strings.Repeat("a", 301) },
+		"blank_query":               func(v *Vocabulary) { reading(v).ProductQuery = " " },
+		"long_query":                func(v *Vocabulary) { reading(v).ProductQuery = strings.Repeat("a", 121) },
+		"no_product_types":          func(v *Vocabulary) { reading(v).ProductTypeAny = nil },
+		"blank_product_type":        func(v *Vocabulary) { reading(v).ProductTypeAny[0] = " " },
+		"folded_empty_product_type": func(v *Vocabulary) { reading(v).ProductTypeAny[0] = "---" },
+		"no_required_tokens":        func(v *Vocabulary) { reading(v).RequireAny = nil },
+		"blank_token":               func(v *Vocabulary) { reading(v).RequireAny[0] = " " },
+		"folded_empty_token":        func(v *Vocabulary) { reading(v).RequireAny[0] = "---" },
+		"no_passages":               func(v *Vocabulary) { reading(v).Passages = nil },
 		"too_many_passages": func(v *Vocabulary) {
 			for i := 1; i < 3; i++ {
 				other := reading(v).Passages[0]
@@ -75,23 +80,24 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 				reading(v).Passages = append(reading(v).Passages, other)
 			}
 		},
-		"bad_passage_id":           func(v *Vocabulary) { reading(v).Passages[0].ID = strings.Repeat("a", 32) + "-cx" },
-		"short_sha256":             func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("0", 63) },
-		"nonhex_sha256":            func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("g", 64) },
-		"uppercase_sha256":         func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("A", 64) },
-		"unsafe_label":             func(v *Vocabulary) { reading(v).Label = "sample\nreading" },
-		"unsafe_note":              func(v *Vocabulary) { reading(v).OtherTypeNote = "sample [[note" },
-		"unsafe_query":             func(v *Vocabulary) { reading(v).ProductQuery = "sample `query" },
-		"blank_record_product_id":  func(v *Vocabulary) { record(v).ProductID = " " },
-		"bare_record_product_id":   func(v *Vocabulary) { record(v).ProductID = "sample" },
-		"short_record_graph_id":    func(v *Vocabulary) { record(v).ProductID = strings.Repeat("a", 31) },
-		"nonhex_record_graph_id":   func(v *Vocabulary) { record(v).ProductID = strings.Repeat("g", 32) },
-		"bad_record_store_prefix":  func(v *Vocabulary) { record(v).ProductID = "bad/store:sample" },
-		"unsafe_record_product_id": func(v *Vocabulary) { record(v).ProductID = "catalogue.invalid:sample\nother" },
-		"blank_record_text_key":    func(v *Vocabulary) { record(v).TextKey = " " },
-		"unsafe_record_text_key":   func(v *Vocabulary) { record(v).TextKey = "sample\nproperty" },
-		"blank_record_text_value":  func(v *Vocabulary) { record(v).TextValue = " " },
-		"unsafe_record_text_value": func(v *Vocabulary) { record(v).TextValue = "sample ]] value" },
+		"bad_passage_id":            func(v *Vocabulary) { reading(v).Passages[0].ID = strings.Repeat("a", 32) + "-cx" },
+		"short_sha256":              func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("0", 63) },
+		"nonhex_sha256":             func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("g", 64) },
+		"uppercase_sha256":          func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("A", 64) },
+		"unsafe_label":              func(v *Vocabulary) { reading(v).Label = "sample\nreading" },
+		"unsafe_note":               func(v *Vocabulary) { reading(v).OtherTypeNote = "sample [[note" },
+		"unsafe_query":              func(v *Vocabulary) { reading(v).ProductQuery = "sample `query" },
+		"blank_record_product_id":   func(v *Vocabulary) { record(v).ProductID = " " },
+		"bare_record_product_id":    func(v *Vocabulary) { record(v).ProductID = "sample" },
+		"short_record_graph_id":     func(v *Vocabulary) { record(v).ProductID = strings.Repeat("a", 31) },
+		"nonhex_record_graph_id":    func(v *Vocabulary) { record(v).ProductID = strings.Repeat("g", 32) },
+		"uppercase_record_graph_id": func(v *Vocabulary) { record(v).ProductID = strings.Repeat("A1", 16) },
+		"bad_record_store_prefix":   func(v *Vocabulary) { record(v).ProductID = "bad/store:sample" },
+		"unsafe_record_product_id":  func(v *Vocabulary) { record(v).ProductID = "catalogue.invalid:sample\nother" },
+		"blank_record_text_key":     func(v *Vocabulary) { record(v).TextKey = " " },
+		"unsafe_record_text_key":    func(v *Vocabulary) { record(v).TextKey = "sample\nproperty" },
+		"blank_record_text_value":   func(v *Vocabulary) { record(v).TextValue = " " },
+		"unsafe_record_text_value":  func(v *Vocabulary) { record(v).TextValue = "sample ]] value" },
 	}
 	for name, token := range map[string]string{
 		"left_guillemet": "«", "right_guillemet": "»", "opening_marker": "[[", "closing_marker": "]]",
@@ -117,6 +123,13 @@ func TestValidateVocabulary(t *testing.T) {
 	t.Run("record_graph_id", func(t *testing.T) {
 		v := validVocabulary()
 		v.Terms[0].Readings[0].Records[0].ProductID = strings.Repeat("a1", 16)
+		if err := Validate(v); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("record_source_identity", func(t *testing.T) {
+		v := validVocabulary()
+		v.Terms[0].Readings[0].Records[0].ProductID = "catalogue.invalid:" + strings.Repeat("A1", 16)
 		if err := Validate(v); err != nil {
 			t.Fatal(err)
 		}
@@ -162,27 +175,75 @@ func TestValidateRejectsReadingsWithIdenticalSelectionPhrases(t *testing.T) {
 	}
 }
 
-func TestValidateReadingSelectorPrefixes(t *testing.T) {
+func TestValidateReadingSelectorResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		pick, other []string
-		wantError   bool
+		name                                 string
+		firstPicks, secondPicks, secondOther []string
+		replies                              []string
+		wantError                            string
 	}{
-		{"shared_and_unique", []string{"shared", "first option"}, []string{"SHARED", "second option"}, false},
-		{"folded_prefix", []string{"SÁMPLE-CHOI"}, []string{"sample choice", "second option"}, true},
-		{"reverse_folded_prefix", []string{"sample choice"}, []string{"SA\u0301MPLE-CHOI", "second option"}, true},
-		{"empty_after_folding", []string{"-"}, []string{"second option"}, true},
+		{
+			name:        "word_prefix_inside_other_pick",
+			firstPicks:  []string{"shaft"},
+			secondPicks: []string{"rotary shaft"},
+			wantError:   "readings[1]",
+		},
+		{
+			name:        "folded_other_type_shadowed_by_pick",
+			firstPicks:  []string{"SÁMPLE-CHOI"},
+			secondOther: []string{"sample choice"},
+			wantError:   "readings[1]",
+		},
+		{
+			name:        "alternate_other_type_resolves",
+			firstPicks:  []string{"SÁMPLE-CHOI"},
+			secondOther: []string{"sample choice", "second option"},
+			replies:     []string{"SÁMPLE-CHOI", "second option"},
+		},
+		{
+			name:        "pick_wins_over_shorter_other_type",
+			firstPicks:  []string{"sample choice"},
+			secondOther: []string{"SA\u0301MPLE-CHOI"},
+			replies:     []string{"sample choice", "SA\u0301MPLE-CHOI"},
+		},
+		{
+			name:        "shared_pick_has_distinct_alternatives",
+			firstPicks:  []string{"shared", "first option"},
+			secondPicks: []string{"SHARED", "second option"},
+			replies:     []string{"first option", "second option"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := validVocabulary()
 			first, second := v.Terms[0].Readings[0], v.Terms[0].Readings[0]
-			first.PickPhrases = tc.pick
+			first.PickPhrases = tc.firstPicks
 			first.OtherTypePhrases, first.OtherTypeNote = nil, ""
-			second.ID, second.PickPhrases = "reading-b", nil
-			second.OtherTypePhrases = tc.other
-			v.Terms[0].Readings = []Reading{first, second}
-			if err := Validate(v); (err != nil) != tc.wantError {
-				t.Fatalf("Validate = %v, want error %t", err, tc.wantError)
+			second.ID, second.PickPhrases = "reading-b", tc.secondPicks
+			second.OtherTypePhrases = tc.secondOther
+			if len(second.OtherTypePhrases) == 0 {
+				second.OtherTypeNote = ""
+			}
+			term := &v.Terms[0]
+			term.Readings = []Reading{first, second}
+			err := Validate(v)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("Validate = %v, want error for %s", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate = %v, want success", err)
+			}
+			active := Active{Vocabulary: v}
+			if got := active.Match(term.Phrases[0], nil); got.Outcome != Ask {
+				t.Fatalf("initial Match = %s, want Ask", describeDecision(got))
+			}
+			history := []Turn{{Role: "user", Text: term.Phrases[0]}, {Role: "assistant", Text: "Which meaning?"}}
+			for i, reply := range tc.replies {
+				if got := active.Match(reply, history); got.Outcome != Resolved || got.Reading != &term.Readings[i] {
+					t.Fatalf("Match(%q) = %s, want reading %q", reply, describeDecision(got), term.Readings[i].ID)
+				}
 			}
 		})
 	}
