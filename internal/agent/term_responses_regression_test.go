@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,111 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
+
+func TestTermSyntheticToolSignatures(t *testing.T) {
+	const syntheticExtra = `{"google":{"thought_signature":"skip_thought_signature_validator"}}`
+	const modelExtra = `{ "google": {"thought_signature":"model\u002b<&"}, "future": [1, 2] }`
+	for _, tc := range []struct {
+		name, input, rule string
+		syntheticCalls    int
+	}{
+		{"ask", termJourneyPhrase, "can mean", 1},
+		{"resolved", termJourneyPhrase + " drive", "Use this meaning.", 4},
+		{"no_product", termJourneyPhrase + " gauge", "No catalogue product was verified", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := toolCallReply("model-search", "search", lampSearch)
+			model.body = strings.Replace(model.body, `"id":"model-search"`, `"id":"model-search","extra_content":`+modelExtra, 1)
+			s, stub, _, startup := newTermStepServer(t, model, contentReply("I have a reply."))
+			s.SetVocabulary(startup)
+			checkResponse(t, termPost(s, t.Context(), map[string]any{"input": tc.input, "store": false, "max_tool_calls": 1}))
+			stub.srv.Close()
+			if len(stub.requestBodies) != 2 {
+				t.Fatalf("provider requests = %d, want initial and forced final", len(stub.requestBodies))
+			}
+			for i, phase := range []string{"initial", "final"} {
+				var req chatRequest
+				if err := json.Unmarshal(stub.requestBodies[i], &req); err != nil {
+					t.Fatal(err)
+				}
+				if (len(req.Tools) == 0) != (phase == "final") || !strings.Contains(req.Messages[0].Content, tc.rule) {
+					t.Fatalf("%s request has the wrong term rule or tool availability", phase)
+				}
+				syntheticCalls, modelCalls := 0, 0
+				for _, msg := range req.Messages {
+					for _, call := range msg.ToolCalls {
+						if strings.HasPrefix(call.ID, "gkg_term_") {
+							syntheticCalls++
+							if got := string(call.ExtraContent); got != syntheticExtra {
+								t.Errorf("%s %s extra_content = %q, want %q", phase, call.ID, got, syntheticExtra)
+							}
+						}
+						if call.ID == "model-search" {
+							modelCalls++
+							if got := string(call.ExtraContent); got != modelExtra {
+								t.Errorf("%s model extra_content = %q, want %q", phase, got, modelExtra)
+							}
+						}
+					}
+				}
+				if syntheticCalls != tc.syntheticCalls || modelCalls != i {
+					t.Errorf("%s calls: got %d synthetic and %d model, want %d synthetic and %d model", phase, syntheticCalls, modelCalls, tc.syntheticCalls, i)
+				}
+			}
+		})
+	}
+}
+
+func TestTermG5WithSignatureValidatingProvider(t *testing.T) {
+	s, _, sim, startup := newTermStepServer(t)
+	s.SetVocabulary(startup)
+	s.llm.backoff = []time.Duration{0}
+	attempts, rejected := 0, 0
+	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var req chatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		attempts++
+		w := httptest.NewRecorder()
+		for _, msg := range req.Messages {
+			if msg.Role != "assistant" {
+				continue
+			}
+			for _, call := range msg.ToolCalls {
+				var extra struct {
+					Google struct {
+						ThoughtSignature string `json:"thought_signature"`
+					} `json:"google"`
+				}
+				if err := json.Unmarshal(call.ExtraContent, &extra); err != nil || extra.Google.ThoughtSignature == "" {
+					rejected++
+					http.Error(w, "Function call is missing a thought_signature", http.StatusBadRequest)
+					return w.Result(), nil
+				}
+			}
+		}
+		if attempts == 1 {
+			http.Error(w, "temporary provider failure", http.StatusServiceUnavailable)
+			return w.Result(), nil
+		}
+		io.WriteString(w, contentReply(termJourneyMarkDrive).body)
+		return w.Result(), nil
+	})
+	w := termPost(s, t.Context(), map[string]any{"input": "I mean the drive", "store": false,
+		"context": AnswerContext{History: []HistoryTurn{
+			{Role: "user", Text: "Show the " + termJourneyPhrase}, {Role: "assistant", Text: termJourneyAskBack},
+		}}})
+	if w.Code != http.StatusOK || attempts != 2 || rejected != 0 {
+		t.Fatalf("response HTTP %d after %d attempts (%d provider HTTP 400 signature rejections): %s", w.Code, attempts, rejected, w.Body)
+	}
+	out := checkResponse(t, w)
+	if string(out["status"]) != `"completed"` || sim.query != "I mean the drive geared drive" {
+		t.Fatalf("expected completed RESOLVED turn, got status %s with query %q", out["status"], sim.query)
+	}
+	assertTermCards(t, out, []string{lampA, lampB, "shop.example:e"})
+}
 
 func TestTermStoredAskContinuation(t *testing.T) {
 	for _, tc := range []struct {

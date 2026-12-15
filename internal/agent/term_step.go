@@ -166,8 +166,7 @@ func (t *termTurn) evidenceRound(evidence TermEvidence) ([]chatMessage, error) {
 		if err != nil {
 			return err
 		}
-		call := toolCall{ID: "gkg_term_" + strconv.Itoa(len(round)), Type: "function"}
-		call.Function.Name, call.Function.Arguments = tool, string(arguments)
+		call := syntheticToolCall("gkg_term_"+strconv.Itoa(len(round)), tool, string(arguments))
 		assistant.ToolCalls = append(assistant.ToolCalls, call)
 		round = append(round, chatMessage{Role: "tool", ToolCallID: call.ID, Content: string(raw)})
 		return nil

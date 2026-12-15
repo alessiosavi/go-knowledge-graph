@@ -122,6 +122,18 @@ type toolCall struct {
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
+// syntheticToolCall supplies Gemini's thought-signature placeholder for a
+// function call created by the server.
+func syntheticToolCall(id, name, arguments string) toolCall {
+	call := toolCall{
+		ID:           id,
+		Type:         "function",
+		ExtraContent: json.RawMessage(`{"google":{"thought_signature":"skip_thought_signature_validator"}}`),
+	}
+	call.Function.Name, call.Function.Arguments = name, arguments
+	return call
+}
+
 type chatRequest struct {
 	Model            string            `json:"model"`
 	Messages         []chatMessage     `json:"messages"`
