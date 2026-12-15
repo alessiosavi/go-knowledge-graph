@@ -27,23 +27,16 @@ type Citation struct {
 // token. PrefixSuffix resolves an ID after a stray prefix has been stripped.
 // KnownIDs and IsStore are optional and support malformed-marker recovery.
 type Resolver struct {
-	Exact           func(string) Citation
-	PrefixSuffix    func(string) Citation
-	KnownIDs        func() []string
-	IsStore         func(string) bool
-	literalFallback bool
+	Exact        func(string) Citation
+	PrefixSuffix func(string) Citation
+	KnownIDs     func() []string
+	IsStore      func(string) bool
 }
 
 func (r Resolver) resolve(token string, recoverPrefix bool) Citation {
 	citation := r.Exact(token)
 	if citation == (Citation{}) && recoverPrefix {
 		citation = r.recover(token)
-		if citation == (Citation{}) && r.literalFallback {
-			if strings.ContainsRune(token, ':') {
-				return Citation{ProductID: token}
-			}
-			return Citation{ChunkID: token}
-		}
 	}
 	return citation
 }
@@ -73,19 +66,6 @@ func ScanResponse(text string, resolver Resolver, cite func(Citation, bool)) (sp
 		text = string(values)
 	}
 	return scan(text, resolver, cite, true), isJSON
-}
-
-// ResponseTokens returns citations in source order. Literal tokens in closed
-// groups can be scored offline. Recovery still consults the evidence resolver.
-func ResponseTokens(text string, resolver Resolver) []Citation {
-	resolver.literalFallback = true
-	var citations []Citation
-	ScanResponse(text, resolver, func(citation Citation, _ bool) {
-		if citation != (Citation{}) {
-			citations = append(citations, citation)
-		}
-	})
-	return citations
 }
 
 // An unterminated group stops at the next group opener or the first token that

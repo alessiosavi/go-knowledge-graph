@@ -13,14 +13,16 @@ import (
 )
 
 type Gold struct {
-	RowID        string     `json:"row_id"`
-	Absolute     bool       `json:"absolute"`
-	Expect       string     `json:"expect"`
-	MustAny      []string   `json:"must_any"`
-	MustNot      []string   `json:"must_not"`
-	ReadingsAll  [][]string `json:"readings_all"`
-	CiteGroups   [][]string `json:"cite_groups"`
-	Alternatives string     `json:"alternatives"`
+	RowID               string     `json:"row_id"`
+	Absolute            bool       `json:"absolute"`
+	Expect              string     `json:"expect"`
+	MustAny             []string   `json:"must_any"`
+	MustNot             []string   `json:"must_not"`
+	ReadingsAll         [][]string `json:"readings_all"`
+	CiteGroups          [][]string `json:"cite_groups"`
+	Alternatives        string     `json:"alternatives"`
+	MinDistinctEligible int        `json:"min_distinct_eligible,omitempty"`
+	EligibleProductIDs  []string   `json:"eligible_product_ids,omitempty"`
 }
 
 func LoadGold(r io.Reader) (map[string]Gold, error) {
@@ -41,6 +43,16 @@ func LoadGold(r io.Reader) (map[string]Gold, error) {
 		if entry.RowID == "" || !slices.Contains([]string{"cards", "ask_back", "no_cards"}, entry.Expect) ||
 			!slices.Contains([]string{"any", "none"}, entry.Alternatives) {
 			return errors.New("gold requires row_id, expect and alternatives")
+		}
+		eligible := make(map[string]bool, len(entry.EligibleProductIDs))
+		for _, id := range entry.EligibleProductIDs {
+			if strings.TrimSpace(id) == "" || eligible[id] {
+				return errors.New("gold eligible_product_ids must be distinct and nonempty")
+			}
+			eligible[id] = true
+		}
+		if entry.MinDistinctEligible < 0 || entry.MinDistinctEligible > len(eligible) {
+			return errors.New("gold min_distinct_eligible exceeds the frozen eligible set or is negative")
 		}
 		if _, ok := gold[entry.RowID]; ok {
 			return errors.New("duplicate gold row")
@@ -81,6 +93,22 @@ func GoldPass(row Row, gold Gold) bool {
 		return false
 	}
 
+	if gold.MinDistinctEligible > 0 {
+		eligible := make(map[string]bool, len(gold.EligibleProductIDs))
+		for _, id := range gold.EligibleProductIDs {
+			eligible[id] = true
+		}
+		var distinct int
+		for _, card := range products {
+			if eligible[card.ProductID] {
+				distinct++
+				delete(eligible, card.ProductID)
+			}
+		}
+		if distinct < gold.MinDistinctEligible {
+			return false
+		}
+	}
 	if len(gold.MustAny) != 0 && len(products) == 0 {
 		return false
 	}
@@ -99,20 +127,20 @@ func GoldPass(row Row, gold Gold) bool {
 	if len(gold.CiteGroups) == 0 {
 		return true
 	}
-	// Phase 1 uses fixed rows with store:false. Phase 2 chain rows must score
-	// citations from the agent's recorded resolution, including replayed stores.
-	cited := make(map[answermarks.Citation]bool)
-	for _, marker := range answermarks.ResponseTokens(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence)) {
-		cited[marker] = true
+	returned := make(map[string]bool, len(row.Response.Passages))
+	for _, passage := range row.Response.Passages {
+		if passage.ChunkID != "" {
+			returned[passage.ChunkID] = true
+		}
 	}
+	cited := make(map[string]bool)
+	answermarks.ScanResponse(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence, returned), func(marker answermarks.Citation, _ bool) {
+		if returned[marker.ChunkID] {
+			cited[marker.ChunkID] = true
+		}
+	})
 	for _, group := range gold.CiteGroups {
-		if !slices.ContainsFunc(group, func(id string) bool {
-			product, record := strings.CutPrefix(id, "record:")
-			if !record {
-				return cited[answermarks.Citation{ChunkID: id}]
-			}
-			return cited[answermarks.Citation{ProductID: product}]
-		}) {
+		if !slices.ContainsFunc(group, func(id string) bool { return cited[id] }) {
 			return false
 		}
 	}

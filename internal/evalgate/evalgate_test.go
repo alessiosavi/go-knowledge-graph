@@ -158,12 +158,13 @@ func TestRubricBindingAndRules(t *testing.T) {
 func TestGoldCitationGroupsUsePreCleaningReply(t *testing.T) {
 	const chunk = "0123456789abcdef0123456789abcdef"
 	const otherChunk = chunk + "-c2"
-	gold := Gold{Expect: "ask_back", Alternatives: "none", ReadingsAll: [][]string{{"reading alpha"}, {"reading beta"}}, CiteGroups: [][]string{{chunk, otherChunk}, {"record:fixture:p1"}}}
-	row := Row{Response: Response{OutputText: "Reading alpha or reading beta [[fixture:p1]]?", Passages: []Passage{{ChunkID: chunk}}}, PreCleaningReply: "Reading alpha [[" + chunk + "]] or reading beta?"}
+	const thirdChunk = chunk + "-c3"
+	gold := Gold{Expect: "ask_back", Alternatives: "none", ReadingsAll: [][]string{{"reading alpha"}, {"reading beta"}}, CiteGroups: [][]string{{chunk, otherChunk}, {thirdChunk}}}
+	row := Row{Response: Response{OutputText: "Reading alpha or reading beta [[fixture:p1]]?", Passages: []Passage{{ChunkID: chunk}, {ChunkID: otherChunk}, {ChunkID: thirdChunk}}}, PreCleaningReply: "Reading alpha [[" + chunk + "]] or reading beta?"}
 	if GoldPass(row, gold) {
 		t.Fatal("G1-shaped answer citing only one reading passed")
 	}
-	row.PreCleaningReply = "Reading alpha [[" + otherChunk + "]] or reading beta [[fixture:p1]]?"
+	row.PreCleaningReply = "Reading alpha [[" + otherChunk + "]] or reading beta [[" + thirdChunk + "]]?"
 	row.Response.OutputText = "Reading alpha or reading beta?"
 	if !GoldPass(row, gold) {
 		t.Fatal("both pre-cleaning citation groups should pass")

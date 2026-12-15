@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 )
@@ -15,21 +16,27 @@ const (
 )
 
 type ArmMeta struct {
-	GitSHA               string `json:"git_sha"`
-	ImageID              string `json:"image_id"`
-	EnvSHA256            string `json:"env_sha256"`
-	SettingsHash         string `json:"settings_hash"`
-	RenderedConfigSHA256 string `json:"rendered_config_sha256,omitempty"`
-	VocabularySHA256     string `json:"vocabulary_sha256,omitempty"`
+	GitSHA               string            `json:"git_sha"`
+	ImageID              string            `json:"image_id"`
+	EnvSHA256            string            `json:"env_sha256"`
+	SettingsHash         string            `json:"settings_hash"`
+	SettingsHashes       map[string]string `json:"settings_hashes,omitempty"`
+	RenderedConfigSHA256 string            `json:"rendered_config_sha256,omitempty"`
+	VocabularySHA256     string            `json:"vocabulary_sha256,omitempty"`
 }
 
 type Meta struct {
-	Base                ArmMeta    `json:"base"`
-	Candidate           ArmMeta    `json:"candidate"`
-	ManifestDigest      string     `json:"manifest_digest"`
-	ReceiptSetDigest    string     `json:"receipt_set_digest"`
-	LabelRevisionDigest string     `json:"label_revision_digest"`
-	Watermarks          Watermarks `json:"watermarks"`
+	Base                ArmMeta                `json:"base"`
+	Candidate           ArmMeta                `json:"candidate"`
+	ManifestDigest      string                 `json:"manifest_digest"`
+	ReceiptSetDigest    string                 `json:"receipt_set_digest"`
+	LabelRevisionDigest string                 `json:"label_revision_digest"`
+	Watermarks          Watermarks             `json:"watermarks"`
+	RunID               string                 `json:"run_id,omitempty"`
+	CapUSD              *float64               `json:"cap_usd,omitempty"`
+	Vocabulary          map[string]string      `json:"vocabulary,omitempty"`
+	FailedAttempts      []Receipt              `json:"failed_attempts,omitempty"`
+	Calibration         *CalibrationProvenance `json:"calibration,omitempty"`
 }
 
 type Watermarks struct {
@@ -126,7 +133,14 @@ func (meta Meta) provenanceIssues() []Reason {
 			reasons = append(reasons, Reason{Rule: "validation", Message: "invalid provenance binding " + binding.name})
 		}
 	}
-	w := meta.Watermarks
+	return append(reasons, meta.Watermarks.provenanceIssues()...)
+}
+
+func (w Watermarks) provenanceIssues() []Reason {
+	var reasons []Reason
+	missing := func(name string) {
+		reasons = append(reasons, Reason{Rule: "validation", Message: "missing provenance binding " + name})
+	}
 	for _, field := range w.missingNullable {
 		missing("watermarks." + field)
 	}
@@ -200,6 +214,12 @@ func Report(v Verdict, meta Meta) (jsonReport, markdown []byte) {
 				markdownCell(reason.RowID), repeat, markdownCell(reason.ProductID), markdownCell(reason.RubricID), markdownCell(reason.OutputSHA256), markdownCell(reason.Message))
 		}
 	}
+	if len(v.RuleOutcomes) != 0 {
+		md.WriteString("\n## Rule outcomes\n\n| Rule | Outcome |\n| --- | --- |\n")
+		for _, result := range v.RuleOutcomes {
+			fmt.Fprintf(&md, "| %s | %s |\n", result.Rule, result.Status)
+		}
+	}
 	writeMetrics(&md, "Base", v.Base)
 	writeMetrics(&md, "Candidate", v.Candidate)
 	md.WriteString("\n## Provenance\n\n")
@@ -225,4 +245,36 @@ func writeMetrics(md *strings.Builder, arm string, metrics []Metrics) {
 			m.ErrorRows, m.AskBacks, m.GoldPassed, m.GoldRows, m.LatencyP50MS, m.LatencyP90MS, m.SettledUSD,
 			m.InputTokens, m.OutputTokens, m.TotalTokens, m.EstimatedUsageRows, m.CardsWithoutPassageIDs)
 	}
+}
+
+// PublishReport renders both formats to owner-only files. JSON is published
+// last and carries the status used by the CLI.
+func PublishReport(dir string, verdict Verdict, meta Meta) (Status, error) {
+	reportJSON, reportMD := Report(verdict, meta)
+	var result struct {
+		Status Status `json:"status"`
+	}
+	if err := json.Unmarshal(reportJSON, &result); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	lock, err := lockGateDirectory(root)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := publishGateFile(root, "report.md", reportMD); err != nil {
+		return "", err
+	}
+	if err := publishGateFile(root, "report.json", reportJSON); err != nil {
+		return "", err
+	}
+	return result.Status, nil
 }
