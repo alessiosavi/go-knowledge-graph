@@ -465,7 +465,7 @@ func TestEvalAgentAnswerContextForwarded(t *testing.T) {
 		t.Fatalf("expected a single non-streaming answer request with context, got %v", requests)
 	}
 	msg := requests[0].Messages[1]
-	const want = `Conversation so far (reference only)
+	const want = `Conversation so far
 Products on screen:
 "shop.example:lamp"
 "shop.example:shade"
