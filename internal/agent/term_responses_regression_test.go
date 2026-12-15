@@ -364,3 +364,15 @@ func assertTermFailurePrompt(t *testing.T, stub *llmStub) {
 		t.Fatal("provider did not receive the retrieval failure rule without evidence")
 	}
 }
+
+func TestSyntheticToolExtraForEndpointAcceptsRootDot(t *testing.T) {
+	for _, base := range []string{
+		"https://generativelanguage.googleapis.com./v1beta/openai",
+		"https://aiplatform.googleapis.com./v1",
+		"https://us-central1-aiplatform.googleapis.com.:443/v1",
+	} {
+		if got := syntheticToolExtraForEndpoint(base); got != termGeminiExtraContent {
+			t.Errorf("syntheticToolExtraForEndpoint(%q) = %q, want the Gemini placeholder", base, got)
+		}
+	}
+}

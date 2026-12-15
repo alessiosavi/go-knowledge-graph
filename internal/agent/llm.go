@@ -322,7 +322,8 @@ func syntheticToolExtraForEndpoint(baseURL string) string {
 		return ""
 	}
 	const placeholder = `{"google":{"thought_signature":"skip_thought_signature_validator"}}`
-	host := strings.ToLower(endpoint.Hostname())
+	// A fully qualified name may end in the DNS root dot.
+	host := strings.TrimSuffix(strings.ToLower(endpoint.Hostname()), ".")
 	switch host {
 	case "generativelanguage.googleapis.com", "aiplatform.googleapis.com":
 		return placeholder
