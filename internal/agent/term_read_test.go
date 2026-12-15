@@ -14,6 +14,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
@@ -185,13 +186,21 @@ func TestTermR1BoundsAndFitFlags(t *testing.T) {
 			spy, v := termFixture()
 			active := prepareTermFixture(t, spy, v)
 			spy.flags = SearchFlags{HitsOmitted: 2, MeaningPartial: true, MeaningTruncated: true}
+			var fittedIDs []string
 			for i := 0; i < 13; i++ {
 				id := fmt.Sprintf("product-%02d", i)
 				spy.hits = append(spy.hits, Hit{ID: id})
 				if i == 0 {
 					spy.hits = append(spy.hits, Hit{ID: id})
 				}
-				p := TermProduct{CanonicalID: id, Record: vocabulary.ProductRecord{Category: "fixture widget", FeatureValues: make([]string, 46)}, Payload: json.RawMessage(`{"id":"fixture"}`)}
+				p := TermProduct{
+					CanonicalID: id,
+					Record:      vocabulary.ProductRecord{Category: "fixture widget", FeatureValues: make([]string, 46)},
+					fitPayload: func() (json.RawMessage, error) {
+						fittedIDs = append(fittedIDs, id)
+						return json.RawMessage(`{"id":"fixture"}`), nil
+					},
+				}
 				if tc.want == vocabulary.Resolved {
 					p.Record.FeatureValues[45] = "m:7 with case"
 				}
@@ -206,6 +215,9 @@ func TestTermR1BoundsAndFitFlags(t *testing.T) {
 			}
 			if outcome == vocabulary.Resolved && (len(e.Eligible) != 5 || !slices.Equal(e.EligibleIDs, e.HitIDs[:5])) {
 				t.Fatalf("eligible=%v, hits=%v", e.EligibleIDs, e.HitIDs)
+			}
+			if !slices.Equal(fittedIDs, e.EligibleIDs) {
+				t.Fatalf("fitted=%v, eligible=%v", fittedIDs, e.EligibleIDs)
 			}
 		})
 	}
@@ -282,7 +294,10 @@ func TestTermPreviewReadOnlyAndMissingDocuments(t *testing.T) {
 	deleted := strings.Repeat("c", 32) + "-c0"
 	sibling.Passages = append(sibling.Passages, vocabulary.PassageRef{ID: deleted, SHA256: p.SHA256})
 	spy.hits = []Hit{{ID: "yes"}, {ID: "wrong-type"}, {ID: "wrong-token"}}
-	spy.products["yes"] = TermProduct{CanonicalID: "yes", Record: vocabulary.ProductRecord{Title: "fixture widget m:7"}}
+	spy.products["yes"] = TermProduct{
+		CanonicalID: "yes", Record: vocabulary.ProductRecord{Title: "fixture widget m:7"},
+		fitPayload: func() (json.RawMessage, error) { return nil, errors.New("preview should not fit payloads") },
+	}
 	spy.products["wrong-type"] = TermProduct{CanonicalID: "wrong-type", Record: vocabulary.ProductRecord{Title: "fixture gadget m:7"}}
 	spy.products["wrong-token"] = TermProduct{CanonicalID: "wrong-token", Record: vocabulary.ProductRecord{Title: "fixture widget m:70"}}
 	report, err := Preview(t.Context(), spy, termTestScope, v)
@@ -308,13 +323,46 @@ func TestTermPreviewReadOnlyAndMissingDocuments(t *testing.T) {
 	}
 }
 
+func TestTermPreviewPassageSizeAndDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name, sizeStatus, digestStatus string
+		runes                          int
+	}{
+		{"at_limit", "", "verified", 1500},
+		{"above_limit", "too_large", "verified", 1501},
+		{"above_limit_stale_digest", "too_large", "stale_passage", 1501},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy, v := termFixture()
+			ref := &v.Terms[0].Readings[0].Passages[0]
+			passage := spy.passages[ref.ID]
+			passage.Text = []byte(strings.Repeat("é", tc.runes))
+			digest := fmt.Sprintf("%x", sha256.Sum256(passage.Text))
+			if tc.digestStatus == "verified" {
+				ref.SHA256 = digest
+			}
+			spy.passages[ref.ID] = passage
+			report, err := Preview(t.Context(), spy, termTestScope, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := report.Readings[0].Passages[0]
+			if got.SizeStatus != tc.sizeStatus || got.Status != tc.digestStatus || got.SHA256 != digest ||
+				got.ExpectedSHA256 != ref.SHA256 || utf8.RuneCountInString(got.Excerpt) != 600 {
+				t.Fatalf("passage size=%q digest status=%q digest=%q expected=%q excerpt runes=%d", got.SizeStatus,
+					got.Status, got.SHA256, got.ExpectedSHA256, utf8.RuneCountInString(got.Excerpt))
+			}
+		})
+	}
+}
+
 type termAdapterStore struct {
 	productSearchToolStore
 	scope        Scope
 	bindings     []string
 	detail       graph.ProductDetail
 	productReads int
-	beforeRead   func()
+	beforeRead   func(id string)
 }
 
 func (s *termAdapterStore) DomainStores(_ context.Context, domain string) (bool, []string, error) {
@@ -324,7 +372,7 @@ func (s *termAdapterStore) DomainStores(_ context.Context, domain string) (bool,
 func (s *termAdapterStore) GetVocabularyProduct(_ context.Context, scope Scope, id string) (graph.ProductDetail, error) {
 	s.productReads++
 	if s.beforeRead != nil {
-		s.beforeRead()
+		s.beforeRead(id)
 	}
 	if scope != s.scope || id != s.detail.ID {
 		return graph.ProductDetail{}, graph.ErrNotFound
@@ -367,7 +415,7 @@ func TestTermAdapterMeaningAndSingleProductSnapshot(t *testing.T) {
 	}
 	after.Features[45].Raw = "m:7"
 	store.detail = graph.ProductDetail{Product: prod, Features: []graph.ProductEvidence{{Raw: "different value", ReleaseID: "old"}}}
-	store.beforeRead = func() { store.detail = after }
+	store.beforeRead = func(string) { store.detail = after }
 	e, outcome, err := ReadTerm(t.Context(), reader, active.Scope, active.Match(termTestCurrent, nil), termTestCurrent, time.Second)
 	if err != nil || outcome != vocabulary.Resolved || len(e.Eligible) != 1 || store.productReads != 1 {
 		t.Fatalf("outcome=%q eligible=%d reads=%d err=%v", outcome, len(e.Eligible), store.productReads, err)
@@ -405,5 +453,89 @@ func TestTermAdapterRejectsOtherBindingsAndHits(t *testing.T) {
 	if hits, _, err := reader.SearchProducts(t.Context(), termTestScope, "fixture query", 10); err != nil ||
 		!slices.Equal(hits, []Hit{{ID: "inside"}}) || searches != 1 {
 		t.Fatalf("scoped search: hits=%v calls=%d err=%v", hits, searches, err)
+	}
+}
+
+func TestTermAdapterSearchCompactionPreservesRankAndToolOutput(t *testing.T) {
+	scope := termTestScope
+	products := make([]graph.Product, 10)
+	wantTool := searchOut{HitsOmitted: 2}
+	kept := len(products) - wantTool.HitsOmitted
+	wantHits := make([]Hit, 0, kept)
+	for i := range products {
+		sourceID := fmt.Sprintf("%s:%d%s", scope.Store, i, strings.Repeat("<", 650))
+		id := productobs.ProductID(scope.Store, sourceID)
+		products[i] = graph.Product{ID: id, Domain: scope.Domain, Store: scope.Store, ProductID: sourceID, Title: "Fixture widget"}
+		if i < kept {
+			wantHits = append(wantHits, Hit{ID: id})
+			wantTool.Hits = append(wantTool.Hits, searchHitOut{Kind: "product", ID: id, ProductID: sourceID, Match: "title"})
+		}
+	}
+	store := &termAdapterStore{scope: scope, bindings: []string{scope.Store}}
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) { return products, nil }
+	server := &Server{store: store, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}, emb: &meaningSearchEmbedder{}}
+	reader := termGraphReader{server: server, store: store}
+	result, err := server.toolSearch(withScope(t.Context(), graph.Exact(scope.Domain)), json.RawMessage(`{"kind":"product","query":"fixture widget","limit":10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWire, err := json.Marshal(wantTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(wire) != string(wantWire) {
+		t.Fatalf("unexpected compacted tool output, got %d bytes, want %d", len(wire), len(wantWire))
+	}
+	hits, flags, err := reader.SearchProducts(t.Context(), scope, "fixture widget", 10)
+	if err != nil || !slices.Equal(hits, wantHits) || flags.HitsOmitted != wantTool.HitsOmitted {
+		t.Fatalf("adapter hits=%v want=%v flags=%+v err=%v", hits, wantHits, flags, err)
+	}
+}
+
+func TestTermAdapterUnfittableProduct(t *testing.T) {
+	for _, tc := range []struct {
+		name, requiredToken, failure string
+	}{
+		{"ineligible", "", "require_any"},
+		{"eligible", " m:7", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy, v := termFixture()
+			active := prepareTermFixture(t, spy, v)
+			scope := active.Scope
+			first := graph.Product{ID: "wide", Domain: scope.Domain, Store: scope.Store,
+				Title: "fixture widget" + tc.requiredToken + " " + strings.Repeat("<", 3000), Brand: strings.Repeat("<", 3000)}
+			second := graph.Product{ID: "next", Domain: scope.Domain, Store: scope.Store, Title: "fixture widget m:7"}
+			store := &termAdapterStore{scope: scope, bindings: []string{scope.Store}}
+			store.products = func(context.Context, string, string, int) ([]graph.Product, error) {
+				return []graph.Product{first, second}, nil
+			}
+			details := map[string]graph.ProductDetail{first.ID: {Product: first}, second.ID: {Product: second}}
+			store.beforeRead = func(id string) { store.detail = details[id] }
+			reader := termGraphReader{server: &Server{store: store}, store: store, EvidenceChecker: spy}
+			if _, err := fitProductDetail(graph.ProductDetailWithMentions{ProductDetail: details[first.ID]}); !errors.Is(err, errProductToolBudget) {
+				t.Fatalf("wide fixture should exceed the tool budget: %v", err)
+			}
+			t.Run("read", func(t *testing.T) {
+				e, outcome, err := ReadTerm(t.Context(), reader, scope, active.Match(termTestCurrent, nil), termTestCurrent, time.Second)
+				if err != nil || outcome != vocabulary.Resolved || !slices.Equal(e.HitIDs, []string{first.ID, second.ID}) ||
+					!slices.Equal(e.EligibleIDs, []string{second.ID}) || len(e.Eligible) != 1 || store.productReads != 2 {
+					t.Fatalf("outcome=%q hits=%v eligible=%v reads=%d err=%v", outcome, e.HitIDs, e.EligibleIDs, store.productReads, err)
+				}
+			})
+			t.Run("preview", func(t *testing.T) {
+				store.productReads = 0
+				report, err := Preview(t.Context(), reader, scope, v)
+				want := []PreviewHit{{CanonicalID: first.ID, Eligible: tc.failure == "", FailingRule: tc.failure}, {CanonicalID: second.ID, Eligible: true}}
+				if err != nil || len(report.Readings) != 2 || !slices.Equal(report.Readings[0].Hits, want) ||
+					!slices.Equal(report.Readings[1].Hits, want) || store.productReads != 4 {
+					t.Fatalf("preview=%+v reads=%d err=%v", report, store.productReads, err)
+				}
+			})
+		})
 	}
 }

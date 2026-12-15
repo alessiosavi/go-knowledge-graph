@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
@@ -55,19 +56,19 @@ func (r termGraphReader) SearchProducts(ctx context.Context, scope Scope, query 
 	if err := r.checkScope(ctx, scope); err != nil {
 		return nil, SearchFlags{}, err
 	}
-	args, err := json.Marshal(struct {
-		Kind  string `json:"kind"`
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
-	}{Kind: "product", Query: query, Limit: limit})
+	ctx = withScope(ctx, graph.Exact(scope.Domain))
+	out, err := r.server.searchHits(ctx, searchArgs{Kind: "product", Query: query, Limit: limit})
 	if err != nil {
 		return nil, SearchFlags{}, err
 	}
-	result, err := r.server.toolSearch(withScope(ctx, graph.Exact(scope.Domain)), args)
+	// Fitting can remove the fields used to establish a hit's scope.
+	out.Hits = slices.DeleteFunc(out.Hits, func(hit searchHitOut) bool {
+		return hit.Kind != "product" || hit.Domain == nil || *hit.Domain != scope.Domain || hit.Store != scope.Store
+	})
+	out, err = fitSearchHits(out)
 	if err != nil {
 		return nil, SearchFlags{}, err
 	}
-	out := result.(searchOut)
 	flags := SearchFlags{
 		ProductsError: out.ProductsError, MeaningError: out.MeaningError, HitsOmitted: out.HitsOmitted,
 		MeaningPartial: out.MeaningPartial, MeaningTruncated: out.MeaningTruncated,
@@ -80,9 +81,7 @@ func (r termGraphReader) SearchProducts(ctx context.Context, scope Scope, query 
 	}
 	hits := make([]Hit, 0, len(out.Hits))
 	for _, hit := range out.Hits {
-		if hit.Kind == "product" && hit.Domain != nil && *hit.Domain == scope.Domain && hit.Store == scope.Store {
-			hits = append(hits, Hit{ID: hit.ID})
-		}
+		hits = append(hits, Hit{ID: hit.ID})
 	}
 	return hits, flags, nil
 }
@@ -102,15 +101,16 @@ func (r termGraphReader) ReadProduct(ctx context.Context, scope Scope, productID
 	for _, feature := range detail.Features {
 		record.FeatureValues = append(record.FeatureValues, feature.Raw)
 	}
-	// The term open uses with_mentions:false. Identifier mentions are a
-	// separate tool read across snapshots and are not term evidence.
-	fitted, err := fitProductDetail(graph.ProductDetailWithMentions{ProductDetail: detail})
-	if err != nil {
-		return TermProduct{}, err
-	}
-	payload, err := json.Marshal(fitted)
-	if err != nil {
-		return TermProduct{}, err
-	}
-	return TermProduct{CanonicalID: detail.ID, Record: record, Payload: payload}, nil
+	return TermProduct{
+		CanonicalID: detail.ID,
+		Record:      record,
+		fitPayload: func() (json.RawMessage, error) {
+			// Use with_mentions:false. Mentions require a separate read across snapshots.
+			fitted, err := fitProductDetail(graph.ProductDetailWithMentions{ProductDetail: detail})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(fitted)
+		},
+	}, nil
 }

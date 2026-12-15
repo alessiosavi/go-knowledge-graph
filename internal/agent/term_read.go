@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -45,6 +46,8 @@ type TermProduct struct {
 	CanonicalID string
 	Record      vocabulary.ProductRecord
 	Payload     json.RawMessage
+	// fitPayload builds the bounded payload from the captured record after eligibility is checked.
+	fitPayload func() (json.RawMessage, error)
 }
 
 type TermEvidence struct {
@@ -94,7 +97,7 @@ func readAppliedTerm(ctx context.Context, r TermReader, scope Scope, d vocabular
 				return TermEvidence{}, TermRetrievalFailed, err
 			case status != "verified":
 				return TermEvidence{Reason: "vocabulary_evidence_missing"}, vocabulary.None, nil
-			case utf8.RuneCount(passage.Text) > termPassageLimit:
+			case termPassageTooLarge(passage):
 				return TermEvidence{Reason: "term_evidence_too_large"}, vocabulary.None, nil
 			}
 			if (d.Outcome == vocabulary.Ask || d.Reading.ID == reading.ID) && !included[ref.ID] {
@@ -120,16 +123,29 @@ func readAppliedTerm(ctx context.Context, r TermReader, scope Scope, d vocabular
 	if d.PickSource == "current" {
 		evidence.Query = current + " " + evidence.Query
 	}
-	products, err := readTermProducts(ctx, r, scope, evidence.Query)
+	err := readTermProducts(ctx, r, scope, evidence.Query, func(product TermProduct) error {
+		evidence.HitIDs = append(evidence.HitIDs, product.CanonicalID)
+		if len(evidence.Eligible) >= termEligibleLimit || !d.Reading.Eligible(product.Record) {
+			return nil
+		}
+		if product.fitPayload != nil {
+			payload, err := product.fitPayload()
+			if errors.Is(err, errProductToolBudget) {
+				slog.WarnContext(ctx, "agent: term product exceeds the result budget", "product_id", product.CanonicalID)
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			product.Payload = payload
+			product.fitPayload = nil
+		}
+		evidence.Eligible = append(evidence.Eligible, product)
+		evidence.EligibleIDs = append(evidence.EligibleIDs, product.CanonicalID)
+		return nil
+	})
 	if err != nil {
 		return TermEvidence{Query: evidence.Query}, TermRetrievalFailed, err
-	}
-	for _, product := range products {
-		evidence.HitIDs = append(evidence.HitIDs, product.CanonicalID)
-		if len(evidence.Eligible) < termEligibleLimit && d.Reading.Eligible(product.Record) {
-			evidence.Eligible = append(evidence.Eligible, product)
-			evidence.EligibleIDs = append(evidence.EligibleIDs, product.CanonicalID)
-		}
 	}
 	if len(evidence.Eligible) == 0 {
 		return evidence, TermNoProduct, nil
@@ -159,6 +175,10 @@ func checkTermPassage(ctx context.Context, r vocabulary.EvidenceChecker, scope S
 	return p, "verified", nil
 }
 
+func termPassageTooLarge(p vocabulary.Passage) bool {
+	return utf8.RuneCount(p.Text) > termPassageLimit
+}
+
 func checkTermRecord(ctx context.Context, r vocabulary.EvidenceChecker, scope Scope, check vocabulary.RecordCheck) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -170,46 +190,47 @@ func checkTermRecord(ctx context.Context, r vocabulary.EvidenceChecker, scope Sc
 	return found && text == check.TextValue, err
 }
 
-func readTermProducts(ctx context.Context, r TermReader, scope Scope, query string) ([]TermProduct, error) {
+func readTermProducts(ctx context.Context, r TermReader, scope Scope, query string, visit func(TermProduct) error) error {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	hits, flags, err := r.SearchProducts(ctx, scope, query, termHitLimit)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if flags.ProductsError != "" || flags.MeaningError != "" {
-		return nil, fmt.Errorf("term product search failed (products=%q, meaning=%q)", flags.ProductsError, flags.MeaningError)
+		return fmt.Errorf("term product search failed (products=%q, meaning=%q)", flags.ProductsError, flags.MeaningError)
 	}
 	seen := make(map[string]bool, min(len(hits), termHitLimit))
-	products := make([]TermProduct, 0, min(len(hits), termHitLimit))
 	for _, hit := range hits {
 		if hit.ID == "" || seen[hit.ID] {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return products, err
+			return err
 		}
 		product, err := r.ReadProduct(ctx, scope, hit.ID)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return products, ctxErr
+			return ctxErr
 		}
 		if err != nil {
-			return products, err
+			return err
 		}
 		if product.CanonicalID != hit.ID {
-			return products, errors.New("term product read returned a different canonical ID")
+			return errors.New("term product read returned a different canonical ID")
 		}
 		seen[hit.ID] = true
-		products = append(products, product)
-		if len(products) == termHitLimit {
+		if err := visit(product); err != nil {
+			return err
+		}
+		if len(seen) == termHitLimit {
 			break
 		}
 	}
-	return products, nil
+	return nil
 }
 
 type PreviewReport struct {
@@ -225,6 +246,7 @@ type PreviewReading struct {
 
 type PreviewPassage struct {
 	ID, Excerpt, ExpectedSHA256, SHA256, Status string
+	SizeStatus                                  string `json:",omitempty"`
 }
 
 type PreviewRecord struct {
@@ -239,8 +261,8 @@ type PreviewHit struct {
 }
 
 // Preview checks each reading independently and runs R1 with its configured
-// query, since there is no current request. Missing and stale evidence are
-// reported alongside the other checks.
+// query, since there is no current request. The report includes missing,
+// stale and oversized passages.
 func Preview(ctx context.Context, r TermReader, scope Scope, v vocabulary.Vocabulary) (PreviewReport, error) {
 	var report PreviewReport
 	if scope.Domain == "" || scope.Store == "" || v.Domain != scope.Domain {
@@ -265,10 +287,14 @@ func previewReading(ctx context.Context, r TermReader, scope Scope, termID strin
 		if err != nil {
 			return out, err
 		}
-		out.Passages = append(out.Passages, PreviewPassage{
+		passage := PreviewPassage{
 			ID: ref.ID, Excerpt: truncateSearchRunes(string(p.Text), previewExcerptLimit),
 			ExpectedSHA256: ref.SHA256, SHA256: p.SHA256, Status: status,
-		})
+		}
+		if termPassageTooLarge(p) {
+			passage.SizeStatus = "too_large"
+		}
+		out.Passages = append(out.Passages, passage)
 	}
 	for _, check := range reading.Records {
 		matches, err := checkTermRecord(ctx, r, scope, check)
@@ -277,10 +303,10 @@ func previewReading(ctx context.Context, r TermReader, scope Scope, termID strin
 		}
 		out.Records = append(out.Records, PreviewRecord{ProductID: check.ProductID, TextKey: check.TextKey, Matches: matches})
 	}
-	products, err := readTermProducts(ctx, r, scope, out.Query)
-	for _, product := range products {
+	err := readTermProducts(ctx, r, scope, out.Query, func(product TermProduct) error {
 		missed := reading.EligibilityFailure(product.Record)
 		out.Hits = append(out.Hits, PreviewHit{CanonicalID: product.CanonicalID, Eligible: missed == "", FailingRule: missed})
-	}
+		return nil
+	})
 	return out, err
 }
