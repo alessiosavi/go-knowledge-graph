@@ -100,9 +100,13 @@ func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses
 	result.Alternatives = slices.DeleteFunc(result.Alternatives, func(id string) bool {
 		return productIsMatch[id]
 	})
-	result.Products = result.Products[:min(len(result.Products), maxProducts)]
-	result.Alternatives = result.Alternatives[:min(len(result.Alternatives), maxProducts-len(result.Products))]
+	result.capProducts(maxProducts)
 	return result
+}
+
+func (m *markResult) capProducts(limit int) {
+	m.Products = m.Products[:min(len(m.Products), limit)]
+	m.Alternatives = m.Alternatives[:min(len(m.Alternatives), limit-len(m.Products))]
 }
 
 var standaloneAnswerID = regexp.MustCompile(answermarks.GraphIDPattern)

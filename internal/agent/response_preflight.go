@@ -82,7 +82,11 @@ func (s *Server) responseInputBytes() float64 {
 }
 
 func (s *Server) responsePreflight(req chatRequest) error {
-	return preflightResponseBytes(req, s.responseInputBytes())
+	limit := req.termInputBytes
+	if limit == 0 {
+		limit = s.responseInputBytes()
+	}
+	return preflightResponseBytes(req, limit)
 }
 
 func preflightResponseBytes(req chatRequest, limit float64) error {

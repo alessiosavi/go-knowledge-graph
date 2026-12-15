@@ -80,7 +80,7 @@ func (s evidenceSession) Run(_ context.Context, query string, p map[string]any, 
 		if s.afterPassage != nil {
 			s.afterPassage()
 		}
-		return chunkPageResult{records: []*neo4j.Record{{Keys: []string{"id", "text"}, Values: []any{vocabularyChunk, s.chunkText}}}}, nil
+		return chunkPageResult{records: []*neo4j.Record{{Keys: []string{"id", "doc_id", "seq", "text"}, Values: []any{vocabularyChunk, "fixture-document", int64(7), s.chunkText}}}}, nil
 	}
 	for _, required := range []string{"p.domain = $domain", "p.store = $store", "e.key = $key", "n.store = p.store"} {
 		if !strings.Contains(query, required) {
@@ -137,6 +137,9 @@ func TestVocabularyPassageReadsRawScopedText(t *testing.T) {
 				t: t, chunkText: raw, documentDomain: tc.documentDomain, documentStatus: tc.documentStatus,
 			}}}
 			got, err := store.Passage(t.Context(), vocabulary.Scope{Domain: tc.scopeDomain, Store: tc.scopeStore}, vocabularyChunk)
+			if tc.found && (got.DocumentID != "fixture-document" || got.Seq != 7) {
+				t.Fatalf("passage metadata was not read with its text: %+v", got)
+			}
 			if !tc.found {
 				if !errors.Is(err, vocabulary.ErrPassageNotFound) || got.ID != "" || len(got.Text) != 0 {
 					t.Fatalf("outside passage = %+v, %v", got, err)

@@ -1,0 +1,267 @@
+{
+  "alternatives": [],
+  "as_of": {
+    "release_id": null,
+    "activation_seq": null,
+    "stores": [
+      {
+        "store": "shop.example",
+        "materialized_activation_seq": null
+      }
+    ]
+  },
+  "comparison": {
+    "product_ids": [
+      "shop.example:1031",
+      "shop.example:1032",
+      "shop.example:e"
+    ],
+    "rows": [
+      {
+        "feature_id": "finish",
+        "cells": {
+          "shop.example:1031": [
+            {
+              "feature": {
+                "id": "finish",
+                "name": "",
+                "kind": "enum",
+                "cardinality": "single",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "satin",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "shop.example:1032": [
+            {
+              "feature": {
+                "id": "finish",
+                "name": "",
+                "kind": "enum",
+                "cardinality": "single",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "satin",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "shop.example:e": [
+            {
+              "feature": {
+                "id": "finish",
+                "name": "",
+                "kind": "enum",
+                "cardinality": "single",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "satin",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "complete": true,
+  "contract": "gkg-answer/2",
+  "conversation_id": "conv_000000000000000000000000",
+  "created_at": 1765382400,
+  "domain": "catalog",
+  "dropped": {
+    "not_returned": 0,
+    "not_found": 0
+  },
+  "id": "ask_000000000000000000000000",
+  "object": "agent.response",
+  "output_text": "Three drives: A, B, E. See.",
+  "passages": [
+    {
+      "chunk_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",
+      "document_id": "doc-a",
+      "document_title": "Lamp A manual",
+      "source": "manual-a.pdf",
+      "document_date": null,
+      "document_date_source": null,
+      "excerpts": [
+        {
+          "tool": "get_chunks",
+          "text": "  Drive setup with a 7:3 gear and \u003cbrackets\u003e.\n"
+        }
+      ],
+      "links": []
+    }
+  ],
+  "products": [
+    {
+      "product_id": "shop.example:1031",
+      "title": "Bench drive",
+      "id": "a",
+      "store": "shop.example",
+      "domain": "catalog",
+      "brand": "",
+      "category": "drive assembly",
+      "subcategory": "",
+      "product_type": null,
+      "link": "",
+      "commerce": null,
+      "features": [
+        {
+          "feature": {
+            "id": "finish",
+            "name": "",
+            "kind": "enum",
+            "cardinality": "single",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "satin",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [
+        {
+          "tool": "get_product",
+          "key": "finish",
+          "text": "Factory satin finish.",
+          "text_truncated": false,
+          "checked": true
+        }
+      ],
+      "texts_omitted": 0,
+      "passage_ids": []
+    },
+    {
+      "product_id": "shop.example:1032",
+      "title": "Bench drive",
+      "id": "b",
+      "store": "shop.example",
+      "domain": "catalog",
+      "brand": "",
+      "category": "drive assembly",
+      "subcategory": "",
+      "product_type": null,
+      "link": "",
+      "commerce": null,
+      "features": [
+        {
+          "feature": {
+            "id": "finish",
+            "name": "",
+            "kind": "enum",
+            "cardinality": "single",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "satin",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [
+        {
+          "tool": "get_product",
+          "key": "finish",
+          "text": "Factory satin finish.",
+          "text_truncated": false,
+          "checked": true
+        }
+      ],
+      "texts_omitted": 0,
+      "passage_ids": []
+    },
+    {
+      "product_id": "shop.example:e",
+      "title": "Bench drive",
+      "id": "e",
+      "store": "shop.example",
+      "domain": "catalog",
+      "brand": "",
+      "category": "drive assembly",
+      "subcategory": "",
+      "product_type": null,
+      "link": "",
+      "commerce": null,
+      "features": [
+        {
+          "feature": {
+            "id": "finish",
+            "name": "",
+            "kind": "enum",
+            "cardinality": "single",
+            "canonical_unit": null,
+            "key": "",
+            "rev": "",
+            "definition": "",
+            "definition_digest": ""
+          },
+          "source_key": "spec",
+          "raw": "satin",
+          "split_status": "",
+          "conflict": false,
+          "numeric": false,
+          "release_id": "rel-1"
+        }
+      ],
+      "features_omitted": 0,
+      "texts": [
+        {
+          "tool": "get_product",
+          "key": "finish",
+          "text": "Factory satin finish.",
+          "text_truncated": false,
+          "checked": true
+        }
+      ],
+      "texts_omitted": 0,
+      "passage_ids": []
+    }
+  ],
+  "status": "completed",
+  "stored": false,
+  "trace": {
+    "steps": 0,
+    "tools": [],
+    "ms": 0
+  },
+  "warnings": []
+}

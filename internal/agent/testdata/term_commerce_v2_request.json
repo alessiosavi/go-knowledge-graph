@@ -1,0 +1,11 @@
+{
+  "input": "I mean the drive",
+  "instructions": "Do not write sentences about your sources: never say whether the product record and the documentation agree or concur, and never mention documentation, records or catalogue as the origin of a fact.",
+  "instructions_mode": "append",
+  "domain": "catalog",
+  "generation": {"temperature": 0, "top_p": 0},
+  "include": ["products.details", "products.features", "products.texts", "products.passage_ids", "alternatives", "comparison", "passages", "as_of", "dropped", "trace", "complete"],
+  "max_products": 10,
+  "store": false,
+  "context": {"history": [{"role": "user", "text": "amber band"}, {"role": "assistant", "text": "1. A drive. 2. A gauge. Which meaning do you want?"}]}
+}

@@ -18,6 +18,7 @@ type toolTranscript struct {
 	limitToolResults bool
 	clipped          bool // The budget clipped a result, even if a few bytes remain.
 	roundStarts      []int
+	opened           []string
 }
 
 func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply chatReply, transcript *toolTranscript, emit func(streamEvent) error, responses bool) error {
@@ -36,11 +37,19 @@ func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply ch
 		transcript.roundStarts = append(transcript.roundStarts, len(req.Messages))
 	}
 	req.Messages = append(req.Messages, assistant)
+	var term *termTurn
+	if answer := answerMode(ctx); answer != nil && answer.term != nil && answer.term.openAt != nil {
+		term = answer.term
+		transcript.opened = make([]string, len(reply.ToolCalls))
+	}
 	results, err := s.runToolBatch(ctx, reply.ToolCalls, transcript, emit)
 	if err != nil {
 		return err
 	}
 	for i, result := range results {
+		if term != nil {
+			term.recordOpen(transcript.opened[i], len(req.Messages))
+		}
 		req.Messages = append(req.Messages, chatMessage{Role: "tool", ToolCallID: reply.ToolCalls[i].ID, Content: result})
 	}
 	return nil
@@ -159,6 +168,9 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
 				} else if call.Err == nil && encErr == nil {
 					answer.Seen.record(call.Tool, outcome.result)
+					if record, ok := outcome.result.(productDetailOut); ok && transcript.opened != nil {
+						transcript.opened[call.Call-1] = record.ProductID
+					}
 				}
 			}
 			outcome.result = nil

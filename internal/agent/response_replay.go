@@ -7,7 +7,26 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
+
+// Only turns that survived replay fitting can establish a stored term.
+func responseTermHistory(answer *answerLoopState, prompt responsePrompt) []vocabulary.Turn {
+	history := prompt.replayedTurns
+	if c := answer.responses.conversation; c == nil || !c.save {
+		history = nil
+		if answer.conversation != nil {
+			history = answer.conversation.History
+		}
+	}
+	turns := make([]vocabulary.Turn, 0, len(history))
+	for _, turn := range history {
+		if turn.Role == "user" {
+			turns = append(turns, vocabulary.Turn{Role: turn.Role, Text: turn.Text})
+		}
+	}
+	return turns
+}
 
 type replayLedger struct {
 	productIDs  []string

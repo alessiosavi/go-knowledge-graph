@@ -65,6 +65,18 @@ type AgentAskLog struct {
 	cards, alternatives, warnings []string
 	droppedMarkers                int
 	usage                         agentAskUsage
+	term                          *AgentTerm
+}
+
+type AgentTerm struct {
+	TermID, ReadingID, Outcome, PickSource, Query, Reason string
+	EligibleIDs, InjectedIDs                              []string
+}
+
+func (l *AgentAskLog) Term(term AgentTerm) {
+	if l.Enabled() {
+		l.term = &term
+	}
 }
 
 type agentAskUsage struct {
@@ -437,7 +449,7 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 	case outcome == "":
 		outcome = "no_answer"
 	}
-	l.logger.InfoContext(ctx, "agent ask",
+	fields := []any{
 		"ask_id", l.ID,
 		"route", l.route,
 		"domain", l.summaryString(l.domain),
@@ -466,5 +478,14 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"dropped_markers", l.droppedMarkers,
 		"warnings", summaryStrings(l.warnings, l.summaryString),
 		"usage", l.usage,
-		"duration_ms", time.Since(l.start).Milliseconds())
+		"duration_ms", time.Since(l.start).Milliseconds(),
+	}
+	if term := l.term; term != nil {
+		fields = append(fields,
+			"term_id", l.summaryString(term.TermID), "reading_id", l.summaryString(term.ReadingID),
+			"term_outcome", term.Outcome, "pick_source", term.PickSource,
+			"query", l.summaryString(term.Query), "eligible_ids", summaryStrings(term.EligibleIDs, l.summaryID),
+			"injected_ids", summaryStrings(term.InjectedIDs, l.summaryID), "reason", term.Reason)
+	}
+	l.logger.InfoContext(ctx, "agent ask", fields...)
 }

@@ -135,6 +135,7 @@ type chatRequest struct {
 	ReasoningEffort  *string           `json:"reasoning_effort,omitempty"`
 	Stream           bool              `json:"stream,omitempty"`
 	customGeneration bool
+	termInputBytes   float64
 }
 
 // marshalChatRequest preserves provider-owned extra_content bytes. The JSON

@@ -49,9 +49,11 @@ type Scope struct {
 }
 
 type Passage struct {
-	ID     string
-	Text   []byte
-	SHA256 string
+	ID         string
+	DocumentID string
+	Seq        int
+	Text       []byte
+	SHA256     string
 }
 
 // ErrPassageNotFound covers absent passages and passages outside the scope.
