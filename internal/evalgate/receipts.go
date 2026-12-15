@@ -43,6 +43,7 @@ type Receipt struct {
 	SettledUSD           json.Number `json:"settled_usd"`
 	Ledger               string      `json:"ledger"`
 	InvocationID         string      `json:"invocation_id"`
+	HistoryProfile       string      `json:"history_profile,omitempty"`
 	StartedAt            string      `json:"started_at"`
 	EndedAt              string      `json:"ended_at"`
 
@@ -205,7 +206,8 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 	}
 	spend, _ := receipt.SettledUSD.Float64() // Checked when decoding the receipt.
 	invocation := Invocation{Set: receipt.Set, Repeat: receipt.Repeat, SettledUSD: spend}
-	seen := make(map[string]bool, len(questions))
+	indices := make(map[string]int, len(questions))
+	chains := make(map[string]ChainRecord)
 	var settingsHash string
 	err = readJSONLines(bytes.NewReader(raw), func(raw []byte) error {
 		row, err := DecodeRow(raw)
@@ -213,7 +215,7 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 			return err
 		}
 		question, ok := questions[row.ID]
-		if !ok || seen[row.ID] {
+		if _, duplicate := indices[row.ID]; !ok || duplicate {
 			return errors.New("unexpected or duplicate output row")
 		}
 		if row.Arm != receipt.Arm || row.SnapshotID != receipt.RunID || row.Manifest != receipt.QuestionsSHA256 {
@@ -226,18 +228,47 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 			return errors.New("missing or mixed settings hash within invocation")
 		}
 		settingsHash = row.SettingsHash
-		seen[row.ID] = true
+		if question.turn > 0 {
+			var record ChainRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				return fmt.Errorf("turn %q: invalid chain fields: %w", row.ID, err)
+			}
+			if record.RunID != receipt.InvocationID {
+				return fmt.Errorf("turn %q invocation run id differs from receipt", row.ID)
+			}
+			chains[row.ID] = record
+		}
+		indices[row.ID] = len(invocation.Rows)
 		invocation.Rows = append(invocation.Rows, row)
 		return nil
 	})
 	if err != nil {
 		return Invocation{}, "", err
 	}
-	if len(seen) != len(questions) {
+	if len(indices) != len(questions) {
 		return Invocation{}, "", errors.New("missing output row")
 	}
-	if len(seen) != receipt.RowsWritten {
-		return Invocation{}, "", fmt.Errorf("receipt row count %d differs from output count %d", receipt.RowsWritten, len(seen))
+	if len(indices) != receipt.RowsWritten {
+		return Invocation{}, "", fmt.Errorf("receipt row count %d differs from output count %d", receipt.RowsWritten, len(indices))
+	}
+	for _, row := range invocation.Rows {
+		question := questions[row.ID]
+		if question.turn != 1 {
+			continue
+		}
+		var chain ChainReplay
+		for ordinal := 1; ; ordinal++ {
+			id := TurnID(question.chainID, ordinal)
+			record, ok := chains[id]
+			if !ok {
+				break
+			}
+			history, err := chain.VerifyTurn(receipt.HistoryProfile, ordinal, questions[id].Input, record)
+			if err != nil {
+				return Invocation{}, "", fmt.Errorf("turn %q: %w", id, err)
+			}
+			invocation.Rows[indices[id]].history = history
+		}
 	}
 	return invocation, settingsHash, nil
 }

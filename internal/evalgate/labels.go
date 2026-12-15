@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
 
@@ -67,7 +68,7 @@ func LoadLabels(r io.Reader) (Labels, error) {
 			labels.Rubrics[label.RubricKey] = label.RubricLabel
 			return nil
 		}
-		if label.ProductID == "" || label.Arm != "" || label.Repeat != nil || label.OutputSHA256 != "" || !cardVerdict(label.Verdict) {
+		if label.ProductID == "" || label.Arm != "" || label.Repeat != nil || label.OutputSHA256 != "" || label.HistorySHA256 != "" || !cardVerdict(label.Verdict) {
 			return errors.New("invalid card label")
 		}
 		key := CardKey{Set: label.Set, RowID: label.RowID, ProductID: label.ProductID}
@@ -116,17 +117,18 @@ func validHex(s string, length int) bool {
 }
 
 type judgeItem struct {
-	ID           string          `json:"id"`
-	Kind         string          `json:"kind"`
-	Input        string          `json:"input"`
-	Instructions string          `json:"instructions,omitempty"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	Product      *Card           `json:"product,omitempty"`
-	Rubric       string          `json:"rubric,omitempty"`
-	Answer       *string         `json:"answer,omitempty"`
-	Products     []Card          `json:"products,omitempty"`
-	Alternatives []Card          `json:"alternatives,omitempty"`
-	Passages     []Passage       `json:"passages,omitempty"`
+	ID           string                     `json:"id"`
+	Kind         string                     `json:"kind"`
+	Input        string                     `json:"input"`
+	Instructions string                     `json:"instructions,omitempty"`
+	Context      json.RawMessage            `json:"context,omitempty"`
+	Product      *Card                      `json:"product,omitempty"`
+	Rubric       string                     `json:"rubric,omitempty"`
+	Answer       *string                    `json:"answer,omitempty"`
+	Products     []Card                     `json:"products,omitempty"`
+	Alternatives []Card                     `json:"alternatives,omitempty"`
+	Passages     []Passage                  `json:"passages,omitempty"`
+	History      []conversation.HistoryTurn `json:"history,omitempty"`
 
 	cardKey    *CardKey
 	rubricKeys []RubricKey
@@ -252,6 +254,7 @@ func blindItems(manifestPath, runDir string) (gateRun, map[string]*judgeItem, er
 					input := item
 					input.Kind, input.Rubric, input.Answer = "rubric", rubric.Text, &row.Response.OutputText
 					input.Products, input.Alternatives, input.Passages = row.Response.Products, row.Response.Alternatives, row.Response.Passages
+					input.History = row.history
 					id := blindID(g.meta.ReceiptSetDigest, struct {
 						Set, RowID, RubricID, OutputSHA256 string
 						Input                              judgeItem
@@ -296,7 +299,7 @@ func compareCardKeys(a, b CardKey) int {
 
 func compareRubricKeys(a, b RubricKey) int {
 	return cmp.Or(cmp.Compare(a.Set, b.Set), cmp.Compare(a.RowID, b.RowID), cmp.Compare(a.Repeat, b.Repeat),
-		cmp.Compare(a.Arm, b.Arm), cmp.Compare(a.OutputSHA256, b.OutputSHA256), cmp.Compare(a.RubricID, b.RubricID))
+		cmp.Compare(a.Arm, b.Arm), cmp.Compare(a.OutputSHA256, b.OutputSHA256), cmp.Compare(a.HistorySHA256, b.HistorySHA256), cmp.Compare(a.RubricID, b.RubricID))
 }
 
 // InstallLabels merges resolved labels into the manifest's mutable revision.

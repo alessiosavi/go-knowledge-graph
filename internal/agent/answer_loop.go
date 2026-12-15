@@ -45,6 +45,7 @@ type answerRun struct {
 	Steps       int
 	Tools       []string
 	maxProducts int
+	term        *termTurn
 }
 
 type answerModeKey struct{}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
 const (
@@ -86,9 +87,53 @@ CREATE (p)-[:HAS_FEATURE {source_key:'stale', release_id:'old-release', raw:'sta
 		!reflect.DeepEqual(card.Features, want.Features[:40]) || card.FeaturesOmitted != 2 {
 		t.Fatalf("card mismatch: found=%t product=%+v features=%d omitted=%d", ok, card.Product, len(card.Features), card.FeaturesOmitted)
 	}
+	withValues, values, err := st.ProductCardsWithFeatureValues(ctx, cardTestDomain, []string{cardTestOther, cardTestProduct}, 40)
+	if err != nil || len(values[cardTestProduct]) != len(want.Features) ||
+		len(withValues.Cards[cardTestProduct].Features) != 40 || len(values[cardTestOther]) != 0 {
+		t.Fatalf("card eligibility snapshot: cards=%+v values=%+v err=%v", withValues, values, err)
+	}
+	for i, value := range values[cardTestProduct] {
+		if value != want.Features[i].Raw {
+			t.Fatalf("uncapped value %d = %q, want %q", i, value, want.Features[i].Raw)
+		}
+	}
 	second, ok := got.Cards[cardTestOther]
 	if len(got.Cards) != 2 || !ok || second.Features == nil || len(second.Features) != 0 || second.FeaturesOmitted != 0 {
 		t.Fatalf("unexpected batch membership or second card: size=%d second=%+v found=%t", len(got.Cards), second, ok)
+	}
+}
+
+func TestProductCardsFeatureValuesOneRead(t *testing.T) {
+	values := make([]any, 46)
+	for i := range values {
+		values[i] = "satin"
+	}
+	values[45] = "7:3"
+	row := map[string]any{
+		"product": map[string]any{
+			"id": "fixture-graph", "product_id": cardTestProduct, "store": "shop.example", "domain": cardTestDomain,
+		},
+		"requested_ids":    []any{"shop.example:fixture-variant"},
+		"features_omitted": int64(45),
+		"features": []any{map[string]any{
+			"feature": map[string]any{"id": "finish"},
+			"edge":    map[string]any{"raw": "satin"},
+		}},
+		"feature_values": values,
+	}
+	session := &chunkPageSession{records: []*neo4j.Record{
+		{Keys: []string{"release_id", "cards"}, Values: []any{cardTestRelease, []any{row}}},
+	}}
+	store := &Store{driver: chunkPageDriver{session: session}}
+	cards, full, err := store.ProductCardsWithFeatureValues(t.Context(), cardTestDomain, []string{"shop.example:fixture-variant"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := cards.Cards[cardTestProduct]
+	if session.reads != 1 || len(card.Features) != 1 || card.FeaturesOmitted != 45 ||
+		len(full[cardTestProduct]) != 46 || full[cardTestProduct][45] != "7:3" ||
+		cards.Resolved["shop.example:fixture-variant"] != cardTestProduct {
+		t.Fatalf("snapshot: reads=%d, card=%+v, full values=%v, aliases=%v", session.reads, card, full, cards.Resolved)
 	}
 }
 

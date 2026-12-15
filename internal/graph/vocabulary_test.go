@@ -22,6 +22,7 @@ const (
 	vocabularyOwner  = vocabularyStore + ":sample"
 	vocabularyKey    = "sample_property"
 	vocabularyText   = "sample value"
+	vocabularyDate   = "2024-01-02T00:00:00Z"
 )
 
 type evidenceDriver struct {
@@ -73,7 +74,8 @@ func (s evidenceSession) Run(_ context.Context, query string, p map[string]any, 
 		}
 	}
 	if strings.Contains(query, ":Chunk") {
-		for _, required := range []string{"c.domain = $domain", "d.domain = $domain", "d.status = $done", "c.text AS text"} {
+		for _, required := range []string{"c.domain = $domain", "d.domain = $domain", "d.status = $done", "c.text AS text",
+			"d.title AS title", "d.source AS source", "d.source_kind AS source_kind", documentDateColumns("d")} {
 			if !strings.Contains(query, required) {
 				s.t.Fatalf("passage read missing %q in %s", required, query)
 			}
@@ -84,7 +86,11 @@ func (s evidenceSession) Run(_ context.Context, query string, p map[string]any, 
 		if s.afterPassage != nil {
 			s.afterPassage()
 		}
-		return chunkPageResult{records: []*neo4j.Record{{Keys: []string{"id", "text"}, Values: []any{vocabularyChunk, s.chunkText}}}}, nil
+		row := &neo4j.Record{
+			Keys:   []string{"id", "doc_id", "seq", "text", "title", "source", "source_kind", "document_date", "document_date_source"},
+			Values: []any{vocabularyChunk, "fixture-document", int64(7), s.chunkText, "Fixture manual", "manual.pdf", "file", vocabularyDate, "caller"},
+		}
+		return chunkPageResult{records: []*neo4j.Record{row}}, nil
 	}
 	for _, required := range []string{"p.domain = $domain", "p.store = $store", "e.key = $key", "n.store = p.store"} {
 		if !strings.Contains(query, required) {
@@ -202,11 +208,19 @@ func TestVocabularyPassageReadsRawScopedText(t *testing.T) {
 				t: t, chunkText: raw, documentDomain: tc.documentDomain, documentStatus: tc.documentStatus,
 			}}}
 			got, err := store.Passage(t.Context(), vocabulary.Scope{Domain: tc.scopeDomain, Store: tc.scopeStore}, vocabularyChunk)
+			if tc.found && (got.DocumentID != "fixture-document" || got.Seq != 7) {
+				t.Fatalf("passage metadata was not read with its text: %+v", got)
+			}
 			if !tc.found {
 				if !errors.Is(err, vocabulary.ErrPassageNotFound) || got.ID != "" || len(got.Text) != 0 {
 					t.Fatalf("outside passage = %+v, %v", got, err)
 				}
 				return
+			}
+			if got.DocumentTitle != "Fixture manual" || got.Source != "manual.pdf" || got.SourceKind != "file" ||
+				got.DocumentDate == nil || got.DocumentDate.Format(time.RFC3339) != vocabularyDate ||
+				got.DocumentDateSource == nil || *got.DocumentDateSource != "caller" {
+				t.Errorf("document projection metadata was not read with the scoped passage: %+v", got)
 			}
 			wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
 			if err != nil || got.ID != vocabularyChunk || string(got.Text) != raw || got.SHA256 != wantHash {

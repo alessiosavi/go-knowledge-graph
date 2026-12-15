@@ -7,7 +7,36 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
+
+// Match the fitted replay first, then the validated history for this request.
+func responseTermHistory(answer *answerLoopState, prompt responsePrompt) []vocabulary.Turn {
+	var delta []HistoryTurn
+	if answer.conversation != nil {
+		delta = answer.conversation.History
+	}
+	turns := make([]vocabulary.Turn, 0, len(prompt.replayedTurns)+len(delta))
+	for _, history := range [][]HistoryTurn{prompt.replayedTurns, delta} {
+		for _, turn := range history {
+			if turn.Role == "user" {
+				turns = append(turns, vocabulary.Turn{Role: turn.Role, Text: turn.Text})
+			}
+		}
+	}
+	return turns
+}
+
+func responseRequestedProducts(c *responseConversation, current *AnswerContext) []string {
+	var requested []string
+	if current != nil {
+		requested = current.ProductIDs
+	}
+	if c != nil && len(c.requested) != 0 {
+		requested = slices.Concat(c.requested, requested)
+	}
+	return requested
+}
 
 type replayLedger struct {
 	productIDs  []string

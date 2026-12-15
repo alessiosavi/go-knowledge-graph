@@ -7,6 +7,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
 var responseIncludeFields = []string{
@@ -86,6 +87,49 @@ type responseResult struct {
 	Usage        *responseUsage     `json:"usage,omitempty"`
 	ToolCalls    []EvidenceItem     `json:"tool_calls,omitzero"`
 	Complete     *bool              `json:"complete,omitempty"`
+}
+
+func (t *termTurn) projectionSeen(seen *seenIndex) *seenIndex {
+	current := *seen
+	current.excerpts = make(map[string][]Excerpt, len(t.passages.Chunks))
+	for _, passage := range t.passages.Chunks {
+		current.addExcerpt(passage.ID, Excerpt{Tool: "get_chunks", Text: passage.Text})
+	}
+	return &current
+}
+
+func (t *termTurn) prepareMarks(marks *markResult) {
+	marks.filterProducts(func(id string) bool {
+		return t.outcome == vocabulary.Resolved && t.opened(id)
+	})
+	if t.outcome == vocabulary.Ask {
+		// Include verified context for every reading, independent of the
+		// markers the model chose to put in its clarification.
+		marks.Chunks = nil
+		for _, passage := range t.passages.Chunks {
+			marks.Chunks = append(marks.Chunks, passage.ID)
+		}
+	}
+}
+
+func (t *termTurn) restrictPassageDocuments(docs map[string]graph.ChunkDocument) {
+	for _, passage := range t.passages.Chunks {
+		if doc, ok := docs[passage.ID]; ok && doc.DocumentID != passage.DocID {
+			delete(docs, passage.ID)
+		}
+	}
+}
+
+func (m *markResult) filterProducts(keep func(string) bool) {
+	drop := func(id string) bool {
+		if keep(id) {
+			return false
+		}
+		m.NotReturned++
+		return true
+	}
+	m.Products = slices.DeleteFunc(m.Products, drop)
+	m.Alternatives = slices.DeleteFunc(m.Alternatives, drop)
 }
 
 func responseStatus(answer AnswerResponse) string {

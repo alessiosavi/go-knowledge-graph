@@ -374,6 +374,12 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		}
 	}
 
+	if response != nil {
+		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
+			return AskResponse{}, err
+		}
+	}
+
 	steps := 0
 	for len(turn.Tools) > 0 && steps < s.maxSteps && !s.contextBudgetReached(transcript) {
 		reply, err := s.runTurn(ctx, turn, events.stream)
@@ -388,6 +394,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			return AskResponse{}, err
 		}
 		if len(reply.ToolCalls) == 0 {
+			if response != nil && answer.term != nil {
+				answer.term.visibleMessages = len(turn.Messages)
+			}
 			return loopResponse(ctx, answer, reply, transcript.evidence, steps), nil
 		}
 		steps++
@@ -403,6 +412,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	if response != nil {
 		final := s.trimResponseFinal(ctx, responsesPrompt.finalRequest(turn), transcript.roundStarts)
+		if answer.term != nil {
+			answer.term.visibleMessages = len(final.Messages)
+		}
 		return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 	}
 	if plain.finalSystem != "" {
@@ -436,6 +448,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 	if answer := answerMode(ctx); answer != nil {
 		response = answer.responses
 	}
+	termPrompt := req.termInputBytes > 0
 	if response != nil {
 		if err := s.responsePreflight(req); err != nil {
 			return chatReply{}, err
@@ -448,7 +461,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 				slog.Warn("agent: streamed turn returned no content and no tool calls; retrying non-streamed",
 					"hint", "GKG_AGENT_STREAM=false")
 				plain, perr := s.llm.chat(ctx, req)
-				if perr == nil && len(plain.ToolCalls) > 0 && !req.customGeneration {
+				if perr == nil && len(plain.ToolCalls) > 0 && !req.customGeneration && !termPrompt {
 					s.llm.memoContentOnly()
 				}
 				return plain, perr
@@ -457,7 +470,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 		}
 		if streamFallbackEligible(err) {
 			plain, perr := s.llm.chat(ctx, req)
-			if perr == nil && !req.customGeneration {
+			if perr == nil && !req.customGeneration && !termPrompt {
 				s.llm.memoStreamUnsupported()
 			}
 			return plain, perr
@@ -465,7 +478,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 		return chatReply{}, err
 	}
 	reply, err := s.llm.chat(ctx, req)
-	if err == nil && response != nil {
+	if err == nil && response != nil && !termPrompt {
 		s.llm.observePromptTokens(reply)
 	}
 	return reply, err

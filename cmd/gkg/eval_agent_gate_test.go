@@ -238,7 +238,7 @@ func TestEvalAgentResumeBinding(t *testing.T) {
 		}
 		f, done, err := openEvalAgentResume(other, "fixture", info)
 		if field == "" {
-			if err != nil || !done["row"] {
+			if _, found := done["row"]; err != nil || !found {
 				t.Fatalf("resume: %v, %v", done, err)
 			}
 			f.Close()

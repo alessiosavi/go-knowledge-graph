@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
 type answerHTTPRequest struct {
@@ -137,17 +139,22 @@ func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, r
 		return answerHTTPResult{}, err
 	}
 	result := answerHTTPResult{scope: requestScope(ctx).Domains, context: turnContext, seen: run.Seen}
-	if response != nil && turnContext != nil {
-		result.requested = turnContext.ProductIDs
-	}
-	if state != nil && len(state.requested) != 0 {
-		result.requested = slices.Concat(state.requested, result.requested)
+	if response != nil {
+		result.requested = responseRequestedProducts(state, turnContext)
 	}
 	resolve := resolveMarks
 	if response != nil {
 		resolve = resolveResponseMarks
 	}
-	marks := resolve(run.Text, run.Seen, run.maxProducts)
+	maxProducts := run.maxProducts
+	if run.term != nil {
+		run.Seen = run.term.projectionSeen(run.Seen)
+		maxProducts = math.MaxInt
+	}
+	marks := resolve(run.Text, run.Seen, maxProducts)
+	if run.term != nil {
+		run.term.prepareMarks(&marks)
+	}
 	result.answer, result.resolved, err = s.hydrateAnswer(w, ctx, req.Domain, run, marks, result.requested, state != nil && state.save, start)
 	return result, err
 }
@@ -203,17 +210,35 @@ func (s *Server) prepareAnswer(w http.ResponseWriter, ctx context.Context, domai
 }
 
 func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domain string, run answerRun, marks markResult, requested []string, capture bool, start time.Time) (AnswerResponse, map[string]string, error) {
-	productIDs := slices.Concat(marks.Products, marks.Alternatives)
-	if len(marks.Products) != 0 || capture {
-		productIDs = append(productIDs, requested...)
-	}
-	cards, err := s.store.ProductCards(ctx, domain, productIDs, maxAnswerFeatures)
-	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return AnswerResponse{}, nil, err
-	}
-	docs, err := s.store.ChunkDocuments(ctx, requestScope(ctx), marks.Chunks)
-	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return AnswerResponse{}, nil, err
+	var cards graph.ProductCards
+	var docs map[string]graph.ChunkDocument
+	var err error
+	switch {
+	case run.term != nil && run.term.outcome == TermRetrievalFailed:
+		// The domain binding has already been authorized for this request.
+		cards.AsOf.Stores = []graph.StoreWatermark{{Store: run.term.store}}
+	case run.term != nil && run.term.outcome == vocabulary.Ask:
+		cards, docs = run.term.askCards, run.term.askDocs
+	default:
+		productIDs := slices.Concat(marks.Products, marks.Alternatives)
+		if len(marks.Products) != 0 || capture {
+			productIDs = append(productIDs, requested...)
+		}
+		cards, err = s.hydrateMarkedCards(ctx, domain, productIDs, run, &marks)
+		if err := writeAnswerReadError(w, ctx, err); err != nil {
+			return AnswerResponse{}, nil, err
+		}
+		scope := requestScope(ctx)
+		if run.term != nil {
+			scope = graph.Exact(domain)
+		}
+		docs, err = s.store.ChunkDocuments(ctx, scope, marks.Chunks)
+		if err := writeAnswerReadError(w, ctx, err); err != nil {
+			return AnswerResponse{}, nil, err
+		}
+		if run.term != nil {
+			run.term.restrictPassageDocuments(docs)
+		}
 	}
 	answer := buildMarkedAnswer(run, marks, cards, docs, domain)
 	if err := writeAnswerTimeout(w, ctx, nil); err != nil {
@@ -224,6 +249,30 @@ func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domai
 	}
 	answer.Trace.MS = time.Since(start).Milliseconds()
 	return answer, cards.Resolved, nil
+}
+
+type cardEligibilityStore interface {
+	ProductCardsWithFeatureValues(context.Context, string, []string, int) (graph.ProductCards, map[string][]string, error)
+}
+
+func (s *Server) hydrateMarkedCards(ctx context.Context, domain string, ids []string, run answerRun, marks *markResult) (graph.ProductCards, error) {
+	if run.term == nil || run.term.outcome != vocabulary.Resolved || len(marks.Products)+len(marks.Alternatives) == 0 {
+		return s.store.ProductCards(ctx, domain, ids, maxAnswerFeatures)
+	}
+	store, ok := s.store.(cardEligibilityStore)
+	if !ok {
+		return graph.ProductCards{}, errors.New("agent store does not support term card eligibility")
+	}
+	cards, values, err := store.ProductCardsWithFeatureValues(ctx, domain, ids, maxAnswerFeatures)
+	if err != nil {
+		return graph.ProductCards{}, err
+	}
+	marks.filterProducts(func(id string) bool {
+		card, found := cards.Cards[id]
+		return found && card.Store == run.term.store && run.term.reading.Eligible(termProductRecord(card.Product, values[id]))
+	})
+	marks.capProducts(run.maxProducts)
+	return cards, nil
 }
 
 func (s *Server) writeAnswerRunError(w http.ResponseWriter, ctx context.Context, err error) error {
