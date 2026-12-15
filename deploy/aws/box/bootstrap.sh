@@ -26,10 +26,14 @@ if [ ! -d "$root/.git" ]; then repo_git clone "${REPO_URL:?REPO_URL required}" "
 cd "$root"
 repo_git checkout --detach "$1" >"$work/git" 2>&1 || failed
 bash "$root/deploy/aws/box/fetch-secrets.sh" || failed
-[ -z "${GKG_ENV_FILE:-}" ] || export ENV_FILE=$GKG_ENV_FILE
 # Make's diagnostics are private. Surface only the selector's safe output.
 selector=deploy/aws/box/logging-mode.sh
-[ ! -f "$selector" ] || /bin/sh "$selector" "${LOGGING_MODE_FILE:-}" >/dev/null || failed
+if [ -f "$selector" ]; then
+  journal_override=$(/bin/sh "$selector" "${LOGGING_MODE_FILE:-}") || failed
+  if [ -n "$journal_override" ] && [ -n "${GKG_ENV_FILE:-}" ]; then
+    export ENV_FILE=$GKG_ENV_FILE
+  fi
+fi
 make up >"$work/up" 2>&1 || failed
 sha=$(git rev-parse --verify HEAD)
 install -m 644 "$root/deploy/aws/box/gkg-stack.service" "$units/gkg-stack.service"

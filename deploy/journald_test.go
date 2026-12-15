@@ -38,15 +38,6 @@ func TestJournaldDropInAndTimestamp(t *testing.T) {
 	if got := h.read("journal-config/50-gkg.conf"); got != want || h.count(restart) != 2 {
 		t.Fatalf("changed settings were not applied: %q", got)
 	}
-
-	h.mode("journal-restart-fail")
-	if _, code := h.run("box/journald.sh", "3G", "35000"); code == 0 {
-		t.Fatal("an unsuccessful journal restart must fail setup")
-	}
-	h.ok("box/journald.sh", "3G", "35000")
-	if h.count(restart) != 4 {
-		t.Fatal("retry must restart with the already-published drop-in")
-	}
 }
 
 func TestJournaldSetupRejectsInvalidLimits(t *testing.T) {
@@ -77,6 +68,8 @@ func TestAWSBoxUsesOperatorLoggingMode(t *testing.T) {
 			const mode = "journald\n"
 			h.write("repo/logging.mode", mode)
 			dropIn := h.read("journal-config/50-gkg.conf")
+			alternate := filepath.Join(h.dir, "alternate.env")
+			h.env = append(h.env, "GKG_ENV_FILE="+alternate)
 			h.env = append(h.env, "STUB_BOX_LOG_SETTINGS=GKG_LOG_DRIVER=json-file\nGKG_JOURNAL_MAX_USE=2G\nGKG_JOURNAL_RATE_BURST=20000\n")
 			out := h.ok("box/"+task+".sh", "next123")
 			if strings.Contains(out, "2026-01-02T03:04:05+0000") || h.count("journalctl --flush") != 1 {
@@ -85,8 +78,8 @@ func TestAWSBoxUsesOperatorLoggingMode(t *testing.T) {
 			if h.read("repo/logging.mode") != mode || h.read("journal-config/50-gkg.conf") != dropIn {
 				t.Fatal("the stack operation and secret fetch must preserve host logging configuration")
 			}
-			if !strings.Contains(h.read("compose-calls"), journalOverride+" up -d ") {
-				t.Fatal("startup did not use the operator's logging mode")
+			if !strings.Contains(h.read("compose-calls"), "--env-file "+alternate+" -f deploy/docker-compose.yml "+journalOverride+" up -d ") {
+				t.Fatal("startup did not use the operator's logging mode and alternate env file")
 			}
 			if task == "deploy" && h.count(journalOverride+" run --rm -T --no-deps gkg preflight") != 1 {
 				t.Fatal("preflight did not use the journald override")
@@ -159,6 +152,7 @@ func TestAWSDeployRollbackKeepsOperatorLoggingMode(t *testing.T) {
 
 const volatileJournalWarning = "gkg-box: warning: logs go to the volatile journal until deploy/aws/box/journald.sh is run\n"
 const legacyRollbackWarning = "gkg-box: warning: rollback revision lacks logging.mode support; logs fall back to json-file until the next deploy\n"
+const legacyTargetWarning = "gkg-box: warning: selected revision lacks journald support; logs use json-file\n"
 
 func TestAWSDeployRollbackToLegacyWarnsAndRestarts(t *testing.T) {
 	h := newJournaldBox(t)
@@ -193,21 +187,55 @@ func TestAWSDeployRollbackToLegacyWarnsAndRestarts(t *testing.T) {
 }
 
 func TestAWSDeployLegacyTargetStartsWithDefaultDriver(t *testing.T) {
-	for _, mode := range []string{"absent", "json-file", "journald"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		dropIn     bool
+	}{
+		{"absent", "", false},
+		{"json-file", "json-file", false},
+		{"journald", "journald", true},
+		{"journald-without-drop-in", "journald", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newJournaldBox(t)
-			if mode != "absent" {
-				h.write("repo/logging.mode", mode+"\n")
+			if tc.mode != "" {
+				h.write("repo/logging.mode", tc.mode+"\n")
 			}
-			h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
+			if tc.dropIn {
+				h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
+			}
 			useLegacyJournaldRevision(t, h, "old123")
-			h.ok("box/deploy.sh", "old123")
-			if calls := h.read("compose-calls"); !strings.Contains(calls, " up -d ") || strings.Contains(calls, journalOverride) ||
+			var stdout, stderr bytes.Buffer
+			wantWarning := ""
+			if tc.mode == "journald" {
+				wantWarning = legacyTargetWarning
+			}
+			if code := h.runWithOutput(&stdout, &stderr, "box/deploy.sh", "old123"); code != 0 ||
+				stdout.String() != "old123\n" || stderr.String() != wantWarning {
+				t.Errorf("legacy deploy exit %d, stderr %q, want exit 0 and stderr %q", code, stderr.String(), wantWarning)
+			}
+			if calls := h.read("compose-calls"); !strings.Contains(calls, "--env-file .env -f deploy/docker-compose.yml up -d ") ||
 				h.count("gkg preflight") != 1 || h.count(journalOverride) != 0 || h.count("journalctl") != 0 ||
 				h.read("repo/.deployed-sha") != "old123\n" {
 				t.Fatal("deploy must start a legacy target with its default driver")
 			}
 		})
+	}
+}
+
+func TestAWSDeployWarnsWhenDropInIsRemovedDuringBuild(t *testing.T) {
+	h := newJournaldBox(t)
+	h.write("repo/logging.mode", "journald\n")
+	h.write("journal-config/50-gkg.conf", "[Journal]\nStorage=persistent\n")
+	h.env = append(h.env, "REMOVE_DROP_IN_ON_BUILD=1")
+	var stdout, stderr bytes.Buffer
+	if code := h.runWithOutput(&stdout, &stderr, "box/deploy.sh", "next123"); code != 0 ||
+		stdout.String() != "abc123\n" || stderr.String() != volatileJournalWarning {
+		t.Errorf("deploy after drop-in removal exit %d, stderr %q, want exit 0 and one volatile-journal warning", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "journal-config/50-gkg.conf")); !os.IsNotExist(err) ||
+		strings.Count(h.read("compose-calls"), journalOverride+" up -d ") != 1 {
+		t.Fatal("the fixture must remove the drop-in during the build and deploy must start with journald once")
 	}
 }
 
@@ -264,6 +292,48 @@ func TestJournaldDefaultStartParity(t *testing.T) {
 					t.Errorf("%s default dry-run differs from the pinned legacy recipe", target)
 				}
 			}
+		}
+	}
+}
+
+func TestAWSBoxDefaultEnvFileParity(t *testing.T) {
+	for _, task := range []string{"bootstrap", "deploy"} {
+		for _, mode := range []string{"absent", "json-file"} {
+			t.Run(task+"/"+mode, func(t *testing.T) {
+				h := newJournaldBox(t)
+				alternate := filepath.Join(h.dir, "alternate.env")
+				h.env = append(h.env, "GKG_ENV_FILE="+alternate)
+				h.write("repo/.env", "MEMGRAPH_PASSWORD=fixture\n")
+				if task == "bootstrap" {
+					if err := os.Remove(filepath.Join(h.root, ".deployed-sha")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if mode == "json-file" {
+					h.write("repo/logging.mode", mode+"\n")
+				}
+				var stdout, stderr bytes.Buffer
+				if code := h.runWithOutput(&stdout, &stderr, "box/"+task+".sh", "next123"); code != 0 || stderr.Len() != 0 {
+					t.Errorf("%s exit %d, stderr %q", task, code, stderr.String())
+				}
+
+				// origin/main uses the Makefile default for build and startup.
+				const base = "compose --env-file .env -f deploy/docker-compose.yml"
+				want := base + " up -d --build --wait --remove-orphans\n"
+				if task == "deploy" {
+					want = base + " build\n" + want
+				}
+				if got := h.read("compose-calls"); got != want {
+					t.Errorf("Make Compose arguments = %q, want origin/main %q", got, want)
+				}
+				if task == "deploy" {
+					// The wrapper's own Compose calls use GKG_ENV_FILE.
+					if h.count("--env-file "+alternate+" -f deploy/docker-compose.yml run --rm -T --no-deps gkg preflight") != 1 ||
+						h.count("--env-file "+alternate+" -f deploy/docker-compose.yml exec -T gkg printenv GKG_API_KEY") != 1 {
+						t.Error("deploy preflight and bearer lookup must use the origin/main env-file arguments")
+					}
+				}
+			})
 		}
 	}
 }
@@ -410,16 +480,18 @@ func TestJournaldSetupRejectsDirectoryDestination(t *testing.T) {
 	}
 }
 
-func TestJournaldSetupFailureWarnsAndRetryAppliesDropIn(t *testing.T) {
+const journalSetupError = "gkg-box: journal setup failed\n"
+
+func TestJournaldSetupFailureAndRetryAppliesDropIn(t *testing.T) {
 	for _, failure := range []string{"journal-restart-fail", "journal-flush-fail"} {
 		t.Run(failure, func(t *testing.T) {
 			h := newJournaldBox(t)
 			h.write("repo/logging.mode", "journald\n")
 			h.mode(failure)
 			var stdout, stderr bytes.Buffer
-			if code := h.runWithOutput(&stdout, &stderr, "box/journald.sh", "2G", "20000"); code != 0 ||
-				stderr.String() != volatileJournalWarning || stdout.String() != "2026-01-02T03:04:05+0000\n" {
-				t.Fatalf("incomplete setup must warn once and still probe retention: exit %d, %q", code, stderr.String())
+			if code := h.runWithOutput(&stdout, &stderr, "box/journald.sh", "2G", "20000"); code != 1 ||
+				stderr.String() != journalSetupError || stdout.Len() != 0 {
+				t.Errorf("incomplete setup must fail with a sanitized diagnostic: exit %d, %q", code, stderr.String())
 			}
 			dropIn := filepath.Join(h.dir, "journal-config", "50-gkg.conf")
 			if _, err := os.Stat(dropIn); !os.IsNotExist(err) {
@@ -433,9 +505,53 @@ func TestJournaldSetupFailureWarnsAndRetryAppliesDropIn(t *testing.T) {
 			if err := cmd.Run(); err != nil || stderr.String() != volatileJournalWarning {
 				t.Fatal("cached start must warn once and continue after setup failed")
 			}
+			beforeRetry := h.count("systemctl restart systemd-journald.service")
 			h.ok("box/journald.sh", "2G", "20000")
-			if h.count("systemctl restart systemd-journald.service") != 2 || h.read("journal-config/50-gkg.conf") == "" {
+			if h.count("systemctl restart systemd-journald.service") != beforeRetry+1 || h.read("journal-config/50-gkg.conf") == "" {
 				t.Fatal("retry must install and apply the drop-in")
+			}
+		})
+	}
+}
+
+func TestJournaldSetupFailurePreservesWorkingDropIn(t *testing.T) {
+	for _, tc := range []struct{ name, failure, limit string }{
+		{"identical-rerun-flush-failure", "journal-flush-fail", "2G"},
+		{"changed-limits-restart-failure", "journal-restart-fail", "3G"},
+		{"changed-limits-flush-failure", "journal-flush-fail", "3G"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newJournaldBox(t)
+			h.write("repo/logging.mode", "journald\n")
+			h.ok("box/journald.sh", "2G", "20000")
+			const dropIn = "journal-config/50-gkg.conf"
+			const restart = "systemctl restart systemd-journald.service"
+			previous := h.read(dropIn)
+			path := filepath.Join(h.dir, dropIn)
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.mode(tc.failure)
+			var stdout, stderr bytes.Buffer
+			if code := h.runWithOutput(&stdout, &stderr, "box/journald.sh", tc.limit, "20000"); code != 1 ||
+				stdout.Len() != 0 || stderr.String() != journalSetupError {
+				t.Errorf("failed rerun must exit 1 with a sanitized diagnostic: exit %d, stderr %q", code, stderr.String())
+			}
+			if got := h.read(dropIn); got != previous {
+				t.Fatal("failed rerun must preserve the previous drop-in bytes")
+			}
+			after, err := os.Stat(path)
+			if err != nil || after.Mode() != before.Mode() {
+				t.Fatal("the previous drop-in mode must be preserved")
+			}
+			if tc.limit == "2G" && (!os.SameFile(before, after) || h.count(restart) != 1) {
+				t.Fatal("an identical rerun must keep the original file and skip restarting")
+			}
+			beforeRetry := h.count(restart)
+			h.ok("box/journald.sh", tc.limit, "20000")
+			if tc.limit != "2G" && (h.count(restart) != beforeRetry+1 || !strings.Contains(h.read(dropIn), "SystemMaxUse=3G\n")) {
+				t.Fatal("retry must apply changed settings and restart journald")
 			}
 		})
 	}
@@ -477,9 +593,17 @@ func newJournaldBox(t *testing.T) *awsHarness {
 	writeJournaldExecutable(t, filepath.Join(h.bin, "make"), `#!/bin/sh
 exec "$REAL_MAKE" DOCKER="$STUB_DIR/bin/compose-fixture" "$@"
 `)
+	stub, err := os.ReadFile(filepath.Join(h.bin, "systemctl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJournaldExecutable(t, filepath.Join(h.bin, "flock"), string(stub))
 	writeJournaldExecutable(t, filepath.Join(h.bin, "compose-fixture"), `#!/bin/sh
 printf '%s\n' "$*" >>"$STUB_DIR/compose-calls"
 for arg do
+  if [ "$arg" = build ] && [ "${REMOVE_DROP_IN_ON_BUILD:-}" = 1 ]; then
+    rm "$GKG_JOURNALD_CONF_DIR/50-gkg.conf" || exit 74
+  fi
   if [ "$arg" = "${FAIL_COMPOSE_ARG:-}" ] && [ ! -f "$STUB_DIR/compose-failed" ]; then
     : >"$STUB_DIR/compose-failed"
     exit 74

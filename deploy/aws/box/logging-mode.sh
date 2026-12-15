@@ -9,12 +9,6 @@ warn_volatile() {
   printf '%s\n' 'gkg-box: warning: logs go to the volatile journal until deploy/aws/box/journald.sh is run' >&2
 }
 
-# Setup owns the warning when applying the drop-in fails.
-if [ "${2:-}" = warn-volatile ]; then
-  warn_volatile
-  exit 0
-fi
-
 if [ ! -e "$mode_file" ] && [ ! -L "$mode_file" ]; then
   # A status check also looks missing below an unsearchable parent. Walk
   # past absent directories to check the nearest existing ancestor.

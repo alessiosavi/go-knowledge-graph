@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -667,6 +668,13 @@ func awsStub() {
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		if err := c.Run(); err != nil {
 			die("backup filesystem operation failed")
+		}
+	case "flock":
+		if !slices.Equal(a, []string{"9"}) {
+			unexpected()
+		}
+		if err := syscall.Flock(9, syscall.LOCK_EX); err != nil {
+			die("fixture directory lock failed")
 		}
 	case "sleep":
 	case "fallocate":

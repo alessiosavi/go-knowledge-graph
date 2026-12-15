@@ -13,8 +13,14 @@ prev=$(cat .deployed-sha)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 failed() { echo "gkg-box: $1 (private diagnostics withheld)" >&2; exit 1; }
-[ -z "${GKG_ENV_FILE:-}" ] || export ENV_FILE=$GKG_ENV_FILE
 compose=(docker compose --env-file "${GKG_ENV_FILE:-$root/.env}" -f deploy/docker-compose.yml)
+stack_make() {
+  if [ -n "$journal_override" ] && [ -f "$journal_override" ] && [ -n "${GKG_ENV_FILE:-}" ]; then
+    ENV_FILE=$GKG_ENV_FILE make "$@"
+  else
+    make "$@"
+  fi
+}
 recovery_required() {
   printf 'gkg-box: %s; manual recovery required (%s)\n' "$1" "$2" >&2
   printf '%s\n' \
@@ -38,14 +44,14 @@ checkout_previous() {
 }
 restore_revision() { checkout_previous || failed "${1:-revision rollback failed}"; }
 # Rebuild after restoring the revision so cached image tags match it too.
-restore_image_tags() { make build >"$work/rebuild" 2>&1 || failed 'previous image rebuild failed; recovery required'; }
+restore_image_tags() { stack_make build >"$work/rebuild" 2>&1 || failed 'previous image rebuild failed; recovery required'; }
 # Once startup begins, recover the selected files and the running stack.
 # Continue to make up after a failed rebuild so recovery is best effort.
 rollback_stack() {
   local reason=$1 recovered=1
   if checkout_previous; then
-    make build >"$work/rollback-build" 2>&1 || recovered=0
-    make up >"$work/rollback-up" 2>&1 || recovered=0
+    stack_make build >"$work/rollback-build" 2>&1 || recovered=0
+    stack_make up >"$work/rollback-up" 2>&1 || recovered=0
   else
     recovered=0
   fi
@@ -56,7 +62,7 @@ rollback_stack() {
 }
 # Read the operator's mode while this revision's selector is still available.
 logging_selector=deploy/aws/box/logging-mode.sh
-journal_override=$(/bin/sh "$logging_selector" "${LOGGING_MODE_FILE:-}") || failed 'logging mode check failed'
+journal_override=$(/bin/sh "$logging_selector" "${LOGGING_MODE_FILE:-}" select-only) || failed 'logging mode check failed'
 repo_git fetch --tags origin >"$work/git" 2>&1 || { restore_revision; failed 'fetch failed; previous revision restored'; }
 sha=$(git rev-parse --verify "$1^{commit}" 2>"$work/git") || { restore_revision; failed 'REF is not a commit; previous revision restored'; }
 if ! repo_git checkout --detach "$sha" >"$work/git" 2>&1; then
@@ -72,7 +78,7 @@ if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
   failed 'secret fetch failed; previous revision restored'
 fi
 # make build uses the same compose file and substitutions as make up.
-if ! make build >"$work/build" 2>&1; then
+if ! stack_make build >"$work/build" 2>&1; then
   restore_revision 'build and checkout rollback failed'
   restore_image_tags
   failed 'build failed; previous revision and image tags restored'
@@ -89,7 +95,7 @@ case "$preflight" in
       restore_revision
       restore_image_tags
       # A failed stop may already have stopped gkg; restart the restored image.
-      make up >"$work/rollback-up" 2>&1 || true
+      stack_make up >"$work/rollback-up" 2>&1 || true
       failed 'stop gkg failed; previous revision and image tags restored'
     }
     "${compose[@]}" run --rm -T --no-deps gkg migrate --schema-only >"$work/migrate" 2>&1 || recovery_required 'schema migration failed' 'automatic rollback withheld after schema migration'
@@ -97,7 +103,15 @@ case "$preflight" in
     ;;
   *) restore_revision; restore_image_tags; failed "preflight failed (exit $preflight); previous revision and image tags restored" ;;
 esac
-make up >"$work/up" 2>&1 || startup_failed 'stack startup failed'
+# Make's diagnostics are private. Check the selected checkout at startup.
+if [ -n "$journal_override" ]; then
+  if [ -f "$journal_override" ]; then
+    /bin/sh "$logging_selector" "${LOGGING_MODE_FILE:-}" >/dev/null || startup_failed 'logging mode check failed'
+  else
+    printf '%s\n' 'gkg-box: warning: selected revision lacks journald support; logs use json-file' >&2
+  fi
+fi
+stack_make up >"$work/up" 2>&1 || startup_failed 'stack startup failed'
 # Read the effective value from the container, rather than reimplement dotenv.
 # Secret bytes are redirected to a header file, never passed as arguments.
 printf 'Authorization: Bearer ' >"$work/header"

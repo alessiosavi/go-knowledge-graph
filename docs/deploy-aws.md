@@ -315,8 +315,9 @@ logging driver.
 With journald selected and `/etc/systemd/journald.conf.d/50-gkg.conf` missing,
 startup and cached boot continue with a warning that logs go to the volatile
 journal until you run `deploy/aws/box/journald.sh` successfully. Deploy also
-warns if it rolls back to a revision without mode-file support. That revision
-uses `json-file` until the next deploy restores mode-file support. For retention
+warns when the target or rollback revision uses `json-file` because it lacks
+mode-file support. After deploying a mode-file-aware revision from a legacy
+checkout, run `make up` once to see any journald setup warning. For retention
 settings and journal queries, see [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts).
 
 AL2023 repositories are release-locked. Monthly, run `make box-update` in a
