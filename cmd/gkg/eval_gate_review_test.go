@@ -181,12 +181,6 @@ func TestReviewSpendAtCap(t *testing.T) {
 	f.score(t, "PASS")
 }
 
-func TestReviewSpendWithoutPerArmCap(t *testing.T) {
-	f := reviewFinalizedRun(t)
-	f.edit(t, filepath.Join(f.run, "receipts", reviewInvocation+".json"), func(r map[string]any) { r["settled_usd"] = 2.5 })
-	f.score(t, "PASS")
-}
-
 func TestReviewPromotionWithAbsoluteCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, row string
@@ -267,28 +261,4 @@ func TestReviewPassingPanelStaysCalibration(t *testing.T) {
 			t.Fatalf("outcome = %v, want pass", rule)
 		}
 	}
-}
-
-func TestReviewFailedRescoreInvalidatesStalePass(t *testing.T) {
-	f := reviewFinalizedRun(t)
-	f.score(t, "PASS")
-	f.edit(t, filepath.Join(f.run, "run.json"), func(r map[string]any) { r["finalized"] = false })
-	path := filepath.Join(f.out, "report.md")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	code, stdout, stderr := f.invoke(t, "score", "--manifest", f.manifest, "--run", f.run, "--out", f.out)
-	if code != 2 || stdout != "" {
-		t.Fatalf("publication = (%d, %q, %q), want exit 2 without a verdict", code, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(f.out, "report.json")); !os.IsNotExist(err) {
-		t.Fatalf("failed rescore left report.json present or inaccessible: %v", err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	f.score(t, "INCOMPLETE")
 }

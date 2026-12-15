@@ -24,27 +24,27 @@ var gateArms = [...]string{baseArm, candidateArm}
 // Receipt is the terminal record of one runner invocation. The runner writes
 // receipts/<invocation_id>.json and outputs/<invocation_id>.jsonl.
 type Receipt struct {
-	Version              int     `json:"version"`
-	RunID                string  `json:"run_id"`
-	Arm                  string  `json:"arm"`
-	Set                  string  `json:"set"`
-	Repeat               int     `json:"repeat"`
-	Attempt              int     `json:"attempt"`
-	ImageID              string  `json:"image_id"`
-	GitSHA               string  `json:"git_sha"`
-	EnvSHA256            string  `json:"env_sha256"`
-	RenderedConfigSHA256 string  `json:"rendered_config_sha256,omitempty"`
-	VocabularySHA256     string  `json:"vocabulary_sha256,omitempty"`
-	QuestionsSHA256      string  `json:"questions_sha256"`
-	OutputSHA256         string  `json:"output_sha256"`
-	ExitStatus           int     `json:"exit_status"`
-	RowsWritten          int     `json:"rows_written"`
-	TruncatedBytes       int64   `json:"truncated_bytes"`
-	SettledUSD           float64 `json:"settled_usd"`
-	Ledger               string  `json:"ledger"`
-	InvocationID         string  `json:"invocation_id"`
-	StartedAt            string  `json:"started_at"`
-	EndedAt              string  `json:"ended_at"`
+	Version              int         `json:"version"`
+	RunID                string      `json:"run_id"`
+	Arm                  string      `json:"arm"`
+	Set                  string      `json:"set"`
+	Repeat               int         `json:"repeat"`
+	Attempt              int         `json:"attempt"`
+	ImageID              string      `json:"image_id"`
+	GitSHA               string      `json:"git_sha"`
+	EnvSHA256            string      `json:"env_sha256"`
+	RenderedConfigSHA256 string      `json:"rendered_config_sha256,omitempty"`
+	VocabularySHA256     string      `json:"vocabulary_sha256,omitempty"`
+	QuestionsSHA256      string      `json:"questions_sha256"`
+	OutputSHA256         string      `json:"output_sha256"`
+	ExitStatus           int         `json:"exit_status"`
+	RowsWritten          int         `json:"rows_written"`
+	TruncatedBytes       int64       `json:"truncated_bytes"`
+	SettledUSD           json.Number `json:"settled_usd"`
+	Ledger               string      `json:"ledger"`
+	InvocationID         string      `json:"invocation_id"`
+	StartedAt            string      `json:"started_at"`
+	EndedAt              string      `json:"ended_at"`
 
 	startedAt, endedAt time.Time
 	settledUSD         *big.Rat
@@ -107,12 +107,12 @@ func decodeReceipt(raw []byte) (Receipt, error) {
 		wire.TruncatedBytes == nil {
 		return Receipt{}, errors.New("receipt requires v1 terminal fields including exit status, row count, truncation and settled spend")
 	}
-	spend, exact := decodeGateUSD(wire.SettledUSD)
+	_, exact := decodeGateUSD(wire.SettledUSD)
 	if exact == nil {
 		return Receipt{}, errors.New("receipt requires valid settled spend")
 	}
 	r.ExitStatus, r.RowsWritten, r.TruncatedBytes = *wire.ExitStatus, *wire.RowsWritten, *wire.TruncatedBytes
-	r.SettledUSD, r.settledUSD = *spend, exact
+	r.SettledUSD, r.settledUSD = json.Number(wire.SettledUSD), exact
 	start, startErr := time.Parse(time.RFC3339, r.StartedAt)
 	end, endErr := time.Parse(time.RFC3339, r.EndedAt)
 	if r.Version != 1 || r.RunID == "" || (r.Arm != baseArm && r.Arm != candidateArm) ||
@@ -143,7 +143,20 @@ func decodeGateUSD(raw json.RawMessage) (*float64, *big.Rat) {
 }
 
 func receiptOutput(root *os.Root, receipt Receipt) ([]byte, error) {
-	raw, err := root.ReadFile(path.Join("outputs", receipt.InvocationID+".jsonl"))
+	name := path.Join("outputs", receipt.InvocationID+".jsonl")
+	if receipt.OutputSHA256 == "" {
+		if receipt.RowsWritten == 0 {
+			_, err := root.Lstat(name)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, errors.New("cannot inspect invocation output")
+			}
+		}
+		return nil, errors.New("failed attempt output requires output_sha256")
+	}
+	raw, err := root.ReadFile(name)
 	if err != nil {
 		return nil, errors.New("cannot read invocation output")
 	}
@@ -153,8 +166,8 @@ func receiptOutput(root *os.Root, receipt Receipt) ([]byte, error) {
 	return raw, nil
 }
 
-func checkResponseDomain(response Response, domain string) error {
-	if response.Status == "completed" && response.Domain != domain {
+func checkResponseDomain(status, responseDomain, domain string) error {
+	if status == "completed" && responseDomain != domain {
 		return errors.New("completed response domain differs from manifest")
 	}
 	return nil
@@ -166,12 +179,16 @@ func checkFailedOutput(root *os.Root, receipt Receipt, domain string) error {
 		return err
 	}
 	return readJSONLines(bytes.NewReader(raw), func(raw []byte) error {
-		row, err := DecodeRow(raw)
-		if err != nil {
-			// A failed invocation may leave an incomplete output line.
-			return nil
+		var row struct {
+			Response struct {
+				Status string `json:"status"`
+				Domain string `json:"domain"`
+			} `json:"response"`
 		}
-		return checkResponseDomain(row.Response, domain)
+		// Incomplete JSON leaves the response empty. A completed response with
+		// an invalid domain type still fails the domain check.
+		_ = json.Unmarshal(raw, &row)
+		return checkResponseDomain(row.Response.Status, row.Response.Domain, domain)
 	})
 }
 
@@ -180,7 +197,8 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 	if err != nil {
 		return Invocation{}, "", err
 	}
-	invocation := Invocation{Set: receipt.Set, Repeat: receipt.Repeat, SettledUSD: receipt.SettledUSD}
+	spend, _ := receipt.SettledUSD.Float64() // Checked when decoding the receipt.
+	invocation := Invocation{Set: receipt.Set, Repeat: receipt.Repeat, SettledUSD: spend}
 	seen := make(map[string]bool, len(questions))
 	var settingsHash string
 	err = readJSONLines(bytes.NewReader(raw), func(raw []byte) error {
@@ -195,7 +213,7 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 		if row.Arm != receipt.Arm || row.SnapshotID != receipt.RunID || row.Manifest != receipt.QuestionsSHA256 {
 			return errors.New("output row bindings do not match receipt")
 		}
-		if err := checkResponseDomain(row.Response, question.Domain); err != nil {
+		if err := checkResponseDomain(row.Response.Status, row.Response.Domain, question.Domain); err != nil {
 			return err
 		}
 		if !validSHA256(row.SettingsHash) || settingsHash != "" && row.SettingsHash != settingsHash {

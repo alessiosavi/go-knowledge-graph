@@ -168,6 +168,7 @@ func TestEvalGateScoreBlindLabelsAndRescore(t *testing.T) {
 		t.Fatalf("blind export = (%d, %q, %q)", code, blind, stderr)
 	}
 	importEvalGateVotes(t, f, blind)
+	f.out = filepath.Join(f.root, "rescore")
 	last := f.score(t, "PASS")["meta"].(map[string]any)
 	if first["manifest_digest"] != last["manifest_digest"] || first["receipt_set_digest"] != last["receipt_set_digest"] || first["label_revision_digest"] == last["label_revision_digest"] {
 		t.Fatal("rescore must change only the label revision binding")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -249,9 +250,10 @@ func writeMetrics(md *strings.Builder, arm string, metrics []Metrics) {
 	}
 }
 
-// PublishReport invalidates the previous verdict before evaluating and holds the
-// directory lock until both owner-only files are published. JSON is written last.
-func PublishReport(dir string, evaluate func() (Verdict, Meta)) (Status, error) {
+// PublishReport holds the directory lock until both owner-only files are published.
+// A score requires an empty directory. Calibration imports can replace a report.
+// JSON is written last.
+func PublishReport(dir string, requireEmpty bool, evaluate func() (Verdict, Meta)) (Status, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -265,7 +267,13 @@ func PublishReport(dir string, evaluate func() (Verdict, Meta)) (Status, error) 
 		return "", err
 	}
 	defer lock.Close()
-	if err := root.Remove("report.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if requireEmpty {
+		if _, err := lock.Readdirnames(1); err == nil {
+			return "", errors.New("--out must be a new or empty directory")
+		} else if err != io.EOF {
+			return "", fmt.Errorf("check report directory: %w", err)
+		}
+	} else if err := root.Remove("report.json"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("invalidate previous report.json: %w", err)
 	}
 

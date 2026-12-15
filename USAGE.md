@@ -2300,17 +2300,18 @@ for older snapshot-bound runs.
 ### Score a frozen answer gate offline
 
 ```sh
-gkg eval-gate score --manifest manifest.json --run run-dir --out report-dir
+gkg eval-gate score --manifest manifest.json --run run-dir --out first-report-dir
 gkg eval-gate labels export --manifest manifest.json --run run-dir > judge-inputs.jsonl
 gkg eval-gate labels import --manifest manifest.json --run run-dir resolved-votes.jsonl
-gkg eval-gate score --manifest manifest.json --run run-dir --out report-dir
+gkg eval-gate score --manifest manifest.json --run run-dir --out labeled-report-dir
 gkg eval-gate import --panel archived-panel.json --out calibration-report
 ```
 
-The scorer invalidates any previous `report.json` before rescoring and
-atomically publishes `report.md` followed by `report.json`. The deploy
-procedure requires exit 0 from that score command and reads only the newly
-published `report.json`. Deploy requires its status to be `PASS`.
+Each `score` invocation requires a new or empty `--out` directory. The
+scorer atomically publishes `report.md` followed by `report.json`. The
+deploy procedure requires exit 0 from that invocation and reads only
+`report.json` in that invocation's `--out` directory. Deploy requires its
+status to be `PASS`.
 `INCOMPLETE` covers invalid or missing run evidence. `NEEDS-LABELS` means
 the operator can supply verdicts and score the same run again.
 
@@ -2340,11 +2341,17 @@ unavailable `active_release_id`, `release_id`,
 when the store listing omits a zero count. When the run pins vocabulary
 under `vocabulary[domain]`, every candidate receipt carries that
 `vocabulary_sha256`. Repeat numbers start at 1. Each arm, set and repeat
-needs one terminal successful attempt within the inclusive start and end
-probe timestamps. A ledger stop (exit 4) on any attempt makes the run
-`INCOMPLETE`. The recorded `cap_usd` covers settled spend from all attempts,
-including failed attempts. The report lists failed attempts separately and
-binds settings hashes per arm and set.
+needs receipts numbered consecutively from 1 through one terminal
+successful attempt within the inclusive start and end probe timestamps.
+A failed attempt with written rows or an output artifact requires
+`output_sha256`. The output must match that hash, and each completed
+response must match the manifest domain. A ledger stop (exit 4) on any
+attempt makes the run `INCOMPLETE`.
+Settled spend from all attempts, including failures, must stay within half
+of `cap_usd` for each arm and within `cap_usd` for the whole run. The report
+lists failed attempts separately and binds settings hashes per arm and set.
+The receipt-set digest includes each receipt's exact `settled_usd` number
+as recorded.
 
 Judge input is private JSONL with opaque item IDs. Judges provide a verdict
 for each item. Resolve disagreements before import and record one JSONL

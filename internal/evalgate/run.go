@@ -110,23 +110,31 @@ func loadGateRun(manifestPath, runDir string) gateRun {
 	receipts, digest, issues := readReceipts(root)
 	g.meta.ReceiptSetDigest = digest
 	g.issues = append(g.issues, issues...)
-	var settled big.Rat
+	settled := map[string]*big.Rat{baseArm: new(big.Rat), candidateArm: new(big.Rat)}
 	for _, r := range receipts {
-		settled.Add(&settled, r.settledUSD)
+		armSpend := settled[r.Arm]
+		armSpend.Add(armSpend, r.settledUSD)
 		if r.ExitStatus == ledgerStopExitStatus {
 			g.issues = append(g.issues, r.slot().reason(fmt.Sprintf("ledger stop (exit 4) recorded on attempt %d", r.Attempt)))
 		}
 		if r.ExitStatus != 0 {
 			g.meta.FailedAttempts = append(g.meta.FailedAttempts, r)
-			if r.OutputSHA256 != "" {
-				if err := checkFailedOutput(root, r, m.Domain); err != nil {
-					g.issues = append(g.issues, r.slot().reason("failed attempt: "+err.Error()))
-				}
+			if err := checkFailedOutput(root, r, m.Domain); err != nil {
+				g.issues = append(g.issues, r.slot().reason("failed attempt: "+err.Error()))
 			}
 		}
 	}
-	if run.capUSD != nil && settled.Cmp(run.capUSD) > 0 {
-		g.issue("settled spend exceeds run cap")
+	if run.capUSD != nil {
+		total := new(big.Rat).Add(settled[baseArm], settled[candidateArm])
+		if total.Cmp(run.capUSD) > 0 {
+			g.issue("settled spend exceeds run cap")
+		}
+		armCap := new(big.Rat).Quo(run.capUSD, big.NewRat(2, 1))
+		for _, arm := range gateArms {
+			if settled[arm].Cmp(armCap) > 0 {
+				g.issue("settled spend exceeds " + arm + " arm cap")
+			}
+		}
 	}
 	if err == nil && manifestErr == nil {
 		g.checkReceipts(root, run, window, receipts)
@@ -316,6 +324,10 @@ func successfulReceipt(attempts []Receipt) (Receipt, error) {
 	}
 	if success.Attempt != attempts[len(attempts)-1].Attempt {
 		return Receipt{}, errors.New("successful receipt is not the terminal attempt")
+	}
+	// Attempts are positive and distinct, and success is the largest attempt.
+	if success.Attempt != len(attempts) {
+		return Receipt{}, errors.New("missing attempt evidence")
 	}
 	return success, nil
 }
