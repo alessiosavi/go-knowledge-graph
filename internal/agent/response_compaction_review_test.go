@@ -136,6 +136,12 @@ func TestReviewCompactedFinalStillFits(t *testing.T) {
 		if len(req.Tools) != 0 || !strings.Contains(req.Messages[1].Content, "max EUR 50") {
 			t.Fatalf("want tools-less final with budget in replay: %+v", req.Messages)
 		}
+		if !strings.Contains(req.Messages[0].Content, wantResponseConversationRule) {
+			t.Error("compacted budget-final is missing the conversation scope rule")
+		}
+		if !strings.HasPrefix(req.Messages[1].Content, "Conversation so far\n") {
+			t.Errorf("unexpected checkpoint-only user prompt: %q", req.Messages[1].Content)
+		}
 		return "I remember."
 	})
 	store := conversation.NewMemory(conversation.MemoryOptions{})

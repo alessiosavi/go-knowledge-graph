@@ -98,8 +98,13 @@ func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	if len(stub.requests) != 3 {
 		t.Fatalf("J2: got %d model requests, want 3", len(stub.requests))
 	}
-	prompt := requestMessages(t, stub.requests[2])[1]["content"].(string)
+	messages := requestMessages(t, stub.requests[2])
+	if system := messages[0]["content"].(string); !strings.Contains(system, wantResponseConversationRule) {
+		t.Errorf("J2: missing conversation rule in the stored continuation: %s", system)
+	}
+	prompt := messages[1]["content"].(string)
 	if a, b := strings.Index(prompt, lampA), strings.Index(prompt, lampB); a < 0 || b <= a ||
+		!strings.HasPrefix(prompt, "Conversation so far\n") ||
 		!strings.Contains(prompt, "Host-only preference: warm light") ||
 		!strings.HasSuffix(prompt, "What does the second one weigh?") {
 		t.Errorf("J2: missing product order or current question: %s", prompt)
