@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
@@ -82,8 +81,8 @@ RETURN DISTINCT n.text AS text LIMIT 2`, map[string]any{
 	return text, !isNull, nil
 }
 
-// GetVocabularyProduct reads the complete scoped product and its evidence in
-// one snapshot. The caller can fit the detail after checking all observations.
+// GetVocabularyProduct reads the scoped product, observations and direct page
+// evidence in one snapshot, then resolves optional page-key matches.
 func (s *Store) GetVocabularyProduct(ctx context.Context, scope vocabulary.Scope, productID string) (ProductDetail, error) {
 	if !ValidDomain(scope.Domain) || scope.Store == "" {
 		return ProductDetail{}, vocabulary.ErrScopeUnavailable
@@ -97,6 +96,8 @@ func (s *Store) GetVocabularyProduct(ctx context.Context, scope vocabulary.Scope
 		return ProductDetail{}, ErrNotFound
 	}
 	var out ProductDetail
+	var domain string
+	pages := newProductPageSelection(productPageLimit)
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		binding, err := txRows(ctx, tx, vocabularySingleStore+`RETURN bound_store`, map[string]any{
 			"domain": scope.Domain, "store": scope.Store,
@@ -107,64 +108,26 @@ func (s *Store) GetVocabularyProduct(ctx context.Context, scope vocabulary.Scope
 		if len(binding) != 1 {
 			return vocabulary.ErrScopeUnavailable
 		}
-		detail, domain, err := txReadProduct(ctx, tx, id, store, sourceID, lookup, scope.Store)
+		out, domain, err = txReadProduct(ctx, tx, id, store, sourceID, lookup, scope.Store)
 		if err != nil {
 			return err
 		}
-		pages := newProductPageSelection(productPageLimit)
-		if err := txResolveDirectProductPages(ctx, tx, detail.ID, domain, detail.Link, scope.Domain, &pages); err != nil {
+		if err := txResolveDirectProductPages(ctx, tx, out.ID, domain, out.Link, scope.Domain, &pages); err != nil {
 			return err
 		}
-		if !pages.full() && domain == scope.Domain {
-			detail.PagesPartial, err = txVocabularyProductPage(ctx, tx, scope, detail, &pages)
-			if err != nil {
-				return err
-			}
-		}
-		detail.Pages = pages.pages
-		if err := txLoadProductPageChunks(ctx, tx, detail.Pages); err != nil {
-			return err
-		}
-		detail.PagesMissing = len(detail.Pages) == 0 && detail.PagesPartial == ""
-		out = detail
-		return nil
+		return txLoadProductPageChunks(ctx, tx, pages.pages)
 	})
 	if err != nil {
 		return ProductDetail{}, vocabularyReadError("product", err)
 	}
+	directCount := len(pages.pages)
+	pages, out.PagesPartial = s.resolveProductPageTier(ctx, pages, out.ID, domain, out.Link, scope.Domain)
+	out.Pages = pages.pages
+	if err := s.loadProductPageChunks(ctx, out.Pages[directCount:]); err != nil {
+		return ProductDetail{}, vocabularyReadError("product", err)
+	}
+	out.PagesMissing = len(out.Pages) == 0 && out.PagesPartial == ""
 	return out, nil
-}
-
-func txVocabularyProductPage(ctx context.Context, tx neo4j.ManagedTransaction, scope vocabulary.Scope, detail ProductDetail, pages *productPageSelection) (string, error) {
-	key, ok := productobs.ProductPageKey(detail.Link)
-	if !ok {
-		return "", nil
-	}
-	// The shared catalogue index can be from a different snapshot. Check
-	// uniqueness for this key in the one bound store in the product transaction.
-	rows, err := tx.Run(ctx, `
-MATCH (p:Product {store:$store})
-WHERE p.product_id IS NOT NULL AND p.id <> $id
-RETURN p.link AS link LIMIT $limit`, map[string]any{
-		"store": scope.Store, "id": detail.ID, "limit": maxProductLinkRows + 1,
-	})
-	if err != nil {
-		return "", err
-	}
-	for i := 0; rows.Next(ctx); i++ {
-		if i >= maxProductLinkRows {
-			_, err := rows.Consume(ctx)
-			return productPageIndexTooLarge, err
-		}
-		if k, ok := productobs.ProductPageKey(getString(rows.Record(), "link")); ok && k == key {
-			_, err := rows.Consume(ctx)
-			return "", err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	return "", txAppendProductPageKey(ctx, tx, scope.Domain, key, pages)
 }
 
 func vocabularyReadError(operation string, err error) error {

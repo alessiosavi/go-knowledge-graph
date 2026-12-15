@@ -173,6 +173,65 @@ func TestTermAskReturnsVerifiedBytesOnly(t *testing.T) {
 	}
 }
 
+func TestReadTermWithDisabledDeadline(t *testing.T) {
+	spy, v := termFixture()
+	active := prepareTermFixture(t, spy, v)
+	const current = "sample term"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	budget := TermBudget(time.Until(deadline), 0, 10*time.Second)
+	e, outcome, err := ReadTerm(ctx, spy, active.Scope, active.Match(current, nil), current, budget)
+	if err != nil || outcome != vocabulary.Ask || len(e.Passages) != 2 || len(spy.calls) != 3 {
+		t.Fatalf("evidence=%+v outcome=%q err=%v calls=%v", e, outcome, err, spy.calls)
+	}
+}
+
+func TestReadTermSizesOnlyIncludedPassages(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, reason string
+		stale                 bool
+		outcome               Outcome
+	}{
+		{"resolved", termTestCurrent, "", false, vocabulary.Resolved},
+		{"ask", "sample term", "term_evidence_too_large", false, vocabulary.None},
+		{"stale_sibling", termTestCurrent, "vocabulary_evidence_missing", true, vocabulary.None},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy, v := termFixture()
+			readings := v.Terms[0].Readings
+			ref := &readings[1].Passages[0]
+			p := spy.passages[ref.ID]
+			p.Text = []byte(strings.Repeat("é", 1501))
+			p.SHA256 = fmt.Sprintf("%x", sha256.Sum256(p.Text))
+			ref.SHA256 = p.SHA256
+			spy.passages[ref.ID] = p
+			active := prepareTermFixture(t, spy, v)
+			if tc.stale {
+				p.Text = append(p.Text, 'x')
+				spy.passages[ref.ID] = p
+			}
+			const id = "fixture-product"
+			spy.hits = []Hit{{ID: id}}
+			spy.products[id] = TermProduct{
+				CanonicalID: id,
+				Record:      vocabulary.ProductRecord{Category: "fixture widget", FeatureValues: []string{"m:7"}},
+			}
+			e, outcome, err := ReadTerm(t.Context(), spy, active.Scope, active.Match(tc.current, nil), tc.current, time.Second)
+			if err != nil || outcome != tc.outcome || e.Reason != tc.reason || !slices.Contains(spy.calls, "passage:"+ref.ID) {
+				t.Fatalf("passages=%d outcome=%q reason=%q err=%v calls=%v", len(e.Passages), outcome, e.Reason, err, spy.calls)
+			}
+			if outcome == vocabulary.Resolved {
+				if len(e.Passages) != 1 || e.Passages[0].ID != readings[0].Passages[0].ID || !slices.Equal(e.EligibleIDs, []string{id}) {
+					t.Fatalf("evidence=%+v", e)
+				}
+			} else if len(e.Passages) != 0 || slices.Contains(spy.calls, "search") {
+				t.Fatalf("passages=%d calls=%v", len(e.Passages), spy.calls)
+			}
+		})
+	}
+}
+
 func TestTermR1BoundsAndFitFlags(t *testing.T) {
 	for _, tc := range []struct {
 		name, current, query string

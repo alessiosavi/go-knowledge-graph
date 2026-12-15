@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
@@ -263,10 +265,37 @@ func TestVocabularyProductReadUsesOneScopedSnapshot(t *testing.T) {
 	}
 }
 
+func TestVocabularyLinkedProductUsesCachedPageOwners(t *testing.T) {
+	spy := &vocabularyProductDriver{
+		t: t, domain: vocabularyDomain, store: vocabularyStore, bindings: []string{vocabularyStore},
+		link: "https://fixture.invalid/products/linked-item.html",
+	}
+	s := &Store{driver: spy}
+	s.productLinks.snapshot = productLinkSnapshot{
+		token: productLinkToken{stores: []ProductMentionStore{{Store: vocabularyStore, Domain: vocabularyDomain}}},
+		index: &ProductLinkIndex{pageOwners: map[string]map[string]string{vocabularyDomain: {"linked-item": "fixture-owner"}}},
+	}
+	scope := vocabulary.Scope{Domain: vocabularyDomain, Store: vocabularyStore}
+	got, err := s.GetVocabularyProduct(t.Context(), scope, "fixture-owner")
+	if err != nil || got.PagesPartial != "" || got.PagesMissing || len(got.Pages) != 2 {
+		t.Fatalf("pages=%+v partial=%q missing=%t err=%v", got.Pages, got.PagesPartial, got.PagesMissing, err)
+	}
+	direct, linked := got.Pages[0], got.Pages[1]
+	if direct.ID != "fixture-doc" || !slices.Equal(direct.Via, []string{productViaRef}) ||
+		direct.ChunkCount != 1 || !slices.Equal(direct.ChunkIDs, []string{vocabularyChunk}) {
+		t.Fatalf("direct page = %+v", direct)
+	}
+	if linked.ID != "linked-doc" || !slices.Equal(linked.Via, []string{productViaPage}) ||
+		linked.ChunkCount != 1 || !slices.Equal(linked.ChunkIDs, []string{"linked-chunk"}) {
+		t.Fatalf("linked page = %+v", linked)
+	}
+}
+
 type vocabularyProductDriver struct {
 	neo4j.Driver
 	t                      *testing.T
 	domain, store          string
+	link                   string
 	bindings               []string
 	sessions, transactions int
 }
@@ -296,7 +325,7 @@ type vocabularyProductTx struct {
 	spy *vocabularyProductDriver
 }
 
-func (tx vocabularyProductTx) Run(_ context.Context, query string, p map[string]any) (neo4j.Result, error) {
+func (tx vocabularyProductTx) Run(ctx context.Context, query string, p map[string]any) (neo4j.Result, error) {
 	result := &nameSnapshotRows{}
 	switch query {
 	case vocabularySingleStore + "RETURN bound_store":
@@ -316,7 +345,7 @@ func (tx vocabularyProductTx) Run(_ context.Context, query string, p map[string]
 				result.records = append(result.records, &neo4j.Record{
 					Keys: []string{"product", "feature", "edge", "page_domain", "has_variants", "selected_variant"},
 					Values: []any{
-						map[string]any{"id": "fixture-owner", "domain": tx.spy.domain, "store": tx.spy.store},
+						map[string]any{"id": "fixture-owner", "domain": tx.spy.domain, "store": tx.spy.store, "link": tx.spy.link},
 						map[string]any{"id": fmt.Sprintf("feature-%d", i)}, map[string]any{"raw": raw, "release_id": "fixture-release"},
 						tx.spy.domain, false, "",
 					},
@@ -333,10 +362,42 @@ func (tx vocabularyProductTx) Run(_ context.Context, query string, p map[string]
 			Keys:   []string{"id", "title", "source", "source_kind"},
 			Values: []any{"fixture-doc", "fixture page", "fixture/page", "sample"},
 		}}
-	case productPageChunksQuery:
+	case productPagesQuery:
+		if p["domain"] != vocabularyDomain {
+			tx.spy.t.Fatal("direct URL lookup left the domain")
+		}
+	case productStoresMatch + "\nRETURN m.value AS release, coalesce(m.activation_seq, 0) AS activation_seq, " +
+		mentionStoreColumns + "\nORDER BY s.store":
 		result.records = []*neo4j.Record{{
-			Keys: []string{"id", "chunk_id", "seq"}, Values: []any{"fixture-doc", vocabularyChunk, int64(0)},
+			Keys: []string{"store", "domain"}, Values: []any{tx.spy.store, tx.spy.domain},
 		}}
+	case productPageCandidatesQuery:
+		deadline, ok := ctx.Deadline()
+		if p["domain"] != vocabularyDomain || !ok || time.Until(deadline) > time.Second {
+			tx.spy.t.Fatalf("candidate query scope=%v deadline=%v", p["domain"], deadline)
+		}
+		result.records = []*neo4j.Record{
+			{Keys: []string{"id", "source"}, Values: []any{"other-doc", "fixtures/other-item"}},
+			{Keys: []string{"id", "source"}, Values: []any{"linked-doc", "fixtures/linked-item"}},
+		}
+	case productPageDetailsQuery:
+		if ids, _ := p["ids"].([]string); !slices.Equal(ids, []string{"linked-doc"}) {
+			tx.spy.t.Fatalf("candidate IDs = %v", p["ids"])
+		}
+		result.records = []*neo4j.Record{{
+			Keys:   []string{"id", "title", "source", "source_kind"},
+			Values: []any{"linked-doc", "linked page", "fixtures/linked-item", "file"},
+		}}
+	case productPageChunksQuery:
+		for _, id := range p["ids"].([]string) {
+			chunk := vocabularyChunk
+			if id == "linked-doc" {
+				chunk = "linked-chunk"
+			}
+			result.records = append(result.records, &neo4j.Record{
+				Keys: []string{"id", "chunk_id", "seq"}, Values: []any{id, chunk, int64(0)},
+			})
+		}
 	default:
 		tx.spy.t.Fatalf("unexpected operation in vocabulary snapshot: %s", query)
 	}

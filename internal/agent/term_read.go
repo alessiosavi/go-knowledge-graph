@@ -97,8 +97,6 @@ func readAppliedTerm(ctx context.Context, r TermReader, scope Scope, d vocabular
 				return TermEvidence{}, TermRetrievalFailed, err
 			case status != "verified":
 				return TermEvidence{Reason: "vocabulary_evidence_missing"}, vocabulary.None, nil
-			case termPassageTooLarge(passage):
-				return TermEvidence{Reason: "term_evidence_too_large"}, vocabulary.None, nil
 			}
 			if (d.Outcome == vocabulary.Ask || d.Reading.ID == reading.ID) && !included[ref.ID] {
 				evidence.Passages = append(evidence.Passages, passage)
@@ -113,6 +111,11 @@ func readAppliedTerm(ctx context.Context, r TermReader, scope Scope, d vocabular
 			if !matches {
 				return TermEvidence{Reason: "vocabulary_evidence_missing"}, vocabulary.None, nil
 			}
+		}
+	}
+	for _, passage := range evidence.Passages {
+		if termPassageTooLarge(passage) {
+			return TermEvidence{Reason: "term_evidence_too_large"}, vocabulary.None, nil
 		}
 	}
 	if d.Outcome == vocabulary.Ask {

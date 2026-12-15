@@ -2,7 +2,11 @@ package agent
 
 import "time"
 
-// TermBudget keeps the reply reserve outside the term read's deadline.
+// TermBudget reserves reply time and applies the term deadline when positive.
 func TermBudget(parentRemaining, deadline, reserve time.Duration) time.Duration {
-	return min(deadline, parentRemaining-reserve)
+	available := parentRemaining - reserve
+	if deadline <= 0 {
+		return available
+	}
+	return min(deadline, available)
 }
