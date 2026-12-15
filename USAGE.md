@@ -1041,8 +1041,8 @@ gkg vocabulary check --file /path/to/staged-vocabulary.json --domain DOMAIN \
 The report prints the SHA-256 of the exact staged bytes, the startup preparation
 status and any disabled terms, and each reading's passage excerpts, record
 verification results, and catalogue hits with their eligibility results. Approve
-the reported digest for deployment. If you edit the file, check the new bytes
-before approving them.
+the reported digest for deployment only after the check succeeds. If you edit the
+file, check the new bytes before approving them.
 
 For each stale or missing passage, the check lists candidate chunks from ready
 documents with the same source identity in the requested domain. If the original
@@ -1050,8 +1050,10 @@ document was hard-deleted or the source changed, supply one or more
 `--replacement-document` IDs to use those ready documents instead. Each
 candidate includes its chunk ID, an excerpt of up to 600 characters, and the
 SHA-256 of its full stored text. Update the staged references after reviewing the
-candidates, then rerun the check. The command exits nonzero if any term is
-disabled, any explicit replacement is unavailable in the domain, or a read fails.
+candidates, then rerun the check. Replace any passage marked `size=too_large`
+before approving the digest. The command exits nonzero if a passage exceeds the
+runtime size limit, a term is disabled, an explicit replacement is unavailable
+in the domain, or a read fails.
 
 The cost line reports query-embedding calls and zero chat calls. USD is not
 estimated because the repository has no published query-embedding rate.

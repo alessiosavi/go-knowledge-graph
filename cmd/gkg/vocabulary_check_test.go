@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
@@ -42,11 +44,29 @@ const (
 	checkRecord = "55555555555555555555555555555555"
 )
 
+func TestVocabularyCheckDisabledEmbedder(t *testing.T) {
+	var cfg config.Config
+	cfg.Embedder.Enabled = false
+	cfg.ProductText.Search = true
+	counter, queryEmbedder, err := newVocabularyCheckEmbedding(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.embedder != nil || queryEmbedder != nil {
+		t.Fatalf("disabled embedder was built or wired: provider=%T, query embedder=%T", counter.embedder, queryEmbedder)
+	}
+	if status := search.ProductMeaningAvailability(cfg.ProductText.Search, queryEmbedder); status != "unavailable" {
+		t.Errorf("meaning search status = %q, want unavailable", status)
+	}
+}
+
 func TestVocabularyCheckGolden(t *testing.T) {
 	const approved = "approved sample"
 	const current = "updated sample"
 	const other = "independent sample"
 	longText := strings.Repeat("é", 600) + "clipped text"
+	oversizedText := strings.Repeat("é", 1501)
+	oversizedHash := checkDigest(oversizedText)
 	approvedHash := checkDigest(approved)
 	stableReading := checkReading("reading-b", "secondary query", otherDoc+"-c0", other)
 	staleReading := checkReading("reading-a", "primary query", newDoc+"-c0", approved)
@@ -86,6 +106,17 @@ func TestVocabularyCheckGolden(t *testing.T) {
 			},
 			primary:    checkReading("reading-a", "primary query", oldDoc+"-c0", approved),
 			preview:    primary + verified(oldDoc+"-c0", approved) + primaryHits + secondary,
+			queryCount: 2,
+		},
+		{
+			name: "oversized passage",
+			documents: map[string]checkDocument{
+				oldDoc: {checkDomain, "first", true, []string{oversizedText}},
+			},
+			primary: checkReading("reading-a", "primary query", oldDoc+"-c0", oversizedText),
+			preview: primary + fmt.Sprintf("    passage %s-c0 status=verified expected_sha256=%s size=too_large sha256=%s excerpt=%q\n",
+				oldDoc, oversizedHash, oversizedHash, strings.Repeat("é", 600)) + primaryHits + secondary,
+			stderr:     "gkg vocabulary check: one or more passages exceed the runtime size limit\n",
 			queryCount: 2,
 		},
 		{

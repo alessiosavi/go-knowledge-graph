@@ -17,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/domain"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
@@ -24,6 +25,8 @@ import (
 )
 
 const vocabularyCheckUsage = "usage: gkg vocabulary check --file F --domain D [--replacement-document ID]..."
+
+var errVocabularyPassageTooLarge = errors.New("one or more passages exceed the runtime size limit")
 
 type vocabularyCheckStore interface {
 	vocabulary.StoreBinding
@@ -53,19 +56,27 @@ func (e *vocabularyCheckEmbedder) EmbedQuery(ctx context.Context, text string) (
 	return e.embedder.EmbedQuery(ctx, text)
 }
 
+func newVocabularyCheckEmbedding(cfg config.Config) (*vocabularyCheckEmbedder, search.QueryEmbedder, error) {
+	counter := new(vocabularyCheckEmbedder)
+	if !cfg.Embedder.Enabled || !cfg.ProductText.Search {
+		return counter, nil, nil
+	}
+	emb, err := embedderFromConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	counter.embedder = emb
+	return counter, counter, nil
+}
+
 func openVocabularyCheck(ctx context.Context) (vocabularyCheckBackend, error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return vocabularyCheckBackend{}, err
 	}
-	counter := new(vocabularyCheckEmbedder)
-	var queryEmbedder search.QueryEmbedder
-	if cfg.ProductText.Search {
-		counter.embedder, err = embedderFromConfig(cfg)
-		if err != nil {
-			return vocabularyCheckBackend{}, err
-		}
-		queryEmbedder = counter
+	counter, queryEmbedder, err := newVocabularyCheckEmbedding(cfg)
+	if err != nil {
+		return vocabularyCheckBackend{}, err
 	}
 	store, err := graph.Open(ctx, cfg)
 	if err != nil {
@@ -223,12 +234,16 @@ func vocabularyCheckScope(ctx context.Context, store vocabulary.StoreBinding, sl
 func writeVocabularyPreview(ctx context.Context, out io.Writer, store vocabularyCheckStore, scope vocabulary.Scope, preview agent.PreviewReport, explicit []vocabulary.Passage, useExplicit bool) (bool, error) {
 	fmt.Fprintln(out, "Preview:")
 	var unverified bool
+	var sizeErr error
 	for _, reading := range preview.Readings {
 		fmt.Fprintf(out, "  term %q reading %q query %q\n", reading.TermID, reading.ReadingID, reading.Query)
 		for _, passage := range reading.Passages {
 			fmt.Fprintf(out, "    passage %s status=%s expected_sha256=%s", passage.ID, passage.Status, passage.ExpectedSHA256)
 			if passage.SizeStatus != "" {
 				fmt.Fprintf(out, " size=%s", passage.SizeStatus)
+			}
+			if passage.SizeStatus == "too_large" {
+				sizeErr = errVocabularyPassageTooLarge
 			}
 			if passage.SHA256 != "" {
 				fmt.Fprintf(out, " sha256=%s excerpt=%q", passage.SHA256, passage.Excerpt)
@@ -237,7 +252,7 @@ func writeVocabularyPreview(ctx context.Context, out io.Writer, store vocabulary
 			if passage.Status != "verified" {
 				unverified = true
 				if err := writeVocabularyReplacements(ctx, out, store, scope, passage.ID, explicit, useExplicit); err != nil {
-					return unverified, err
+					return unverified, errors.Join(err, sizeErr)
 				}
 			}
 		}
@@ -253,7 +268,7 @@ func writeVocabularyPreview(ctx context.Context, out io.Writer, store vocabulary
 			fmt.Fprintln(out)
 		}
 	}
-	return unverified, nil
+	return unverified, sizeErr
 }
 
 func writeVocabularyReplacements(ctx context.Context, out io.Writer, store vocabularyCheckStore, scope vocabulary.Scope, id string, candidates []vocabulary.Passage, useExplicit bool) error {
