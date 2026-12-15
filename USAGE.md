@@ -1952,6 +1952,72 @@ logged even for refused calls. Argument sizes and JSON escaping can
 increase the bytes per ask beyond these fixtures. To reproduce the sizing,
 run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -count=1 -v`.
 
+#### Persistent ask logs on systemd hosts
+
+On a host running a revision with mode-file support and Docker Compose
+2.24.4 or newer, set up persistent journald once. The two arguments set
+the host journal disk limit and the number of messages allowed in a
+30-second burst. Publish the mode after the setup command succeeds.
+
+```sh
+sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
+  printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
+  sudo make -C /opt/gkg up
+```
+
+On AWS, a redeploy also applies the new mode. Compose recreates `gkg` and sends
+its logs to the host journal with `CONTAINER_TAG=gkg`. If journal setup is
+incomplete, startup continues and warns that logs go to the volatile journal
+until you run `deploy/aws/box/journald.sh` successfully.
+
+The mode file accepts the single word `journald` or `json-file`.
+An absent file selects Docker's file rotation. To return to file rotation,
+write `json-file` to the mode file. Apply a mode change with `make up` or a
+redeploy. `make restart` retains the existing container's logging driver.
+
+The host drop-in configures persistent storage with a 30-day ceiling.
+Disk pressure can shorten the retention window. Rerun the setup command
+with new arguments to change the host limits. It prints the oldest retained `gkg`
+timestamp when entries exist. The journal retains the text included by the
+selected agent log mode, and deleting a conversation leaves those entries in
+the journal until retention removes them.
+
+#### J2 Look up an ask
+
+On the box, set `since` and `until` to a window accepted by `journalctl`, and
+set `ask_id` to the `X-Gkg-Ask-Id` header value. Set `ask_id` to an empty
+string to list summaries in the window. Run with journal read access and
+`jq` installed, using Bash.
+
+```sh
+set -o pipefail
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -R --arg ask_id "$ask_id" '
+    fromjson? // empty | objects
+    | select(.msg == "agent ask" and ($ask_id == "" or .ask_id == $ask_id))'
+```
+
+#### J3 Count outcomes, warnings, and zero-card answers
+
+Run in Bash on each box with the same `since` and `until` window. The day comes from
+each summary's logged timestamp. Counts use create summaries, and zero-card
+answers include answered and truncated outcomes with an empty card list.
+
+```sh
+set -o pipefail
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -Rn '
+    def counts: group_by(.) | map({key: .[0], value: length}) | from_entries;
+    [inputs | fromjson? // empty | objects | select(.msg == "agent ask" and .kind == "create")
+      | {day: .time[:10], outcome, warnings: (.warnings // []),
+         zero_cards: ((.outcome == "answered" or .outcome == "truncated") and (.cards // []) == [])}]
+    | group_by(.day)
+    | map({day: .[0].day,
+           outcomes: (map(.outcome) | counts),
+           warnings: (map(.warnings[]) | counts),
+           zero_card_answers: (map(select(.zero_cards)) | length)})'
+```
+
 ### Domain-scoped reads
 
 `GET /v1/domains` returns `[{id, name, documents, products, products_bound}]` for the UI pickers;

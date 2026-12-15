@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -236,7 +237,7 @@ func awsStub() {
 			case "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64":
 				emit(`{"Parameter":{"Value":"ami-example"}}`)
 			case "/gkg/env":
-				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n")
+				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n" + os.Getenv("STUB_BOX_LOG_SETTINGS"))
 			case "/gkg/htpasswd":
 				emit("deploy:" + awsMarker + "\n")
 			case "/gkg/domain-seed", "/gkg/stoplist":
@@ -649,6 +650,14 @@ func awsStub() {
 		}
 		emit("Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 100 0 " + available + " 0% /\n")
 	case "mkdir", "mktemp", "mv":
+		// The production box uses GNU mv; model its no-target-directory
+		// rename with the same filesystem semantics on macOS and Linux.
+		if name == "mv" && len(a) == 4 && a[0] == "-fT" && a[1] == "--" {
+			if err := os.Rename(a[2], a[3]); err != nil {
+				die("file rename failed")
+			}
+			break
+		}
 		// Virtualize only the fixed host backup directory. Everything else is
 		// still an ordinary operation within the harness's temporary directory.
 		mapped := append([]string(nil), a...)
@@ -660,16 +669,44 @@ func awsStub() {
 		if err := c.Run(); err != nil {
 			die("backup filesystem operation failed")
 		}
+	case "flock":
+		if !slices.Equal(a, []string{"9"}) {
+			unexpected()
+		}
+		if err := syscall.Flock(9, syscall.LOCK_EX); err != nil {
+			die("fixture directory lock failed")
+		}
 	case "sleep":
 	case "fallocate":
 		os.WriteFile(a[len(a)-1], nil, 0600)
 	case "systemctl":
+		if mode == "journal-restart-fail" && slices.Equal(a, []string{"restart", "systemd-journald.service"}) {
+			if _, e := os.Stat(filepath.Join(dir, "journal-restart-failed")); os.IsNotExist(e) {
+				os.WriteFile(filepath.Join(dir, "journal-restart-failed"), nil, 0600)
+				die("injected journal restart failure")
+			}
+		}
 		if mode == "unit-fail" && has("daemon-reload") {
 			if _, e := os.Stat(filepath.Join(dir, "unit-failed")); e != nil {
 				os.WriteFile(filepath.Join(dir, "unit-failed"), nil, 0600)
 				die("injected unit install failure")
 			}
 		}
+	case "journalctl":
+		if slices.Equal(a, []string{"--flush"}) {
+			if mode == "journal-flush-fail" {
+				if _, e := os.Stat(filepath.Join(dir, "journal-flush-failed")); os.IsNotExist(e) {
+					os.WriteFile(filepath.Join(dir, "journal-flush-failed"), nil, 0600)
+					die("injected journal flush failure")
+				}
+			}
+			break
+		}
+		if !slices.Equal(a, []string{"--quiet", "--no-pager", "--utc", "-o", "short-iso", "CONTAINER_TAG=gkg"}) {
+			unexpected()
+		}
+		emit("2026-01-02T03:04:05+0000 fixture-host gkg[12]: synthetic journal payload\n" +
+			"2026-01-03T03:04:05+0000 fixture-host gkg[34]: another synthetic payload\n")
 	case "rpm":
 		if len(a) != 2 || a[0] != "-q" {
 			unexpected()
@@ -737,7 +774,7 @@ func newAWS(t *testing.T) *awsHarness {
 	h.bin = filepath.Join(h.dir, "bin")
 	os.MkdirAll(filepath.Join(h.root, "deploy/aws/box"), 0700)
 	os.MkdirAll(h.bin, 0700)
-	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
+	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "cp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
 		path, err := exec.LookPath(n)
 		if err != nil {
 			t.Fatalf("required local utility %s missing", n)
@@ -776,13 +813,13 @@ func newAWS(t *testing.T) *awsHarness {
 		t.Fatal(e)
 	}
 	stub := "#!/bin/bash\nprintf '%s|%s|%s\\n' \"${0##*/}\" \"${1:-}\" \"$(umask)\" >>\"$STUB_DIR/masks\"\nexport GKG_AWS_STUB=1\nexec \"$AWS_TEST_BINARY\" -- \"$0\" \"$@\"\n"
-	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
+	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "journalctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
 		os.WriteFile(filepath.Join(h.bin, n), []byte(stub), 0700)
 	}
 	config := "AWS_PROFILE=example\nAWS_REGION=eu-west-1\nEXPECTED_ACCOUNT=123456789012\nVPC_ID=vpc-0example\nSUBNET_ID=subnet-example\nNAME=gkg\nHOSTNAME=gkg.example.com\nHOSTED_ZONE_ID=ZEXAMPLE\nINSTANCE_TYPE=t3a.xlarge\nDISK_GB=100\nREPO_URL=https://github.com/example/gkg.git\n"
 	h.write("box.config", config)
 	h.write("netrc", "machine gkg.example.com login deploy password "+awsMarker+"\n")
-	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
+	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "LOGGING_MODE_FILE=" + filepath.Join(h.root, "logging.mode"), "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
 	return h
 }
 func (h *awsHarness) write(name, s string) {
@@ -796,6 +833,29 @@ func (h *awsHarness) read(name string) string {
 	return string(b)
 }
 func (h *awsHarness) mode(s string) { h.env = append(h.env, "STUB_MODE="+s) }
+func (h *awsHarness) stubFilesystemCommand(name string) {
+	h.t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// A wrapper preserves argv[0] for multicall coreutils.
+	wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
+	if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
+		h.t.Fatal(err)
+	}
+	command := filepath.Join(h.bin, name)
+	if err := os.Remove(command); err != nil {
+		h.t.Fatal(err)
+	}
+	stub, err := os.ReadFile(filepath.Join(h.bin, "aws"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(command, stub, 0700); err != nil {
+		h.t.Fatal(err)
+	}
+}
 func (h *awsHarness) run(script string, args ...string) (string, int) {
 	h.t.Helper()
 	var output bytes.Buffer
@@ -2544,19 +2604,7 @@ fi
 `
 			os.WriteFile(filepath.Join(containerBin, "mgconsole"), []byte(console), 0700)
 			for _, name := range []string{"mkdir", "mktemp", "mv"} {
-				path, err := exec.LookPath(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// A wrapper, not a renamed symlink: multi-call coreutils
-				// (uutils on CI) refuse to run under a foreign argv[0].
-				wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
-				if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
-					t.Fatal(err)
-				}
-				os.Remove(filepath.Join(h.bin, name))
-				stub, _ := os.ReadFile(filepath.Join(h.bin, "aws"))
-				os.WriteFile(filepath.Join(h.bin, name), stub, 0700)
+				h.stubFilesystemCommand(name)
 			}
 			var stdout, stderr bytes.Buffer
 			code := h.runWithOutput(&stdout, &stderr, "box/snapshot.sh")

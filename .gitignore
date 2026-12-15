@@ -29,6 +29,7 @@ __pycache__/
 # Git worktrees (one per branch; never committed or sent to docker builds)
 .worktrees/
 # Deploy secrets and box state (never committed)
+/logging.mode
 deploy/aws/box.env
 deploy/aws/.box-ids
 deploy/edge/htpasswd
