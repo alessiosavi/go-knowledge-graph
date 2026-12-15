@@ -281,6 +281,7 @@ func (s *Server) StatusHandler() http.Handler {
 			"generation":        s.generationCapabilities(),
 			"stream":            s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
 			"deprecated_routes": routes,
+			"vocabulary":        s.vocabularyStatus(),
 		}
 		if err != nil {
 			body["deprecated_routes_error"] = "unavailable"

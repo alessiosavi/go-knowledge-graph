@@ -601,7 +601,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	defer startChunkVectorWorker(ctx, chunkWorker)()
 
-	rest := newAPIServer(state, cfg, st, pipe, emb, metrics)
+	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
+	rest := newAPIServer(state, cfg, st, pipe, emb, metrics, vocab)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
@@ -661,10 +662,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 // newAPIServer is the HTTP wiring used by serve and the OpenAPI drift guard.
 // Keeping every extra mount here lets the guard inspect the real route table
 // without opening Memgraph or starting the ingestion workers.
-func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
+func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics, vocabulary ...agent.VocabularyStartup) *api.Server {
 	rest := api.NewServer(cfg, st, pipe)
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
+	if len(vocabulary) != 0 {
+		agentSrv.SetVocabulary(vocabulary[0])
+	}
 	agentSrv.SetConversationStore(state)
 	agentSrv.SetDeprecatedRouteStore(st)
 	rest.SetEmbedder(emb)

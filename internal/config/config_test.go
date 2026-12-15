@@ -1144,3 +1144,53 @@ func TestAgentStateConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestVocabularyDirConfig(t *testing.T) {
+	const key = "GKG_VOCABULARY_DIR"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Vocabulary.Dir; got != "/etc/gkg/data/vocabulary" {
+		t.Fatalf("default vocabulary dir = %q", got)
+	}
+	const want = "/example/vocabulary"
+	t.Setenv(key, want)
+	cfg, err = config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Vocabulary.Dir != want {
+		t.Fatalf("configured vocabulary dir = %q, want %q", cfg.Vocabulary.Dir, want)
+	}
+}
+
+func TestVocabularyStartupTimeoutConfig(t *testing.T) {
+	const key = "GKG_VOCABULARY_STARTUP_TIMEOUT"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Vocabulary.StartupTimeout; got != 10*time.Second {
+		t.Fatalf("default vocabulary startup timeout = %v, want 10s", got)
+	}
+	t.Setenv(key, "250ms")
+	cfg, err = config.Load("")
+	if err != nil || cfg.Vocabulary.StartupTimeout != 250*time.Millisecond {
+		t.Fatalf("configured vocabulary startup timeout = %v, error %v", cfg.Vocabulary.StartupTimeout, err)
+	}
+	for _, value := range []string{"0s", "-1s", "invalid"} {
+		t.Setenv(key, value)
+		if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("timeout %q: want a config error for %s, got %v", value, key, err)
+		}
+	}
+}
