@@ -267,6 +267,7 @@ func (g *gateRun) checkReceipts(root *os.Root, run RunRecord, window *probeWindo
 		slots[slot] = append(slots[slot], receipt)
 	}
 	for _, arm := range gateArms {
+		profiles := make(map[string]string)
 		for _, set := range g.inputs.Sets {
 			for repeat := 1; repeat <= set.Repeats; repeat++ {
 				slot := receiptSlot{arm, set.Name, repeat}
@@ -293,6 +294,11 @@ func (g *gateRun) checkReceipts(root *os.Root, run RunRecord, window *probeWindo
 					g.issues = append(g.issues, slot.reason("settings hash differs across repeats of arm and set"))
 					continue
 				}
+				if previous, ok := profiles[set.Name]; ok && previous != receipt.HistoryProfile {
+					g.issues = append(g.issues, slot.reason("history profile differs across repeats of arm and set"))
+					continue
+				}
+				profiles[set.Name] = receipt.HistoryProfile
 				hashes[set.Name] = settings
 				g.invocations[arm] = append(g.invocations[arm], invocation)
 			}

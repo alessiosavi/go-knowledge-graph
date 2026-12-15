@@ -8,6 +8,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
 )
 
@@ -33,10 +34,18 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		Ask    agent.AskRequest
 		SSE    bool
 		Answer []byte
+		Turns  []string `json:"turns,omitempty"`
 	}
 	requests := make([]request, 0, len(questions))
 	for _, q := range questions {
-		requests = append(requests, request{ID: q.id, Ask: q.ask, SSE: q.sse, Answer: q.answer})
+		if len(q.turns) != 0 {
+			profile := opt.historyProfile
+			if profile == "" {
+				profile = evalgate.HistoryCommerce
+			}
+			settings["history_profile"] = profile
+		}
+		requests = append(requests, request{ID: q.id, Ask: q.ask, SSE: q.sse, Answer: q.answer, Turns: q.turns})
 	}
 	settings["selected_requests"] = requests
 	return hashEvalSettingsProjection(settings)

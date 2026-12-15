@@ -75,6 +75,9 @@ type frozenQuestion struct {
 	Input        string          `json:"input"`
 	Instructions string          `json:"instructions,omitempty"`
 	Context      json.RawMessage `json:"context,omitempty"`
+
+	chainID string
+	turn    int
 }
 
 type gateInputs struct {
@@ -113,18 +116,47 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 	}
 	for _, set := range m.Sets {
 		questions := make(map[string]frozenQuestion)
+		ids := make(map[string]bool)
 		err := readJSONLines(bytes.NewReader(files[set.File]), func(raw []byte) error {
 			var q frozenQuestion
-			if json.Unmarshal(raw, &q) != nil || strings.TrimSpace(q.ID) == "" {
+			if err := json.Unmarshal(raw, &q); err != nil {
+				return fmt.Errorf("invalid question: %w", err)
+			}
+			turns, err := ReadQuestionTurns(raw)
+			if err != nil {
+				return fmt.Errorf("invalid question: %w", err)
+			}
+			if strings.TrimSpace(q.ID) == "" {
 				return errors.New("question needs a valid JSON record with a nonempty id")
 			}
 			if q.Domain != m.Domain {
 				return errors.New("question domain differs from manifest")
 			}
-			if _, duplicate := questions[q.ID]; duplicate {
+			if ids[q.ID] {
 				return errors.New("duplicate question id")
 			}
-			questions[q.ID] = q
+			ids[q.ID] = true
+			add := func(question frozenQuestion) error {
+				if _, duplicate := questions[question.ID]; duplicate {
+					return fmt.Errorf("duplicate question output id %q", question.ID)
+				}
+				questions[question.ID] = question
+				return nil
+			}
+			if len(turns) == 0 {
+				return add(q)
+			}
+			if _, err := ReadChainQuestionFields(raw); err != nil {
+				return fmt.Errorf("invalid question: %w", err)
+			}
+			for i, text := range turns {
+				turn := q
+				turn.ID, turn.Input = TurnID(q.ID, i+1), text
+				turn.chainID, turn.turn = q.ID, i+1
+				if err := add(turn); err != nil {
+					return err
+				}
+			}
 			return nil
 		})
 		if err != nil {

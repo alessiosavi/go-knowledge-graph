@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 )
 
 const responseContract = "gkg-answer/2"
@@ -28,6 +30,7 @@ type Row struct {
 	Error            bool            `json:"-"`
 
 	unscoredCards []Card
+	history       []conversation.HistoryTurn
 }
 
 type Response struct {
