@@ -72,6 +72,39 @@ func TestEvalAgentChainedQuestionRows(t *testing.T) {
 	}
 }
 
+func TestEvalGateChainRejectsConflictingQuestionFields(t *testing.T) {
+	for _, tc := range []struct{ field, extra, reason string }{
+		{"input", `"input":null`, "turns cannot be combined with input"},
+		{"question", `"question":""`, "turns cannot be combined with question"},
+		{"previous_response_id", `"previous_response_id":"saved"`, "turns cannot be combined with previous_response_id"},
+		{"context.history", `"context":{"history":[]}`, "turns cannot be combined with context.history"},
+		{"context", `"context":null`, "chain context must be an object"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			f := newEvalGateFiles(t)
+			name := "other.jsonl"
+			path := filepath.Join(f.root, name)
+			questions := []byte(`{"id":"o1","domain":"fixture","turns":["First","Second"],` + tc.extra + "}\n")
+			evalGateWrite(t, path, questions)
+			f.edit(t, f.manifest, func(m map[string]any) {
+				m["files"].(map[string]any)[name] = evalGateDigest(questions)
+			})
+
+			opt := evalAgentOptions{route: evalResponsesRoute, questions: path}
+			if _, err := readEvalAgentQuestions(opt, config.AgentConfig{}); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("runner error = %v, want %q", err, tc.reason)
+			}
+			verdict, _ := evalgate.ScoreRun(f.manifest, f.run)
+			want := `questions in set "other": line 1: invalid question: ` + tc.reason
+			if verdict.Status != evalgate.Incomplete || !slices.ContainsFunc(verdict.Reasons, func(reason evalgate.Reason) bool {
+				return reason.Rule == "validation" && reason.Message == want
+			}) {
+				t.Fatalf("gate verdict %s has reasons %+v, want %q", verdict.Status, verdict.Reasons, want)
+			}
+		})
+	}
+}
+
 func TestEvalAgentChainedRowsScore(t *testing.T) {
 	fixture := newEvalGateFiles(t)
 	questions := []byte(`{"id":"o1","domain":"fixture","turns":["Initial fixture","Follow-up fixture","Third fixture","Final fixture"]}` + "\n")
@@ -158,7 +191,11 @@ func TestEvalAgentHistoryProfileGoldens(t *testing.T) {
 			evalgate.HistoryWebUI: golden.WebUI, evalgate.HistoryCommerce: golden.Commerce,
 		} {
 			t.Run(golden.Name+"/"+profile, func(t *testing.T) {
-				window, _, err := evalgate.HistoryWindow(profile, golden.History)
+				var replay evalgate.ChainReplay
+				for i := 0; i < len(golden.History); i += 2 {
+					replay.Remember(profile, golden.History[i].Text, golden.History[i+1].Text)
+				}
+				window, _, err := replay.Window(profile)
 				if err != nil || !slices.Equal(window, expected) {
 					t.Fatalf("profile window differs from original client: got %d entries, want %d (%v)", len(window), len(expected), err)
 				}

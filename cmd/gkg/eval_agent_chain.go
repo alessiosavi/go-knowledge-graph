@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -18,26 +16,10 @@ type evalAgentChainProgress struct {
 	next int
 }
 
-// Base fields are shared across turns. Caller history and a stored response ID
-// would introduce inputs outside this invocation.
 func evalAgentChainPayload(payload []byte) ([]byte, error) {
-	var wire map[string]json.RawMessage
-	if err := jsonv2.Unmarshal(payload, &wire); err != nil {
+	wire, err := evalgate.ReadChainQuestionFields(payload)
+	if err != nil {
 		return nil, err
-	}
-	for _, field := range []string{"input", "question", "previous_response_id"} {
-		if _, exists := wire[field]; exists {
-			return nil, fmt.Errorf("turns cannot be combined with %s", field)
-		}
-	}
-	if raw, exists := wire["context"]; exists {
-		var ctx map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &ctx); err != nil || ctx == nil {
-			return nil, errors.New("chain context must be an object")
-		}
-		if _, exists := ctx["history"]; exists {
-			return nil, errors.New("turns cannot be combined with context.history")
-		}
 	}
 	delete(wire, "turns")
 	wire["store"] = json.RawMessage("false")

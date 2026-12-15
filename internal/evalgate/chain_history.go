@@ -81,12 +81,18 @@ func (c *ChainReplay) Window(profile string) ([]conversation.HistoryTurn, []Hist
 }
 
 func (c *ChainReplay) Remember(profile, user, assistant string) {
-	c.history = append(c.history, conversation.HistoryTurn{Role: "user", Text: user})
-	if profile != HistoryWebUI || assistant != "" {
+	if profile == HistoryCommerce {
+		// The Commerce client normalizes texts in _remember before _graph_history.
+		user = strings.Join(strings.FieldsFunc(user, evalPythonSpace), " ")
+		assistant = strings.Join(strings.FieldsFunc(assistant, evalPythonSpace), " ")
+	}
+	if profile != HistoryCommerce || user != "" {
+		c.history = append(c.history, conversation.HistoryTurn{Role: "user", Text: user})
+	}
+	if assistant != "" {
 		c.history = append(c.history, conversation.HistoryTurn{Role: "assistant", Text: assistant})
 	}
-	// Web UI truncates on append. Commerce can look farther back for a
-	// user entry, but this runner appends a user entry with every reply.
+	// Both clients cap the conversation at six entries before deriving a window.
 	c.history = c.history[max(0, len(c.history)-evalHistoryEntries):]
 }
 

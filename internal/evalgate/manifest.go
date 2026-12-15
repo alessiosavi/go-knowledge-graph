@@ -146,6 +146,9 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 			if len(turns) == 0 {
 				return add(q)
 			}
+			if _, err := ReadChainQuestionFields(raw); err != nil {
+				return fmt.Errorf("invalid question: %w", err)
+			}
 			for i, text := range turns {
 				turn := q
 				turn.ID, turn.Input = TurnID(q.ID, i+1), text
