@@ -21,6 +21,7 @@ func validVocabulary() Vocabulary {
 func invalidVocabularyCases() map[string]func(*Vocabulary) {
 	term := func(v *Vocabulary) *Term { return &v.Terms[0] }
 	reading := func(v *Vocabulary) *Reading { return &term(v).Readings[0] }
+	record := func(v *Vocabulary) *RecordCheck { return &reading(v).Records[0] }
 	cases := map[string]func(*Vocabulary){
 		"unknown_version": func(v *Vocabulary) { v.Version = 3 },
 		"no_terms":        func(v *Vocabulary) { v.Terms = nil },
@@ -74,13 +75,23 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 				reading(v).Passages = append(reading(v).Passages, other)
 			}
 		},
-		"bad_passage_id":   func(v *Vocabulary) { reading(v).Passages[0].ID = strings.Repeat("a", 32) + "-cx" },
-		"short_sha256":     func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("0", 63) },
-		"nonhex_sha256":    func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("g", 64) },
-		"uppercase_sha256": func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("A", 64) },
-		"unsafe_label":     func(v *Vocabulary) { reading(v).Label = "sample\nreading" },
-		"unsafe_note":      func(v *Vocabulary) { reading(v).OtherTypeNote = "sample [[note" },
-		"unsafe_query":     func(v *Vocabulary) { reading(v).ProductQuery = "sample `query" },
+		"bad_passage_id":           func(v *Vocabulary) { reading(v).Passages[0].ID = strings.Repeat("a", 32) + "-cx" },
+		"short_sha256":             func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("0", 63) },
+		"nonhex_sha256":            func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("g", 64) },
+		"uppercase_sha256":         func(v *Vocabulary) { reading(v).Passages[0].SHA256 = strings.Repeat("A", 64) },
+		"unsafe_label":             func(v *Vocabulary) { reading(v).Label = "sample\nreading" },
+		"unsafe_note":              func(v *Vocabulary) { reading(v).OtherTypeNote = "sample [[note" },
+		"unsafe_query":             func(v *Vocabulary) { reading(v).ProductQuery = "sample `query" },
+		"blank_record_product_id":  func(v *Vocabulary) { record(v).ProductID = " " },
+		"bare_record_product_id":   func(v *Vocabulary) { record(v).ProductID = "sample" },
+		"short_record_graph_id":    func(v *Vocabulary) { record(v).ProductID = strings.Repeat("a", 31) },
+		"nonhex_record_graph_id":   func(v *Vocabulary) { record(v).ProductID = strings.Repeat("g", 32) },
+		"bad_record_store_prefix":  func(v *Vocabulary) { record(v).ProductID = "bad/store:sample" },
+		"unsafe_record_product_id": func(v *Vocabulary) { record(v).ProductID = "catalogue.invalid:sample\nother" },
+		"blank_record_text_key":    func(v *Vocabulary) { record(v).TextKey = " " },
+		"unsafe_record_text_key":   func(v *Vocabulary) { record(v).TextKey = "sample\nproperty" },
+		"blank_record_text_value":  func(v *Vocabulary) { record(v).TextValue = " " },
+		"unsafe_record_text_value": func(v *Vocabulary) { record(v).TextValue = "sample ]] value" },
 	}
 	for name, token := range map[string]string{
 		"left_guillemet": "«", "right_guillemet": "»", "opening_marker": "[[", "closing_marker": "]]",
@@ -103,6 +114,13 @@ func TestValidateVocabulary(t *testing.T) {
 			}
 		})
 	}
+	t.Run("record_graph_id", func(t *testing.T) {
+		v := validVocabulary()
+		v.Terms[0].Readings[0].Records[0].ProductID = strings.Repeat("a1", 16)
+		if err := Validate(v); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("limits_and_optional_fields", func(t *testing.T) {
 		v := validVocabulary()
 		term := &v.Terms[0]

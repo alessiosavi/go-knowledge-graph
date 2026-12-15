@@ -9,11 +9,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/domain"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 var (
-	passageID = regexp.MustCompile(`^[0-9a-f]{32}-c[0-9]+$`)
-	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	passageID      = regexp.MustCompile(`^[0-9a-f]{32}-c[0-9]+$`)
+	sha256Hex      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	graphProductID = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 )
 
 // Validate checks the version, evidence references, and bounds on curated text.
@@ -171,6 +173,11 @@ func validateRecord(record RecordCheck) error {
 	} {
 		if err := validateText(field.name, field.value, 0); err != nil {
 			return err
+		}
+	}
+	if !graphProductID.MatchString(record.ProductID) {
+		if _, err := productobs.ImportIdentityPrefix(record.ProductID); err != nil {
+			return fmt.Errorf("product_id must be a 32-hex graph id or a store-prefixed source identity")
 		}
 	}
 	return nil
