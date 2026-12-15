@@ -2310,7 +2310,8 @@ Pause scheduled and manual writes for the whole run, including any
 interruption. Fence document ingestion, reprocessing, repairs and deletes,
 and product imports, pushes, wipes and release activation. Let active jobs
 drain before starting. Take the box operations lock to exclude deploys.
-The runner probes the live loopback service at start, resume and end.
+The runner probes the live loopback service at start, when resuming
+evaluations, and at the end of a live run.
 It records document counts and store release watermarks. The document
 endpoint caps each listing at 1,000, so the write fence remains necessary.
 
@@ -2341,9 +2342,10 @@ values. The runner selects the journald file using the box logging mode.
 
 Optionally pass `--vocabulary "$VOCABULARY"`. The runner stages the file by
 SHA-256 and mounts it read-only at `<vocabulary-dir>/<domain>.json` in the
-candidate container. An empty or unset `GKG_VOCABULARY_DIR` uses
-`/etc/gkg/data/vocabulary` in the gate container. Set the directory
-explicitly in the target env to enable vocabulary in the deployed service.
+candidate container. An unset `GKG_VOCABULARY_DIR` uses the gkg default
+`/etc/gkg/data/vocabulary`. An explicitly empty value refuses a run with
+staged vocabulary. A non-empty value sets the mount directory. The
+candidate keeps the directory value from the rendered Compose environment.
 Check the SHA-256 of the installed file against the PASS report before
 restarting a deployment that uses it.
 
@@ -2352,13 +2354,17 @@ an interruption, keep the write fence and repeat the command with the
 same inputs and `--resume <run-id>` in place of any `--run-id`. A
 relaunch uses the same invocation ID, keeps the complete output prefix
 and records discarded trailing bytes. Setup can rebuild the candidate
-image before the first launch. If the run finalized before publication,
-`--resume` can publish its report without launching another invocation.
-The runner checks both arms' read-only config source trees when resuming
-evaluations and before launches. Receipts bind the byte length and SHA-256
-of the ledger prefix seen at completion. Legacy receipts without this
-evidence require a fresh authorized run. A changed config tree, missing
-successful ledger close, rolled-back prefix, ledger stop, ambiguous
+image before the first launch. If the run stopped or finalized before
+publication, `--resume` can publish its report without launching another
+invocation. A saved terminal stop can publish `INCOMPLETE` from recorded
+evidence alone. The runner checks both arms' read-only config source trees
+when resuming evaluations and before launches. Each saved exit status binds the
+byte length and SHA-256 of the arm ledger prefix and retains its allotment.
+Receipts carry the same prefix. A saved exit from an older runner can use
+its receipt as evidence if the receipt pins the ledger prefix. A missing
+checkpoint and a missing or unpinned receipt require a fresh authorized
+run. A changed config tree, missing successful ledger close, rolled-back
+prefix, ledger stop, ambiguous
 interruption or exhausted retry budget ends the run as `INCOMPLETE`.
 After the run ends, read both reports under
 `/var/lib/gkg-gate/reports/<run-id>/`. Use the offline commands below for

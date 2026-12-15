@@ -158,8 +158,34 @@ ledger_summary() {
   ' "$ledger"
 }
 
-receipt_ledger_problem() {
-  local check_close=$1 receipt fields arm invocation status bytes hash ledger actual summary pinned
+ledger_bytes() { wc -c <"$1" | tr -d '[:space:]'; }
+
+read_ledger_prefix() {
+  local ledger=$1 bytes=$2 hash=$3 snapshot=$4
+  [[ $bytes =~ ^[1-9][0-9]*$ && $hash =~ ^[0-9a-f]{64}$ ]] &&
+    head -c "$bytes" "$ledger" >"$snapshot" &&
+    [[ $(ledger_bytes "$snapshot") == "$bytes" && $(digest "$snapshot") == "$hash" ]]
+}
+
+ledger_problem() {
+  local check_close=$1 snapshot_arm=${2:-} receipt fields arm invocation status bytes hash ledger summary pinned
+  local prefix="$work/ledger-prefix" checkpoints
+  local -A ledgers=([base]="$run/ledgers/base.jsonl" [candidate]="$run/ledgers/candidate.jsonl")
+  if [[ -n $snapshot_arm ]]; then ledgers[$snapshot_arm]="$work/admission-ledger"; fi
+  checkpoints=$(jq -r '.attempts[] | select(.exit_status!=null) |
+    if (.arm=="base" or .arm=="candidate") and (.invocation_id|type=="string") then
+      [.arm,.invocation_id,(.ledger_prefix_bytes // "-"),(.ledger_prefix_sha256 // "-")] | @tsv
+    else error("invalid attempt identity") end' "$record") || { printf 'invalid_ledger\n'; return; }
+  while IFS=$'\t' read -r arm invocation bytes hash; do
+    [[ -n $arm ]] || continue
+    # Older completed attempts can still prove their commitment with a receipt.
+    if [[ $bytes == - && $hash == - && -f $run/receipts/$invocation.json ]]; then continue; fi
+    if ! read_ledger_prefix "${ledgers[$arm]}" "$bytes" "$hash" "$prefix"; then
+      printf 'ledger_rollback\n'
+      return
+    fi
+  done <<<"$checkpoints"
+
   for receipt in "$run"/receipts/*.json; do
     [[ -e $receipt ]] || continue
     fields=$(jq -er '
@@ -168,15 +194,14 @@ receipt_ledger_problem() {
       [.arm,.invocation_id,.exit_status,(.ledger_prefix_bytes // "-"),(.ledger_prefix_sha256 // "-")] | @tsv
     ' "$receipt") || { printf 'invalid_ledger\n'; return; }
     IFS=$'\t' read -r arm invocation status bytes hash <<<"$fields"
-    ledger="$run/ledgers/$arm.jsonl"
+    ledger=${ledgers[$arm]}
     pinned=no
     if [[ $bytes =~ ^[1-9][0-9]*$ && $hash =~ ^[0-9a-f]{64}$ ]]; then
-      if ! head -c "$bytes" "$ledger" >"$work/ledger-prefix" || ! actual=$(digest "$work/ledger-prefix") ||
-        [[ $actual != "$hash" ]]; then
+      if ! read_ledger_prefix "$ledger" "$bytes" "$hash" "$prefix"; then
         printf 'ledger_rollback\n'
         return
       fi
-      ledger="$work/ledger-prefix"
+      ledger=$prefix
       pinned=yes
     fi
     if [[ $check_close == yes && $status == 0 ]]; then

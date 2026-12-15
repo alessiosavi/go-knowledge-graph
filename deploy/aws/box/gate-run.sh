@@ -92,7 +92,7 @@ publish() {
   mkdir -p -- "$gate_root/reports"
   [[ ! -e $published ]] || fail 'run report already published'
   local stage result problem
-  problem=$(receipt_ledger_problem yes)
+  problem=$(ledger_problem yes)
   if [[ -n $problem ]]; then
     update_run --arg error "$problem" '.terminal_failure=$error'
   fi
@@ -117,6 +117,12 @@ if [[ -n $resume ]]; then
     .version==1 and .run_id==$id and .candidate_sha==$sha and .authorized_cap==$cap and
     .manifest_sha256==$manifest and .budget_sha256==$budget
   ' "$record" >/dev/null || fail 'resume identity or input digest mismatch'
+  if jq -e '.terminal_failure != null' "$record" >/dev/null; then
+    # The recorded stop is enough to publish INCOMPLETE without a live probe.
+    if jq -e '.finalized | not' "$record" >/dev/null; then update_run '.finalized=true'; fi
+    publish
+    exit 0
+  fi
   vocab_hash=$(jq -r --arg domain "$domain" '.vocabulary[$domain] // ""' "$record")
 else
   vocab_hash=
@@ -151,10 +157,6 @@ if [[ -n $resume ]] && jq -e '.finalized' "$record" >/dev/null; then
   publish
   exit 0
 fi
-if [[ -n $resume ]]; then
-  jq -e '.terminal_failure == null' "$record" >/dev/null || fail 'terminal run cannot resume'
-fi
-
 # The live Compose project is found without loading its dotenv file.
 docker ps --filter label=com.docker.compose.service=gkg --format '{{.ID}}' >"$work/live"
 mapfile -t live <"$work/live"
@@ -218,7 +220,7 @@ finish() {
 }
 
 if [[ -n $resume ]]; then
-  problem=$(receipt_ledger_problem yes)
+  problem=$(ledger_problem yes)
   if [[ -n $problem ]]; then finish "$problem"; fi
 fi
 evidence=$(collect_probe "$phase") || finish probe_failed
@@ -244,16 +246,15 @@ compose_hash=$(jq -ceS '.services.gkg | objects' "$work/compose.json" | sha256su
 vocab_parent=
 if [[ -n $vocab_hash ]]; then
   vocab_parent=$(jq -er '
-    .services.gkg.environment.GKG_VOCABULARY_DIR |
-    if .==null or .=="" then "/etc/gkg/data/vocabulary" else . end |
+    .services.gkg.environment |
+    if has("GKG_VOCABULARY_DIR") then .GKG_VOCABULARY_DIR else "/etc/gkg/data/vocabulary" end |
     select(type=="string" and startswith("/") and (test("[\u0000-\u001f\",]")|not)) |
     if .=="/" then . else sub("/$";"") |
       select(split("/")[1:] | all(.[]; .!="" and .!="." and .!="..")) end
   ' "$work/compose.json") || finish invalid_vocabulary_directory
   vocab_dest="${vocab_parent%/}/$domain.json"
 fi
-jq -e --arg dir "$vocab_parent" '.services.gkg.environment | select(type=="object") |
-  if $dir=="" then . else .GKG_VOCABULARY_DIR=$dir end |
+jq -e '.services.gkg.environment | select(type=="object") |
   to_entries | map(select(.value!=null) | .key+"="+(.value|tostring))' "$work/compose.json" |
   encode_env "$work/candidate.env" || finish candidate_env_invalid
 candidate_env_hash=$(digest "$work/candidate.env")
@@ -297,17 +298,27 @@ else
 fi
 write_ledgers || finish invalid_ledger
 
+record_attempt_exit() {
+  local status=$1 snapshot=$2 bytes hash
+  if ! cp -- "$run/ledgers/$arm.jsonl" "$snapshot" || [[ ! -s $snapshot ]]; then
+    if [[ $status == 4 ]]; then finish ledger_stop; fi
+    finish invalid_ledger
+  fi
+  bytes=$(ledger_bytes "$snapshot")
+  hash=$(digest "$snapshot")
+  update_run --arg id "$invocation" --argjson status "$status" --argjson bytes "$bytes" --arg hash "$hash" '
+    (.attempts[] | select(.invocation_id==$id)) +=
+      {exit_status:$status,ledger_prefix_bytes:$bytes,ledger_prefix_sha256:$hash}'
+}
+
 record_receipt() {
-  local status=$1 item=$2 summary=$3 snapshot=$4 ended output_hash rows bytes hash
+  local status=$1 item=$2 summary=$3 ended output_hash rows
   ended=$(now)
   output_hash=$(digest "$output")
   rows=$(wc -l <"$output" | tr -d '[:space:]')
-  bytes=$(wc -c <"$snapshot" | tr -d '[:space:]')
-  hash=$(digest "$snapshot")
   jq -n --argjson item "$item" --argjson status "$status" --arg end "$ended" \
     --arg run "$run_id" --arg git "$git_sha" --arg image "$image" --arg env "$env_hash" \
     --arg config "$config_hash" --arg binds "$binds_hash" --arg vocab "$arm_vocab" --arg budget "$budget_hash" \
-    --argjson ledger_prefix_bytes "$bytes" --arg ledger_prefix_sha256 "$hash" \
     --arg output "$output_hash" --argjson rows "$rows" --argjson ledger "$summary" '
     $item | {version:1,run_id:$run,arm,set,repeat,attempt,invocation_id,history_profile,started_at,
       ended_at:$end,exit_status:$status,rows_written:$rows,truncated_bytes,
@@ -315,7 +326,7 @@ record_receipt() {
       config_bind_sha256:$binds,
       vocabulary_sha256:$vocab,budget_sha256:$budget,questions_sha256,output_sha256:$output,
       ledger:("ledgers/"+.arm+".jsonl"),settled_usd:$ledger.settled,
-      $ledger_prefix_bytes,$ledger_prefix_sha256}
+      ledger_prefix_bytes,ledger_prefix_sha256}
   ' >"$run/.receipt"
   mv -- "$run/.receipt" "$receipt"
 }
@@ -354,14 +365,13 @@ launch_attempt() {
   if [[ $status == 125 ]]; then
     finish ambiguous_interruption
   fi
-  update_run --arg id "$invocation" --argjson status "$status" \
-    '(.attempts[]|select(.invocation_id==$id)).exit_status=$status'
+  record_attempt_exit "$status" "$snapshot"
 }
 
 run_slot() {
   local arm=$1 set=$2 profile=$3 questions_sha=$4 repeat=$5 attempt=1
   local git_sha image env_hash config_hash binds_hash arm_vocab item summary status allotment resumed container
-  local invocation output receipt problem snapshot="$work/receipt-ledger"
+  local invocation output receipt problem fields bytes hash snapshot="$work/receipt-ledger"
   if [[ $arm == base ]]; then
     git_sha=$base_sha image=$base_image env_hash=$base_env_hash config_hash=
     binds_hash=$base_binds_hash arm_vocab=
@@ -379,9 +389,11 @@ run_slot() {
       resumed=no
       item=$(jq -c --arg id "$invocation" '[.attempts[]|select(.invocation_id==$id)] | first // null' "$record")
       if [[ $item == null ]]; then
-        problem=$(receipt_ledger_problem no)
+        # Verify and account from the same ledger bytes before granting a new allotment.
+        cp -- "$run/ledgers/$arm.jsonl" "$work/admission-ledger" || finish invalid_ledger
+        problem=$(ledger_problem no "$arm")
         if [[ -n $problem ]]; then finish "$problem"; fi
-        summary=$(ledger_summary "$arm" "$invocation") || finish invalid_ledger
+        summary=$(ledger_summary "$arm" "$invocation" "$work/admission-ledger") || finish invalid_ledger
         allotment=$(next_allotment "$arm" "$(jq -r '.committed' <<<"$summary")")
         if [[ $allotment == 0 ]]; then
           if ((attempt>1)); then finish budget_exhausted_by_failed_attempt; fi
@@ -404,9 +416,10 @@ run_slot() {
             status=$(docker inspect "$container" | jq -er '.[0].State |
               if .Status=="exited" then .ExitCode else empty end') ||
               fail 'interrupted invocation container has yet to exit'
-            update_run --arg id "$invocation" --argjson status "$status" \
-              '(.attempts[]|select(.invocation_id==$id)).exit_status=$status'
+            record_attempt_exit "$status" "$snapshot"
           else
+            problem=$(ledger_problem no)
+            if [[ -n $problem ]]; then finish "$problem"; fi
             summary=$(ledger_summary "$arm" "$invocation") || finish ambiguous_interruption
             jq -e '.closed' <<<"$summary" >/dev/null || finish ambiguous_interruption
             resumed=yes
@@ -417,21 +430,19 @@ run_slot() {
         launch_attempt "$allotment" "$resumed"
       fi
       item=$(jq -ce --arg id "$invocation" '.attempts[]|select(.invocation_id==$id)' "$record")
-      status=$(jq -er '.exit_status' <<<"$item")
-      # Use the same ledger bytes for accounting, closure and receipt evidence.
-      if ! cp -- "$run/ledgers/$arm.jsonl" "$snapshot" || [[ ! -s $snapshot ]]; then
-        if [[ $status == 4 ]]; then finish ledger_stop; fi
-        finish invalid_ledger
-      fi
+      fields=$(jq -er '[.exit_status,.ledger_prefix_bytes,.ledger_prefix_sha256] | @tsv' <<<"$item")
+      IFS=$'\t' read -r status bytes hash <<<"$fields"
+      # Use the checkpointed bytes for accounting, closure and receipt evidence.
+      read_ledger_prefix "$run/ledgers/$arm.jsonl" "$bytes" "$hash" "$snapshot" || finish ledger_rollback
       if ! summary=$(ledger_summary "$arm" "$invocation" "$snapshot"); then
-        if [[ $status != 0 ]]; then record_receipt "$status" "$item" '{"settled":null}' "$snapshot"; fi
+        if [[ $status != 0 ]]; then record_receipt "$status" "$item" '{"settled":null}'; fi
         if [[ $status == 4 ]]; then finish ledger_stop; fi
         finish invalid_ledger
       fi
       if [[ $status == 0 ]] && ! jq -e '.closed' <<<"$summary" >/dev/null; then
         finish invalid_ledger
       fi
-      record_receipt "$status" "$item" "$summary" "$snapshot"
+      record_receipt "$status" "$item" "$summary"
       docker rm "$invocation" >/dev/null || true
     fi
     case "$status" in
