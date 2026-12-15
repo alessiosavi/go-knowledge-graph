@@ -49,7 +49,12 @@ func (s *termStepStore) Passage(ctx context.Context, scope Scope, id string) (vo
 	if !ok || scope != (Scope{Domain: answerTestDomain, Store: "shop.example"}) {
 		return vocabulary.Passage{}, vocabulary.ErrPassageNotFound
 	}
-	return vocabulary.Passage{ID: id, DocumentID: s.docs[id].DocumentID, Text: []byte(p), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(p)))}, nil
+	doc := s.docs[id]
+	return vocabulary.Passage{
+		ID: id, DocumentID: doc.DocumentID, Text: []byte(p), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(p))),
+		DocumentTitle: doc.Title, Source: doc.Source, SourceKind: doc.SourceKind,
+		DocumentDate: doc.DocumentDate, DocumentDateSource: doc.DocumentDateSource,
+	}, nil
 }
 
 func (*termStepStore) RecordText(context.Context, Scope, string, string) (string, bool, error) {
@@ -377,23 +382,35 @@ func TestTermFailureAndNoProduct(t *testing.T) {
 }
 
 func TestTermProviderExpiryUsesResponseError(t *testing.T) {
-	s, stub, sim, startup := newTermStepServer(t)
-	s.SetVocabulary(startup)
-	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req chatRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Messages[0].Content, "can mean") {
-			t.Errorf("provider did not receive term prompt: %v", err)
-		}
-		<-r.Context().Done()
-	}))
-	defer model.Close()
-	stub.srv.Close()
-	s.llm.baseURL = model.URL
-	s.llm.http.Timeout = 100 * time.Millisecond
-	expectAnswerHTTP(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}),
-		http.StatusGatewayTimeout, "agent_timeout", "")
-	if sim.cardReads != 0 {
-		t.Fatalf("provider expiry reached hydration: %d reads", sim.cardReads)
+	for _, tc := range []struct {
+		name, rule string
+		timeout    time.Duration
+		cardReads  int
+	}{
+		{"ask", "can mean", 15 * time.Second, 1},
+		{"retrieval_failed", "the catalogue and the store documents could not be checked now", 3500 * time.Millisecond, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, stub, sim, startup := newTermStepServer(t)
+			s.SetVocabulary(startup)
+			s.timeout = tc.timeout
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req chatRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) == 0 || !strings.Contains(req.Messages[0].Content, tc.rule) {
+					t.Errorf("provider did not receive term prompt: %v", err)
+				}
+				<-r.Context().Done()
+			}))
+			defer model.Close()
+			stub.srv.Close()
+			s.llm.baseURL = model.URL
+			s.llm.http.Timeout = 100 * time.Millisecond
+			expectAnswerHTTP(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}),
+				http.StatusGatewayTimeout, "agent_timeout", "")
+			if sim.cardReads != tc.cardReads || sim.documentReads != 0 {
+				t.Fatalf("projection reads: cards=%d (want %d) documents=%d (want 0)", sim.cardReads, tc.cardReads, sim.documentReads)
+			}
+		})
 	}
 }
 

@@ -378,15 +378,6 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}
-		if answer.term != nil && answer.term.outcome == TermRetrievalFailed {
-			// Leave the reply budget to the model after term retrieval fails.
-			reply, err := s.runTurn(ctx, responsesPrompt.finalRequest(turn), events.stream)
-			if err != nil {
-				return AskResponse{}, err
-			}
-			logFinalToolRefusals(ctx, reply.ToolCalls)
-			return loopResponse(ctx, answer, reply, transcript.evidence, 0), nil
-		}
 	}
 
 	steps := 0

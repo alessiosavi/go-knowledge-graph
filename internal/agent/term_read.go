@@ -62,6 +62,10 @@ type TermEvidence struct {
 // chosen reading's passages and eligible product payloads are returned on a
 // resolved turn.
 func ReadTerm(ctx context.Context, r TermReader, scope Scope, d vocabulary.Decision, current string, budget time.Duration) (TermEvidence, Outcome, error) {
+	return readTerm(ctx, r, scope, d, current, budget, nil)
+}
+
+func readTerm(ctx context.Context, r TermReader, scope Scope, d vocabulary.Decision, current string, budget time.Duration, readAskProjection func(context.Context) error) (TermEvidence, Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return TermEvidence{}, TermRetrievalFailed, err
 	}
@@ -74,6 +78,11 @@ func ReadTerm(ctx context.Context, r TermReader, scope Scope, d vocabulary.Decis
 	readCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	evidence, outcome, err := readAppliedTerm(readCtx, r, scope, d, current)
+	if err == nil && outcome == vocabulary.Ask && readAskProjection != nil && readCtx.Err() == nil {
+		if err = readAskProjection(readCtx); err != nil {
+			evidence, outcome = TermEvidence{}, TermRetrievalFailed
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return TermEvidence{}, TermRetrievalFailed, err
 	}

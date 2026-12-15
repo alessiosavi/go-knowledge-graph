@@ -139,11 +139,8 @@ func (s *Server) executeHTTPAnswer(w http.ResponseWriter, ctx context.Context, r
 		return answerHTTPResult{}, err
 	}
 	result := answerHTTPResult{scope: requestScope(ctx).Domains, context: turnContext, seen: run.Seen}
-	if response != nil && turnContext != nil {
-		result.requested = turnContext.ProductIDs
-	}
-	if state != nil && len(state.requested) != 0 {
-		result.requested = slices.Concat(state.requested, result.requested)
+	if response != nil {
+		result.requested = responseRequestedProducts(state, turnContext)
 	}
 	resolve := resolveMarks
 	if response != nil {
@@ -220,6 +217,8 @@ func (s *Server) hydrateAnswer(w http.ResponseWriter, ctx context.Context, domai
 	case run.term != nil && run.term.outcome == TermRetrievalFailed:
 		// The domain binding has already been authorized for this request.
 		cards.AsOf.Stores = []graph.StoreWatermark{{Store: run.term.store}}
+	case run.term != nil && run.term.outcome == vocabulary.Ask:
+		cards, docs = run.term.askCards, run.term.askDocs
 	default:
 		productIDs := slices.Concat(marks.Products, marks.Alternatives)
 		if len(marks.Products) != 0 || capture {

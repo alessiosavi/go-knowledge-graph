@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
@@ -19,6 +20,8 @@ type termTurn struct {
 	store    string
 	reading  *vocabulary.Reading
 	passages chunkread.Result
+	askCards graph.ProductCards
+	askDocs  map[string]graph.ChunkDocument
 	// An open counts when its complete result was part of the request that
 	// produced the final reply.
 	openAt          map[string]int
@@ -56,12 +59,22 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 	budget := TermBudget(remaining, deadline, reserve)
 	evidence := TermEvidence{Reason: "term_budget_exhausted"}
 	outcome := TermRetrievalFailed
+	var askCards graph.ProductCards
 	if budget > 0 {
 		reader, err := s.TermReader()
 		if err != nil {
 			evidence.Reason = "term_reader_unavailable"
 		} else {
-			evidence, outcome, err = ReadTerm(ctx, reader, active.Scope, d, question, budget)
+			evidence, outcome, err = readTerm(ctx, reader, active.Scope, d, question, budget, func(readCtx context.Context) error {
+				// Preserve the watermark and any aliases this saved turn records.
+				var requested []string
+				if c := answer.responses.conversation; c != nil && c.save {
+					requested = responseRequestedProducts(c, answer.conversation)
+				}
+				cards, err := s.store.ProductCards(readCtx, domain, requested, 0)
+				askCards = cards
+				return err
+			})
 			if err != nil {
 				evidence.Reason = "term_read_failed"
 				if errors.Is(err, context.DeadlineExceeded) {
@@ -82,7 +95,16 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 		return nil
 	}
 
-	term := &termTurn{outcome: outcome, store: active.Scope.Store, reading: d.Reading}
+	term := &termTurn{outcome: outcome, store: active.Scope.Store, reading: d.Reading, askCards: askCards}
+	if outcome == vocabulary.Ask {
+		term.askDocs = make(map[string]graph.ChunkDocument, len(evidence.Passages))
+		for _, p := range evidence.Passages {
+			term.askDocs[p.ID] = graph.ChunkDocument{
+				DocumentID: p.DocumentID, Title: p.DocumentTitle, Source: p.Source, SourceKind: p.SourceKind, Domain: domain,
+				DocumentDate: p.DocumentDate, DocumentDateSource: p.DocumentDateSource,
+			}
+		}
+	}
 	round, err := term.evidenceRound(evidence)
 	if err != nil {
 		return err
@@ -94,8 +116,14 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 	// Both shapes and any later model rounds use the same estimate, even
 	// if an unrelated response updates calibration while this turn runs.
 	candidate.termInputBytes = s.responseInputBytes()
-	final := applied.finalRequest(candidate)
-	for _, shape := range []chatRequest{candidate, final} {
+	shapes := []chatRequest{applied.finalRequest(candidate)}
+	if outcome == TermRetrievalFailed {
+		// The fallback goes directly to the shared tools-less final turn.
+		candidate.Tools, candidate.ToolChoice = nil, ""
+	} else {
+		shapes = append(shapes, candidate)
+	}
+	for _, shape := range shapes {
 		if err := s.responsePreflight(shape); err != nil {
 			if errors.Is(err, errResponseTokenBudget) {
 				log.Outcome, log.Reason = string(vocabulary.None), "term_evidence_too_large"
