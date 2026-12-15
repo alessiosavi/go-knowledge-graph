@@ -9,11 +9,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/domain"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
 var (
-	passageID = regexp.MustCompile(`^[0-9a-f]{32}-c[0-9]+$`)
-	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	passageID      = regexp.MustCompile(`^[0-9a-f]{32}-c[0-9]+$`)
+	sha256Hex      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	graphProductID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 // Validate checks the version, evidence references, and bounds on curated text.
@@ -48,7 +50,7 @@ func validateTerm(term Term, terms, readings map[string]bool) error {
 	if len(term.Phrases) == 0 {
 		return fmt.Errorf("phrases must contain at least one entry")
 	}
-	if err := validateTexts("phrases", term.Phrases, 40); err != nil {
+	if err := validateFoldedTexts("phrases", term.Phrases, 40); err != nil {
 		return err
 	}
 	if len(term.Readings) < 1 || len(term.Readings) > 4 {
@@ -60,46 +62,25 @@ func validateTerm(term Term, terms, readings map[string]bool) error {
 		}
 	}
 	if len(term.Readings) > 1 {
-		return validateSelectors(term.Readings)
+		return validateSelectors(&term)
 	}
 	return nil
 }
 
-func validateSelectors(readings []Reading) error {
-	selectors := make([][]string, len(readings))
-	for i, reading := range readings {
-		selectors[i] = slices.Concat(reading.PickPhrases, reading.OtherTypePhrases)
-		for j, phrase := range selectors[i] {
-			selectors[i][j] = Fold(phrase)
+func validateSelectors(term *Term) error {
+	// A bare term mention establishes the context for a selector-only reply.
+	priorMention := []string{Fold(term.Phrases[0])}
+	for i := range term.Readings {
+		reading := &term.Readings[i]
+		resolvesReading := func(phrase string) bool {
+			return term.match(Fold(phrase), priorMention).Reading == reading
 		}
-	}
-	for i := range selectors {
-		if !hasUniqueSelector(selectors, i) {
-			return fmt.Errorf("readings[%d] must have a pick phrase or other-type phrase unique across readings", i)
+		if !slices.ContainsFunc(reading.PickPhrases, resolvesReading) &&
+			!slices.ContainsFunc(reading.OtherTypePhrases, resolvesReading) {
+			return fmt.Errorf("readings[%d] must have a pick phrase or other-type phrase that resolves it on its own", i)
 		}
 	}
 	return nil
-}
-
-func hasUniqueSelector(selectors [][]string, reading int) bool {
-candidate:
-	for _, phrase := range selectors[reading] {
-		if phrase == "" {
-			continue
-		}
-		for i, others := range selectors {
-			if i == reading {
-				continue
-			}
-			for _, other := range others {
-				if other != "" && (strings.HasPrefix(phrase, other) || strings.HasPrefix(other, phrase)) {
-					continue candidate
-				}
-			}
-		}
-		return true
-	}
-	return false
 }
 
 func validateReading(r Reading, ids map[string]bool) error {
@@ -151,7 +132,7 @@ func validateReading(r Reading, ids map[string]bool) error {
 		{"product_type_any", r.ProductTypeAny, 0},
 		{"require_any", r.RequireAny, 0},
 	} {
-		if err := validateTexts(field.name, field.values, field.max); err != nil {
+		if err := validateFoldedTexts(field.name, field.values, field.max); err != nil {
 			return err
 		}
 	}
@@ -173,6 +154,11 @@ func validateRecord(record RecordCheck) error {
 			return err
 		}
 	}
+	if !graphProductID.MatchString(record.ProductID) {
+		if _, err := productobs.ImportIdentityPrefix(record.ProductID); err != nil {
+			return fmt.Errorf("product_id must be a lowercase 32-hex graph id or a store-prefixed source identity")
+		}
+	}
 	return nil
 }
 
@@ -187,10 +173,13 @@ func validateID(id string, seen map[string]bool) error {
 	return nil
 }
 
-func validateTexts(field string, values []string, maxChars int) error {
+func validateFoldedTexts(field string, values []string, maxChars int) error {
 	for i, value := range values {
 		if err := validateText(field, value, maxChars); err != nil {
 			return fmt.Errorf("entry %d: %w", i, err)
+		}
+		if Fold(value) == "" {
+			return fmt.Errorf("%s entry %d must be nonempty after folding", field, i)
 		}
 	}
 	return nil
