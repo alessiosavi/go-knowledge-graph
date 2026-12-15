@@ -301,7 +301,8 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		return fail(err)
 	}
 	defer transport.CloseIdleConnections()
-	options = append(options, agent.WithEvalTransport(transport, ledger.Check))
+	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary.Dir, st, st)
+	options = append(options, agent.WithEvalTransport(transport, ledger.Check), agent.WithEvalVocabulary(vocab))
 	newServer := func() *agent.Server { return agent.NewEvalServer(cfg, st, emb, options...) }
 	var plain *agent.Server
 	enc := json.NewEncoder(out)

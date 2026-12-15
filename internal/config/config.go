@@ -38,9 +38,15 @@ type Config struct {
 	Facts        FactsConfig       `yaml:"facts"`
 	Domain       DomainConfig      `yaml:"domain"`
 	Agent        AgentConfig       `yaml:"agent"`
+	Vocabulary   VocabularyConfig  `yaml:"vocabulary"`
 	Ingest       IngestConfig      `yaml:"ingest"`
 	Labels       LabelsConfig      `yaml:"labels"`
 	Limits       LimitsConfig      `yaml:"limits"`
+}
+
+// VocabularyConfig locates the private per-domain vocabulary files.
+type VocabularyConfig struct {
+	Dir string `yaml:"dir"`
 }
 
 // MemgraphConfig points at the Memgraph instance.
@@ -371,8 +377,9 @@ func (c LimitsConfig) ReadTimeout() time.Duration {
 
 func defaults() Config {
 	return Config{
-		Memgraph: MemgraphConfig{URI: "bolt://localhost:7687"},
-		Server:   ServerConfig{Addr: ":8080"},
+		Memgraph:   MemgraphConfig{URI: "bolt://localhost:7687"},
+		Server:     ServerConfig{Addr: ":8080"},
+		Vocabulary: VocabularyConfig{Dir: "/etc/gkg/data/vocabulary"},
 		Extractor: ExtractorConfig{
 			Mode:    "sidecar",
 			OpenAI:  OpenAIConfig{BaseURL: "https://api.openai.com/v1", Model: "deepseek-v4.1-flash"},

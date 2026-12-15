@@ -178,6 +178,7 @@ type Server struct {
 	metrics          *obs.Metrics
 	conversations    conversation.ConversationStore
 	deprecatedRoutes *deprecatedRouteRecorder
+	vocabulary       VocabularyStartup
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search

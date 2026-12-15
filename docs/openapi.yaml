@@ -1716,6 +1716,7 @@ paths:
         are no recorded calls. If the read fails, the response still returns
         200 with deprecated_routes set to null and deprecated_routes_error
         set to unavailable.
+        vocabulary reports the startup status and digest of each staged file.
       responses:
         "200":
           description: Agent, streaming and generation capabilities for the configured model
@@ -3462,11 +3463,36 @@ components:
           items: { type: string }
     AgentStatus:
       type: object
-      required: [enabled, answer, stream, generation, deprecated_routes]
+      required: [enabled, answer, stream, generation, deprecated_routes, vocabulary]
       properties:
         enabled: { type: boolean }
         answer: { type: boolean, description: Both the agent and structured answers are enabled. }
         stream: { type: boolean }
+        vocabulary:
+          type: object
+          required: [state, domains]
+          properties:
+            state:
+              type: string
+              enum: ['on', 'off', error]
+              description: On when any domain has active terms. With no active domains, error indicates a load or binding error and off indicates a dormant vocabulary.
+            domains:
+              type: array
+              items:
+                type: object
+                required: [domain, state, digest, disabled]
+                properties:
+                  domain: { type: string }
+                  state: { type: string, enum: ['on', 'off', error] }
+                  digest: { type: string, description: Lowercase SHA-256 of the file bytes. Empty when the file could not be read. }
+                  disabled:
+                    type: array
+                    items:
+                      type: object
+                      required: [term, reason]
+                      properties:
+                        term: { type: string }
+                        reason: { type: string, enum: [stale_passage, missing_passage, record_mismatch] }
         deprecated_routes:
           type: object
           nullable: true

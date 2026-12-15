@@ -60,6 +60,11 @@ func WithEvalStore(store graphStore) EvalOption {
 	return func(s *Server) { s.store = store }
 }
 
+// WithEvalVocabulary shares the startup snapshot across eval servers in a run.
+func WithEvalVocabulary(startup VocabularyStartup) EvalOption {
+	return func(s *Server) { s.SetVocabulary(startup) }
+}
+
 // WithEvalTransport meters provider attempts and checks for a ledger stop
 // before the agent turns a refused send into a retry or fallback. Redirects
 // are disabled so a provider cannot send a request outside the metered host.

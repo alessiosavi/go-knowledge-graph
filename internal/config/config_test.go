@@ -1144,3 +1144,27 @@ func TestAgentStateConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestVocabularyDirConfig(t *testing.T) {
+	const key = "GKG_VOCABULARY_DIR"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Vocabulary.Dir; got != "/etc/gkg/data/vocabulary" {
+		t.Fatalf("default vocabulary dir = %q", got)
+	}
+	const want = "/example/vocabulary"
+	t.Setenv(key, want)
+	cfg, err = config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Vocabulary.Dir != want {
+		t.Fatalf("configured vocabulary dir = %q, want %q", cfg.Vocabulary.Dir, want)
+	}
+}
