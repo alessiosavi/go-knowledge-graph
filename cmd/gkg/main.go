@@ -93,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runProducts(args[1:], stdout, stderr)
 	case "domain":
 		return runDomain(args[1:], stdout, stderr)
+	case "vocabulary":
+		return runVocabulary(args[1:], stdout, stderr)
 	case "judge":
 		return runJudge(args[1:], stdout, stderr)
 	case "quality":
@@ -951,6 +953,8 @@ commands:
   products unbind S
   eval-retrieval [validate|compare|names]  validate gold, measure retrieval, or compare arms
   domain    list, inspect, evaluate and administer domains through serve
+  vocabulary check --file F --domain D [--replacement-document ID]...
+      verify staged vocabulary evidence and preview catalogue results read-only
   judge     backfill or audit facts, evaluate judge v2, or run the paired judge eval
   quality   report read-only graph quality metrics and optional private hygiene samples
   fold rebuild [-exceptions FILE | -clear-exceptions]  rebuild advisory entity folds

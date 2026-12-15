@@ -20,13 +20,18 @@ var errVocabularyFileTooLarge = errors.New("vocabulary file exceeds 256 KiB")
 type FileSource string
 
 func (s FileSource) Load(ctx context.Context, slug string) (Vocabulary, []byte, error) {
+	return LoadFile(ctx, filepath.Join(string(s), slug+".json"), slug)
+}
+
+// LoadFile reads an explicitly staged vocabulary using the startup loader's
+// size limit and validation. It returns the original bytes for fingerprinting.
+func LoadFile(ctx context.Context, path, slug string) (Vocabulary, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return Vocabulary{}, nil, err
 	}
 	if !domain.ValidDomain(slug) {
 		return Vocabulary{}, nil, fmt.Errorf("invalid vocabulary domain")
 	}
-	path := filepath.Join(string(s), slug+".json")
 	info, err := os.Stat(path)
 	if err != nil {
 		return Vocabulary{}, nil, err

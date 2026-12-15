@@ -45,11 +45,15 @@ type evidenceSession struct {
 	documentStatus string
 	bindings       *[]string
 	afterPassage   func()
+	query          func(string, map[string]any) []*neo4j.Record
 }
 
 func (s evidenceSession) Close(context.Context) error { return nil }
 
 func (s evidenceSession) Run(_ context.Context, query string, p map[string]any, _ ...func(*neo4j.TransactionConfig)) (neo4j.Result, error) {
+	if s.query != nil {
+		return chunkPageResult{records: s.query(query, p)}, nil
+	}
 	bindings := []string{vocabularyStore}
 	if s.bindings != nil {
 		bindings = *s.bindings
@@ -122,6 +126,67 @@ func (s evidenceSession) Run(_ context.Context, query string, p map[string]any, 
 		}
 	}
 	return chunkPageResult{records: []*neo4j.Record{{Keys: []string{"text"}, Values: []any{vocabularyText}}}}, nil
+}
+
+func TestVocabularyReplacementPassagesReadOnly(t *testing.T) {
+	const oldID = "11111111111111111111111111111111"
+	const newID = "22222222222222222222222222222222"
+	const outsideID = "33333333333333333333333333333333"
+	const text = " \nreplacement passage\n "
+	scope := vocabulary.Scope{Domain: vocabularyDomain, Store: vocabularyStore}
+	for _, tc := range []struct {
+		name        string
+		passageID   string
+		explicitIDs []string
+		wantErr     string
+	}{
+		{name: "same identity", passageID: oldID + "-c3"},
+		{name: "explicit", explicitIDs: []string{newID}},
+		{name: "outside domain", explicitIDs: []string{newID, outsideID}, wantErr: outsideID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			store := &Store{driver: evidenceDriver{session: evidenceSession{t: t, query: func(query string, params map[string]any) []*neo4j.Record {
+				reads++
+				for _, clause := range []string{"CREATE", "MERGE", "SET", "DELETE"} {
+					if slices.Contains(strings.Fields(query), clause) {
+						t.Fatalf("write clause %s in %s", clause, query)
+					}
+				}
+				for _, clause := range []string{"binding_count = 1 AND bound_store = $store", "d.domain = $domain", "d.status = $done", "c.domain = $domain", "c.doc_id = d.id"} {
+					if !strings.Contains(query, clause) {
+						t.Fatalf("missing scoped filter %q in %s", clause, query)
+					}
+				}
+				if params["domain"] != scope.Domain || params["store"] != scope.Store || params["done"] != string(StatusDone) {
+					t.Fatalf("scope parameters: %v", params)
+				}
+				if tc.passageID != "" && (params["original"] != oldID ||
+					!strings.Contains(query, "original.domain = $domain") ||
+					!strings.Contains(query, "source_kind: original.source_kind, source: original.source")) {
+					t.Fatalf("missing scoped source identity lookup: %s (%v)", query, params)
+				}
+				if len(tc.explicitIDs) > 0 && !slices.Equal(params["ids"].([]string), tc.explicitIDs) {
+					t.Fatalf("explicit document IDs: %v", params)
+				}
+				return []*neo4j.Record{{Keys: []string{"document", "id", "text"}, Values: []any{newID, ChunkID(newID, 0), text}}}
+			}}}}
+			got, err := store.VocabularyReplacementPassages(t.Context(), scope, tc.passageID, tc.explicitIDs)
+			if reads != 1 {
+				t.Fatalf("reads=%d, want one scoped read", reads)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(got) != 0 {
+					t.Fatalf("outside document: got %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0].ID != ChunkID(newID, 0) || string(got[0].Text) != text ||
+				got[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
+				t.Fatalf("passages=%+v, err=%v", got, err)
+			}
+		})
+	}
 }
 
 func TestVocabularyPassageReadsRawScopedText(t *testing.T) {

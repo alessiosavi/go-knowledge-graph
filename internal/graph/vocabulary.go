@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
@@ -39,7 +40,11 @@ RETURN c.id AS id, c.seq AS seq, c.text AS text, d.id AS doc_id, d.title AS titl
 	if len(rows) == 0 {
 		return vocabulary.Passage{}, vocabulary.ErrPassageNotFound
 	}
-	text, isNull, err := neo4j.GetRecordValue[string](rows[0], "text")
+	return vocabularyPassageFromRow(rows[0])
+}
+
+func vocabularyPassageFromRow(row *neo4j.Record) (vocabulary.Passage, error) {
+	text, isNull, err := neo4j.GetRecordValue[string](row, "text")
 	if err != nil {
 		return vocabulary.Passage{}, vocabularyReadError("passage", err)
 	}
@@ -47,13 +52,64 @@ RETURN c.id AS id, c.seq AS seq, c.text AS text, d.id AS doc_id, d.title AS titl
 		return vocabulary.Passage{}, vocabulary.ErrPassageNotFound
 	}
 	raw := []byte(text)
-	doc := recordChunkDocument(rows[0])
+	doc := recordChunkDocument(row)
 	return vocabulary.Passage{
-		ID: getString(rows[0], "id"), DocumentID: doc.DocumentID, Seq: getInt(rows[0], "seq"),
+		ID: getString(row, "id"), DocumentID: doc.DocumentID, Seq: getInt(row, "seq"),
 		Text: raw, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)),
 		DocumentTitle: doc.Title, Source: doc.Source, SourceKind: doc.SourceKind,
 		DocumentDate: doc.DocumentDate, DocumentDateSource: doc.DocumentDateSource,
 	}, nil
+}
+
+// VocabularyReplacementPassages reads current chunks from explicit documents
+// or from the original passage owner's source identity. The owner document ID
+// is recoverable from the passage ID even after supersede removed its chunks.
+func (s *Store) VocabularyReplacementPassages(ctx context.Context, scope vocabulary.Scope, passageID string, documentIDs []string) ([]vocabulary.Passage, error) {
+	if !ValidDomain(scope.Domain) || scope.Store == "" {
+		return nil, vocabulary.ErrScopeUnavailable
+	}
+	params := map[string]any{"domain": scope.Domain, "store": scope.Store, "done": string(StatusDone)}
+	var documents string
+	if len(documentIDs) != 0 {
+		documents = `
+UNWIND $ids AS document_id
+MATCH (d:Document {id:document_id})`
+		params["ids"] = documentIDs
+	} else {
+		documents = `
+MATCH (original:Document {id:$original})
+WHERE original.domain = $domain
+MATCH (d:Document {source_kind: original.source_kind, source: original.source})`
+		params["original"], _, _ = strings.Cut(passageID, "-c")
+	}
+	rows, err := s.runRead(ctx, vocabularySingleStore+documents+`
+WHERE d.domain = $domain AND d.status = $done
+OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:Chunk)
+WHERE c.domain = $domain AND c.doc_id = d.id AND c.text IS NOT NULL
+RETURN d.id AS document, c.id AS id, c.text AS text
+ORDER BY document, c.seq, id`, params)
+	if err != nil {
+		return nil, vocabularyReadError("replacement passages", err)
+	}
+	seen := make(map[string]bool, len(documentIDs))
+	var passages []vocabulary.Passage
+	for _, row := range rows {
+		seen[getString(row, "document")] = true
+		if getString(row, "id") == "" {
+			continue
+		}
+		passage, err := vocabularyPassageFromRow(row)
+		if err != nil {
+			return nil, err
+		}
+		passages = append(passages, passage)
+	}
+	for _, id := range documentIDs {
+		if !seen[id] {
+			return nil, fmt.Errorf("replacement document %q is not ready in the requested domain", id)
+		}
+	}
+	return passages, nil
 }
 
 // RecordText reads a canonical Product's own attribute using its graph ID or
