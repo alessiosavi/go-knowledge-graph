@@ -424,27 +424,40 @@ func decodeArgs(raw json.RawMessage, dst any) error {
 	return nil
 }
 
+type searchArgs struct {
+	dateWindowArgs
+	Query string `json:"query"`
+	Kind  string `json:"kind"`
+	Limit int    `json:"limit"`
+}
+
 func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, error) {
-	var args struct {
-		dateWindowArgs
-		Query string `json:"query"`
-		Kind  string `json:"kind"`
-		Limit int    `json:"limit"`
-	}
+	var args searchArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
+	if args.Kind == "" {
+		args.Kind = "auto"
+	}
+	out, err := s.searchHits(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if args.Kind == "auto" || args.Kind == "product" || answerMode(ctx) != nil {
+		return fitSearchHits(out)
+	}
+	return out, nil
+}
+
+func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, error) {
 	if args.Query == "" {
-		return nil, argerr.New("query is required")
+		return searchOut{}, argerr.New("query is required")
 	}
 	kind := args.Kind
-	if kind == "" {
-		kind = "auto"
-	}
 	switch kind {
 	case "entity", "chunk", "auto", "product":
 	default:
-		return nil, argerr.Errorf("kind %q not in entity|chunk|auto|product", kind)
+		return searchOut{}, argerr.Errorf("kind %q not in entity|chunk|auto|product", kind)
 	}
 	limit := args.Limit
 	if limit <= 0 {
@@ -455,17 +468,17 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	}
 	window, err := graph.ParseDateWindow(args.Since, args.Until)
 	if err != nil {
-		return nil, err
+		return searchOut{}, err
 	}
 	scope := requestScope(ctx)
 	domain := scope.Root
 	productLimit := 0
 	if kind == "product" {
 		if strings.TrimSpace(args.Query) == "" {
-			return nil, argerr.New("search: empty query")
+			return searchOut{}, argerr.New("search: empty query")
 		}
 		if domain != "" && !graph.ValidDomain(domain) {
-			return nil, argerr.Errorf("search: invalid domain slug %q", domain)
+			return searchOut{}, argerr.Errorf("search: invalid domain slug %q", domain)
 		}
 		productLimit = limit
 	} else if kind == "auto" {
@@ -494,7 +507,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		}
 		regular, err = search.Query(ctx, s.store, emb, args.Query, kind, limit, evalSearchOptions(ctx, opts)...)
 		if err != nil {
-			return nil, err
+			return searchOut{}, err
 		}
 	}
 	out := searchOut{Hits: make([]searchHitOut, 0, limit)}
@@ -523,7 +536,7 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return searchOut{}, err
 		}
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
@@ -542,9 +555,6 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: &h.Score, Snippet: &h.Snippet, DocumentID: h.DocID, Domain: &h.Domain,
 			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
 		})
-	}
-	if kind == "auto" || kind == "product" || answerMode(ctx) != nil {
-		return fitSearchHits(out)
 	}
 	return out, nil
 }

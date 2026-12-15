@@ -57,6 +57,9 @@ type Passage struct {
 // ErrPassageNotFound covers absent passages and passages outside the scope.
 var ErrPassageNotFound = errors.New("vocabulary passage not found")
 
+// ErrScopeUnavailable marks a missing or changed single-store binding.
+var ErrScopeUnavailable = errors.New("vocabulary single-store scope unavailable")
+
 // EvidenceChecker reads exact stored evidence within a single-store domain.
 // Passage returns the raw bytes and their SHA-256. RecordText returns the
 // stored text for the exact key on the canonical owner, with found=false if

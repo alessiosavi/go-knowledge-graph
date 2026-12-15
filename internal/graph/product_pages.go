@@ -227,52 +227,59 @@ func (s *Store) loadProductPageChunks(ctx context.Context, pages []ProductPage) 
 	if len(pages) == 0 {
 		return nil
 	}
+	return s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
+		return txLoadProductPageChunks(ctx, tx, pages)
+	})
+}
+
+func txLoadProductPageChunks(ctx context.Context, tx neo4j.ManagedTransaction, pages []ProductPage) error {
+	if len(pages) == 0 {
+		return nil
+	}
 	ids := make([]string, len(pages))
 	for i, page := range pages {
 		ids[i] = page.ID
 	}
-	return s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		rows, err := tx.Run(ctx, productPageChunksQuery, map[string]any{"ids": ids})
-		if err != nil {
-			return err
+	rows, err := tx.Run(ctx, productPageChunksQuery, map[string]any{"ids": ids})
+	if err != nil {
+		return err
+	}
+	type chunkOrder struct {
+		id  string
+		seq int
+	}
+	type pageChunks struct {
+		count int
+		first []chunkOrder
+	}
+	byID := make(map[string]*pageChunks, len(pages))
+	for _, id := range ids {
+		byID[id] = &pageChunks{}
+	}
+	for rows.Next(ctx) {
+		row := rows.Record()
+		chunks := byID[getString(row, "id")]
+		chunks.count++
+		if id := getString(row, "chunk_id"); id != "" {
+			chunks.first = append(chunks.first, chunkOrder{id: id, seq: getInt(row, "seq")})
+			slices.SortFunc(chunks.first, func(a, b chunkOrder) int {
+				return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.id, b.id))
+			})
+			chunks.first = chunks.first[:min(len(chunks.first), productPageChunkLimit)]
 		}
-		type chunkOrder struct {
-			id  string
-			seq int
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range pages {
+		chunks := byID[pages[i].ID]
+		pages[i].ChunkCount = chunks.count
+		pages[i].ChunkIDs = pages[i].ChunkIDs[:0]
+		for _, chunk := range chunks.first {
+			pages[i].ChunkIDs = append(pages[i].ChunkIDs, chunk.id)
 		}
-		type pageChunks struct {
-			count int
-			first []chunkOrder
-		}
-		byID := make(map[string]*pageChunks, len(pages))
-		for _, id := range ids {
-			byID[id] = &pageChunks{}
-		}
-		for rows.Next(ctx) {
-			row := rows.Record()
-			chunks := byID[getString(row, "id")]
-			chunks.count++
-			if id := getString(row, "chunk_id"); id != "" {
-				chunks.first = append(chunks.first, chunkOrder{id: id, seq: getInt(row, "seq")})
-				slices.SortFunc(chunks.first, func(a, b chunkOrder) int {
-					return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.id, b.id))
-				})
-				chunks.first = chunks.first[:min(len(chunks.first), productPageChunkLimit)]
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for i := range pages {
-			chunks := byID[pages[i].ID]
-			pages[i].ChunkCount = chunks.count
-			pages[i].ChunkIDs = pages[i].ChunkIDs[:0]
-			for _, chunk := range chunks.first {
-				pages[i].ChunkIDs = append(pages[i].ChunkIDs, chunk.id)
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 type ProductPagesReport struct {

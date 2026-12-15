@@ -13,7 +13,7 @@ func validVocabulary() Vocabulary {
 			OtherTypePhrases: []string{"other sample"}, OtherTypeNote: "Sample note",
 			Passages:     []PassageRef{{ID: strings.Repeat("a", 32) + "-c0", SHA256: testDigest("source text")}},
 			Records:      []RecordCheck{{ProductID: "catalogue.invalid:sample", TextKey: "sample_property", TextValue: "sample value"}},
-			ProductQuery: "sample query", ProductTypeAny: []string{"sample type"}, RequireAny: []string{"sample-token"},
+			ProductQuery: "sample query", ProductTypeAny: []string{"sample type"}, RequireAny: []string{"sample"},
 		}},
 	}}}
 }
@@ -72,6 +72,10 @@ func invalidVocabularyCases() map[string]func(*Vocabulary) {
 		"no_required_tokens":        func(v *Vocabulary) { reading(v).RequireAny = nil },
 		"blank_token":               func(v *Vocabulary) { reading(v).RequireAny[0] = " " },
 		"folded_empty_token":        func(v *Vocabulary) { reading(v).RequireAny[0] = "---" },
+		"hyphenated_token":          func(v *Vocabulary) { reading(v).RequireAny[0] = "1-5" },
+		"leading_dotted_token":      func(v *Vocabulary) { reading(v).RequireAny[0] = ".25" },
+		"trailing_colon_token":      func(v *Vocabulary) { reading(v).RequireAny[0] = "a:" },
+		"other_token_punctuation":   func(v *Vocabulary) { reading(v).RequireAny[0] = "a/b" },
 		"no_passages":               func(v *Vocabulary) { reading(v).Passages = nil },
 		"too_many_passages": func(v *Vocabulary) {
 			for i := 1; i < 3; i++ {
