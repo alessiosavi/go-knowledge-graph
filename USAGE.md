@@ -2329,6 +2329,103 @@ ask runs can continue in their original format without `--snapshot`.
 The version 2 settings projection requires fresh output files and run IDs
 for older snapshot-bound runs.
 
+### Run a frozen answer gate on the box
+
+Stage a v1 manifest and its pinned files under `/var/lib/gkg-gate/<domain>/`.
+Use an operator-private directory. Stage the target Compose env file and
+the candidate commit in the box checkout. Both images need `gkg eval-agent`
+with Responses and `--history-profile`. Each manifest set can select
+`"history_profile": "webui"` or `"history_profile": "commerce"`. The
+default is `commerce`. Use a scorer built from main.
+
+Pause scheduled and manual writes for the whole run, including any
+interruption. Fence document ingestion, reprocessing, repairs and deletes,
+and product imports, pushes, wipes and release activation. Let active jobs
+drain before starting. Take the box operations lock to exclude deploys.
+The runner probes the live loopback service at start, when resuming
+evaluations, and at the end of a live run.
+It records document counts and store release watermarks. The document
+endpoint caps each listing at 1,000, so the write fence remains necessary.
+
+Have the owner approve the run cap, target env and a non-secret budget file
+containing `base` and `candidate` objects. Each object supplies
+`model`, `price_in_per_mtok`, `price_out_per_mtok`, `max_prompt_tokens`,
+`output_ceiling_tokens`, `ceiling_source` and `embedding_usd`. Prices are
+USD per million tokens, and `embedding_usd` is the estimate to reserve for
+query embeddings for one invocation. Supply the actual model's prices and
+ceilings. Each arm gets half the cap. An unclosed allotment counts as
+committed when deciding whether a new invocation can start.
+
+```sh
+flock /run/gkg-ops.lock /opt/gkg/deploy/aws/box/gate-run.sh \
+  --candidate "$CANDIDATE_SHA" --candidate-env "$TARGET_ENV" \
+  --manifest "$MANIFEST" --budget "$BUDGET" --cap "$APPROVED_CAP" \
+  --scorer "$SCORER"
+```
+
+By default the runner chooses a fresh run ID and prints it before probing.
+For an approved cap above
+$4.00, choose a new ID with `--run-id` and have the owner stage
+`/var/lib/gkg-gate/overrides/cap-<run-id>.txt` before launch. The runner
+builds `gkg-gate:<sha>` and launches base then candidate on the live
+Compose network for each set and repeat. If the deployment uses the light
+file or an extra Compose file, supply the same `LIGHT` and `COMPOSE_EXTRA`
+values. The runner selects the journald file using the box logging mode.
+
+Optionally pass `--vocabulary "$VOCABULARY"`. The runner stages the file by
+SHA-256 and mounts it read-only at `<vocabulary-dir>/<domain>.json` in the
+candidate container. An unset `GKG_VOCABULARY_DIR` uses the gkg default
+`/etc/gkg/data/vocabulary`. An explicitly empty value refuses a run with
+staged vocabulary. A non-empty value sets the mount directory. The
+candidate keeps the directory value from the rendered Compose environment.
+Check the SHA-256 of the installed file against the PASS report before
+restarting a deployment that uses it.
+
+Private run artifacts live under `/var/lib/gkg-gate/runs/<run-id>/`. After
+an interruption, keep the write fence and repeat the command with the
+same inputs and `--resume <run-id>` in place of any `--run-id`. A
+relaunch uses the same invocation ID, keeps the complete output prefix
+and records discarded trailing bytes. Setup can rebuild the candidate
+image before the first launch. If the run stopped or finalized before
+publication, `--resume` can publish its report without launching another
+invocation. A saved terminal stop can publish `INCOMPLETE` from recorded
+evidence alone. The runner checks both arms' read-only config source trees
+when resuming evaluations and before launches. Each saved exit status binds the
+byte length and SHA-256 of the arm ledger prefix and retains its allotment.
+Receipts carry the same prefix. A saved exit from an older runner can use
+its receipt as evidence if the receipt pins the ledger prefix. A missing
+checkpoint and a missing or unpinned receipt require a fresh authorized
+run. An attempt that exits without its own ledger allotment, for example
+when eval-agent fails before opening the ledger, ends the run as
+`INCOMPLETE` (`attempt_ledger_missing`) without a retry. A changed config
+tree, missing successful ledger close, rolled-back prefix, ledger stop,
+ambiguous interruption or exhausted retry budget also ends the run as
+`INCOMPLETE`.
+After the run ends, read both reports under
+`/var/lib/gkg-gate/reports/<run-id>/`. Use the offline commands below for
+labelling and re-scoring. The deploy procedure requires a `PASS` report
+for the candidate SHA and rendered target configuration.
+
+From the candidate checkout at the deploy path, run this Bash command
+with the same target env, Compose project, logging mode and optional Make
+settings as `make up` or `make up-cached`. Compare the first field with
+`meta.candidate.rendered_config_sha256` in `report.json`.
+
+```bash
+set -o pipefail
+make --no-print-directory -f Makefile -f - gate-compose-config \
+  "ENV_FILE=$TARGET_ENV" "PROJECT=$COMPOSE_PROJECT" "LIGHT=${LIGHT:-0}" \
+  "COMPOSE_EXTRA=${COMPOSE_EXTRA:-}" "LOGGING_MODE_FILE=${LOGGING_MODE_FILE:-/opt/gkg/logging.mode}" \
+  <<'MAKE' | jq -ceS '.services.gkg | objects' | sha256sum
+gate-compose-config:
+	@$(COMPOSE) config --format json
+MAKE
+```
+
+The digest covers the sorted JSON for the rendered `gkg` service.
+`bindings.config_bind_sha256` in `run.json` and `config_bind_sha256` in
+each receipt identify the read-only config trees used for that arm.
+
 ### Score a frozen answer gate offline
 
 ```sh
