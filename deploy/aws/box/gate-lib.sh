@@ -167,10 +167,22 @@ read_ledger_prefix() {
     [[ $(ledger_bytes "$snapshot") == "$bytes" && $(digest "$snapshot") == "$hash" ]]
 }
 
+attempt_allotment_problem() {
+  local invocation=$1 prefix=$2 status=0
+  jq -ne --arg id "$invocation" 'any(inputs | objects; .kind=="allot" and .run_id==$id)' "$prefix" >/dev/null ||
+    status=$?
+  case "$status" in
+    0) ;;
+    1) printf 'attempt_ledger_missing\n' ;;
+    *) printf 'invalid_ledger\n' ;;
+  esac
+}
+
 ledger_problem() {
   local check_close=$1 snapshot_arm=${2:-} receipt fields arm invocation status bytes hash ledger summary pinned
-  local prefix="$work/ledger-prefix" checkpoints
+  local prefix="$work/ledger-prefix" checkpoints problem
   local -A ledgers=([base]="$run/ledgers/base.jsonl" [candidate]="$run/ledgers/candidate.jsonl")
+  local -A legacy_arms=()
   if [[ -n $snapshot_arm ]]; then ledgers[$snapshot_arm]="$work/admission-ledger"; fi
   checkpoints=$(jq -r '.attempts[] | select(.exit_status!=null) |
     if (.arm=="base" or .arm=="candidate") and (.invocation_id|type=="string") then
@@ -179,11 +191,17 @@ ledger_problem() {
   while IFS=$'\t' read -r arm invocation bytes hash; do
     [[ -n $arm ]] || continue
     # Older completed attempts can still prove their commitment with a receipt.
-    if [[ $bytes == - && $hash == - && -f $run/receipts/$invocation.json ]]; then continue; fi
+    receipt="$run/receipts/$invocation.json"
+    if [[ $bytes == - && $hash == - && -f $receipt ]]; then
+      legacy_arms[$receipt]=$arm
+      continue
+    fi
     if ! read_ledger_prefix "${ledgers[$arm]}" "$bytes" "$hash" "$prefix"; then
       printf 'ledger_rollback\n'
       return
     fi
+    problem=$(attempt_allotment_problem "$invocation" "$prefix")
+    if [[ -n $problem ]]; then printf '%s\n' "$problem"; return; fi
   done <<<"$checkpoints"
 
   for receipt in "$run"/receipts/*.json; do
@@ -203,6 +221,14 @@ ledger_problem() {
       fi
       ledger=$prefix
       pinned=yes
+      if [[ -n ${legacy_arms[$receipt]:-} ]]; then
+        if [[ $arm != "${legacy_arms[$receipt]}" || $receipt != "$run/receipts/$invocation.json" ]]; then
+          printf 'invalid_ledger\n'
+          return
+        fi
+        problem=$(attempt_allotment_problem "$invocation" "$prefix")
+        if [[ -n $problem ]]; then printf '%s\n' "$problem"; return; fi
+      fi
     fi
     if [[ $check_close == yes && $status == 0 ]]; then
       if ! summary=$(ledger_summary "$arm" "$invocation" "$ledger") || ! jq -e '.closed' <<<"$summary" >/dev/null; then

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 )
 
 const gateFixtureSecret = "synthetic-secret-never-in-argv"
+const gateRunnerIOFailure = "gkg-gate: runner I/O or command failure at line "
 
 func TestMain(m *testing.M) {
 	if child, ok := os.LookupEnv("GKG_GATE_TEST_CHILD"); ok {
@@ -183,7 +185,8 @@ func TestGateRunRefusesNonIdleAndOverCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateRunnerFixture(t, false)
 			out, err := f.invoke(t, tc.mode, tc.cap)
-			if err == nil || !strings.Contains(out, tc.message) || len(f.launches(t)) != 0 {
+			if err == nil || !strings.Contains(out, tc.message) || strings.Contains(out, gateRunnerIOFailure) ||
+				len(f.launches(t)) != 0 {
 				t.Fatalf("runner = %q, %v, launches = %v", out, err, f.launches(t))
 			}
 		})
@@ -271,27 +274,30 @@ func TestGateRunTerminalFailure(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newGateRunnerFixture(t, false)
-			_, err := f.invoke(t, tc.mode, "4")
+			out, err := f.invoke(t, tc.mode, "4")
 			run := f.runDir(t)
 			if tc.mode == "unclosed-crash" {
 				if err == nil {
 					t.Fatal("expected interruption")
 				}
-				f.invoke(t, "", "4", "--resume", filepath.Base(run))
+				out, err = f.invoke(t, "", "4", "--resume", filepath.Base(run))
 			}
-			if got := f.launches(t); len(got) != 1 {
-				t.Fatalf("launches after failure: %v", got)
-			}
-			var record evalgate.RunRecord
-			if raw := gateFixtureRead(t, filepath.Join(run, "run.json")); json.Unmarshal([]byte(raw), &record) != nil ||
-				!record.Finalized || record.TerminalFailure == nil || *record.TerminalFailure != tc.failure {
-				t.Fatalf("run record = %s", raw)
-			}
-			f.report(t, "INCOMPLETE")
-			if out, err := f.invoke(t, "", "4", "--resume", filepath.Base(run)); err == nil {
+			f.stopped(t, out, err, tc.failure, 1)
+			if out, err := f.invoke(t, "", "4", "--resume", filepath.Base(run)); err == nil ||
+				strings.Contains(out, gateRunnerIOFailure) {
 				t.Fatalf("resumed terminal run: %s", out)
 			}
 		})
+	}
+}
+
+func TestGateRunReportsUnguardedFunctionFailure(t *testing.T) {
+	f := newGateRunnerFixture(t, false)
+	out, err := f.invoke(t, "fail-run-record", "4", "--run-id", "fixture")
+	status, ok := err.(*exec.ExitError)
+	diagnostic := regexp.MustCompile("(?m)^" + regexp.QuoteMeta(gateRunnerIOFailure) + "[0-9]+$")
+	if !ok || status.ExitCode() != 1 || len(diagnostic.FindAllString(out, -1)) != 1 {
+		t.Fatalf("runner = %q, %v, want exit 1 and one I/O diagnostic", out, err)
 	}
 }
 
@@ -305,6 +311,66 @@ func TestGateRunRetriesKnownFailureWithNewInvocation(t *testing.T) {
 		t.Fatalf("retry launches = %v", got)
 	}
 	f.report(t, "NEEDS-LABELS")
+}
+
+func TestGateRunStopsWhenAttemptAllotmentMissing(t *testing.T) {
+	for _, mode := range []string{"truncate-attempt-ledger", "pre-open-failure", "crash-after-missing-attempt-exit"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGateRunnerFixture(t, false)
+			out, err := f.invoke(t, mode, "4", "--run-id", "fixture")
+			run := f.runDir(t)
+			attempt := "fixture-base-normal-1-1"
+			receipt := filepath.Join(run, "receipts", attempt+".json")
+			if mode == "crash-after-missing-attempt-exit" {
+				if err == nil || len(f.launches(t)) != 1 {
+					t.Fatalf("expected interruption after first exit checkpoint, got %q, %v, launches = %v", out, err, f.launches(t))
+				}
+				pin := exec.Command("jq", "-e", `.terminal_failure == null and (.finalized|not) and
+					(.attempts | length == 1 and .[0].invocation_id == "fixture-base-normal-1-1" and .[0].exit_status == 2 and
+					 .[0].ledger_prefix_bytes > 0 and (.[0].ledger_prefix_sha256 | length == 64))`, filepath.Join(run, "run.json"))
+				if raw, err := pin.CombinedOutput(); err != nil {
+					t.Fatalf("expected saved exit checkpoint before stop, got %s (%v)", raw, err)
+				}
+				if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+					t.Fatalf("expected interruption before receipt, got %v", err)
+				}
+				out, err = f.invoke(t, "", "4", "--resume", "fixture")
+			}
+			f.stopped(t, out, err, "attempt_ledger_missing", 1)
+			if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+				t.Fatalf("unexpected receipt for missing allotment: %v", err)
+			}
+		})
+	}
+
+	t.Run("legacy-receipt", func(t *testing.T) {
+		f := newGateRunnerFixture(t, false)
+		if out, err := f.invoke(t, "crash-after-receipt", "4", "--run-id", "fixture"); err == nil {
+			t.Fatalf("expected interruption, got %q", out)
+		}
+		run := f.runDir(t)
+		ledger := gateFixtureRead(t, filepath.Join(run, "ledgers", "base.jsonl"))
+		genesis := strings.SplitAfterN(ledger, "\n", 2)[0]
+		// The receipt pins the genesis only. The live tail still contains the allotment.
+		receipt := filepath.Join(run, "receipts", "fixture-base-normal-1-1.json")
+		legacy := exec.Command("jq", "--argjson", "bytes", fmt.Sprint(len(genesis)), "--arg", "hash",
+			fmt.Sprintf("%x", sha256.Sum256([]byte(genesis))),
+			".exit_status=2 | .ledger_prefix_bytes=$bytes | .ledger_prefix_sha256=$hash", receipt)
+		raw, err := legacy.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateFixtureWrite(t, receipt, string(raw), 0600)
+		record := filepath.Join(run, "run.json")
+		raw, err = exec.Command("jq",
+			".attempts[0].exit_status=2 | del(.attempts[0].ledger_prefix_bytes,.attempts[0].ledger_prefix_sha256)", record).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateFixtureWrite(t, record, string(raw), 0600)
+		out, err := f.invoke(t, "", "4", "--resume", "fixture")
+		f.stopped(t, out, err, "attempt_ledger_missing", 1)
+	})
 }
 
 func TestGateRunRefusesChangedDigest(t *testing.T) {
@@ -332,15 +398,19 @@ func TestGateRunRefusesChangedDigest(t *testing.T) {
 				}
 				out, err = f.invoke(t, "", "4", "--resume", filepath.Base(f.runDir(t)))
 			}
-			if err == nil || !strings.Contains(out, "digest") || len(f.launches(t)) != 1 {
+			if err == nil || !strings.Contains(out, "digest") || strings.Contains(out, gateRunnerIOFailure) ||
+				len(f.launches(t)) != 1 {
 				t.Fatalf("digest refusal = %q, %v, launches = %v", out, err, f.launches(t))
 			}
 		})
 	}
 }
 
-func (f gateRunnerFixture) stopped(t *testing.T, reason string, launches int) {
+func (f gateRunnerFixture) stopped(t *testing.T, out string, err error, reason string, launches int) {
 	t.Helper()
+	if err == nil || !strings.Contains(out, "gkg-gate: "+reason+"\n") || strings.Contains(out, gateRunnerIOFailure) {
+		t.Fatalf("runner = %q, %v, launches = %v, want named stop %s", out, err, f.launches(t), reason)
+	}
 	raw := gateFixtureRead(t, filepath.Join(f.runDir(t), "run.json"))
 	var record evalgate.RunRecord
 	if err := json.Unmarshal([]byte(raw), &record); err != nil || !record.Finalized ||
@@ -363,10 +433,8 @@ func TestGateRunRejectsLedgerRollbackBeforeAdmission(t *testing.T) {
 	saved := gateFixtureRead(t, ledger)
 	receipt := gateFixtureRead(t, filepath.Join(run, "receipts", "fixture-base-normal-1-1.json"))
 	gateFixtureWrite(t, ledger, strings.SplitAfterN(saved, "\n", 2)[0], 0600)
-	if out, err := f.invoke(t, "", "4", "--resume", "fixture"); err == nil {
-		t.Fatalf("rolled-back ledger was accepted: %s", out)
-	}
-	f.stopped(t, "ledger_rollback", 1)
+	out, err := f.invoke(t, "", "4", "--resume", "fixture")
+	f.stopped(t, out, err, "ledger_rollback", 1)
 	var pin struct {
 		Bytes int    `json:"ledger_prefix_bytes"`
 		Hash  string `json:"ledger_prefix_sha256"`
@@ -420,10 +488,8 @@ func TestGateRunRejectsLedgerRollbackBeforeReceipt(t *testing.T) {
 		t.Fatalf("failed attempt status or allotment missing: %+v", last)
 	}
 	gateFixtureWrite(t, ledger, saved[:pin.Bytes], 0600)
-	if out, err := f.invoke(t, "crash-after-attempt-exit", "4", "--resume", "fixture"); err == nil {
-		t.Fatalf("rolled-back ledger was accepted: %s", out)
-	}
-	f.stopped(t, "ledger_rollback", 3)
+	out, err := f.invoke(t, "crash-after-attempt-exit", "4", "--resume", "fixture")
+	f.stopped(t, out, err, "ledger_rollback", 3)
 	if last.Bytes != len(saved) || last.Hash != fmt.Sprintf("%x", sha256.Sum256([]byte(saved))) {
 		t.Fatalf("incorrect checkpoint saved with exit status: %+v", last)
 	}
@@ -433,14 +499,12 @@ func TestGateRunRequiresClosureForSuccess(t *testing.T) {
 	t.Run("before-receipt", func(t *testing.T) {
 		f := newGateRunnerFixture(t, false)
 		f.resolveLabels(t)
-		if out, err := f.invoke(t, "unclosed-success", "4", "--run-id", "fixture"); err == nil {
-			t.Fatalf("unclosed exit zero was accepted: %s", out)
-		}
+		out, err := f.invoke(t, "unclosed-success", "4", "--run-id", "fixture")
 		path := filepath.Join(f.runDir(t), "receipts", "fixture-candidate-normal-2-1.json")
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("saved a receipt before verifying closure: %v", err)
 		}
-		f.stopped(t, "invalid_ledger", 4)
+		f.stopped(t, out, err, "invalid_ledger", 4)
 	})
 	t.Run("saved-legacy-success", func(t *testing.T) {
 		f := newGateRunnerFixture(t, false)
@@ -473,10 +537,8 @@ func TestGateRunRequiresClosureForSuccess(t *testing.T) {
 			t.Fatal("fixture ledger has no final close")
 		}
 		gateFixtureWrite(t, ledger, saved[:last+1], 0600)
-		if out, err := f.invoke(t, "", "4", "--resume", "fixture"); err == nil {
-			t.Fatalf("saved unclosed exit zero was accepted: %s", out)
-		}
-		f.stopped(t, "invalid_ledger", 1)
+		out, err := f.invoke(t, "", "4", "--resume", "fixture")
+		f.stopped(t, out, err, "invalid_ledger", 1)
 	})
 }
 
@@ -486,10 +548,7 @@ func TestGateRunUsesRenderedVocabularyDirectory(t *testing.T) {
 			f := newGateRunnerFixture(t, false)
 			out, err := f.invoke(t, mode, "4", "--vocabulary", f.vocab)
 			if mode != "absent-vocabulary" {
-				if err == nil {
-					t.Fatalf("accepted %s directory: %s", mode, out)
-				}
-				f.stopped(t, "invalid_vocabulary_directory", 0)
+				f.stopped(t, out, err, "invalid_vocabulary_directory", 0)
 				return
 			}
 			if err != nil {
@@ -508,10 +567,8 @@ func TestGateRunUsesRenderedVocabularyDirectory(t *testing.T) {
 func TestGateRunPinsConfigBinds(t *testing.T) {
 	t.Run("between-launches", func(t *testing.T) {
 		f := newGateRunnerFixture(t, false)
-		if out, err := f.invoke(t, "change-config", "4", "--run-id", "fixture"); err == nil {
-			t.Fatalf("accepted mutation between launches: %s", out)
-		}
-		f.stopped(t, "config_changed", 2)
+		out, err := f.invoke(t, "change-config", "4", "--run-id", "fixture")
+		f.stopped(t, out, err, "config_changed", 2)
 		raw := gateFixtureRead(t, filepath.Join(f.runDir(t), "run.json"))
 		var record struct {
 			Bindings struct {
@@ -538,10 +595,8 @@ func TestGateRunPinsConfigBinds(t *testing.T) {
 			t.Fatalf("expected interruption, got %q", out)
 		}
 		gateFixtureWrite(t, filepath.Join(f.root, "deploy/box-data", "fixture"), "changed\n", 0600)
-		if out, err := f.invoke(t, "", "4", "--resume", "fixture"); err == nil {
-			t.Fatalf("resumed with changed vocabulary parent source: %s", out)
-		}
-		f.stopped(t, "config_changed", 1)
+		out, err := f.invoke(t, "", "4", "--resume", "fixture")
+		f.stopped(t, out, err, "config_changed", 1)
 	})
 }
 
@@ -602,10 +657,8 @@ func TestGateRunRecoversSetupAndPublication(t *testing.T) {
 		if out, err := f.invoke(t, "crash-after-finalize", "4", "--run-id", "fixture"); err == nil {
 			t.Fatalf("expected publication interruption, got %q", out)
 		}
-		if out, err := f.invoke(t, "", "4", "--resume", "fixture"); err == nil || !strings.Contains(out, "INCOMPLETE") {
-			t.Fatalf("terminal report recovery = %q, %v", out, err)
-		}
-		f.stopped(t, "ledger_stop", 1)
+		out, err := f.invoke(t, "", "4", "--resume", "fixture")
+		f.stopped(t, out, err, "ledger_stop", 1)
 	})
 	t.Run("terminal-before-finalize", func(t *testing.T) {
 		f := newGateRunnerFixture(t, false)
@@ -618,10 +671,8 @@ func TestGateRunRecoversSetupAndPublication(t *testing.T) {
 			record.TerminalFailure == nil || *record.TerminalFailure != "ledger_stop" {
 			t.Fatalf("expected terminal stop before finalization: %s (%v)", raw, err)
 		}
-		if out, err := f.invoke(t, "no-setup", "4", "--resume", "fixture"); err == nil || !strings.Contains(out, "INCOMPLETE") {
-			t.Fatalf("terminal stop recovery = %q, %v", out, err)
-		}
-		f.stopped(t, "ledger_stop", 1)
+		out, err := f.invoke(t, "no-setup", "4", "--resume", "fixture")
+		f.stopped(t, out, err, "ledger_stop", 1)
 	})
 }
 
@@ -653,14 +704,17 @@ esac
 `
 
 const gateMoveStub = `
-/bin/mv "$@"
 last=${@: -1}
+if [[ "$GKG_GATE_TEST_MODE:$last" == fail-run-record:*/run.json ]]; then exit 1; fi
+/bin/mv "$@"
 case "$GKG_GATE_TEST_MODE:$last" in
   crash-after-receipt:*/receipts/fixture-base-normal-1-1.json|unclosed-success:*/receipts/fixture-candidate-normal-2-1.json) ;;
   crash-after-finalize:*/run.json)
     jq -e '.finalized' "$last" >/dev/null || exit 0 ;;
   crash-after-terminal-stop:*/run.json)
     jq -e '.terminal_failure=="ledger_stop" and (.finalized|not)' "$last" >/dev/null || exit 0 ;;
+  crash-after-missing-attempt-exit:*/run.json)
+    jq -e 'any(.attempts[]; .invocation_id=="fixture-base-normal-1-1" and .exit_status==2)' "$last" >/dev/null || exit 0 ;;
   crash-after-attempt-exit:*/run.json)
     [[ ! -e "$GKG_ROOT/crash.once" ]] &&
       jq -e 'any(.attempts[]; .invocation_id=="fixture-base-normal-2-1" and .exit_status==2)' "$last" >/dev/null || exit 0
@@ -763,6 +817,10 @@ row() {
 }
 first=no
 if [[ "$(wc -l <"$GKG_ROOT/launches" | tr -d ' ')" == 1 ]]; then first=yes; fi
+case "$first:$GKG_GATE_TEST_MODE" in
+  yes:pre-open-failure|yes:crash-after-missing-attempt-exit) exit 2 ;;
+  yes:truncate-attempt-ledger) initial_bytes=$(wc -c <"$ledger" | tr -d '[:space:]') ;;
+esac
 if ! grep -Fq "\"run_id\":\"$name\"" "$ledger"; then
   row allot "{\"allotment_usd\":${flags[--allotment]}}"
   if [[ "$first:$GKG_GATE_TEST_MODE" == yes:ledger-stop || "$first:$GKG_GATE_TEST_MODE" == yes:crash-after-finalize ]]; then exit 4; fi
@@ -777,6 +835,10 @@ if ! grep -Fq "\"run_id\":\"$name\"" "$ledger"; then
   fi
   row reserve '{"id":"q","attempt":1,"reserved_usd":0.02,"settled_usd":null}'
   row settle '{"id":"q","attempt":1,"reserved_usd":0.02,"settled_usd":0.01}'
+  if [[ "$first:$GKG_GATE_TEST_MODE" == yes:truncate-attempt-ledger ]]; then
+    truncate -s "$initial_bytes" -- "$ledger"
+    exit 2
+  fi
   if [[ "$first:$GKG_GATE_TEST_MODE" == yes:closed-failure ]]; then
     row close '{}'
     exit 2

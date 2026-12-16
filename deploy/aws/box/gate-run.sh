@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # jq owns its variables.
 # Box operator entry point. Keep raw Docker, curl and eval diagnostics private.
-set -euo pipefail
+set -Eeuo pipefail
 set +x
 umask 077
 export LC_ALL=C
@@ -65,7 +65,8 @@ flock -n 9 || fail 'another gate runner holds the lock'
 work=$(mktemp -d) || fail 'cannot create private working directory'
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-trap 'fail "runner I/O or command failure at line $LINENO"' ERR
+# Let the caller handle a failed command substitution through its exit status.
+trap 'if (( BASH_SUBSHELL == 0 )); then fail "runner I/O or command failure at line $LINENO"; fi' ERR
 canonical_work=$(realpath -- "$work") || fail 'cannot resolve private working directory'
 work=$canonical_work
 
@@ -434,6 +435,8 @@ run_slot() {
       IFS=$'\t' read -r status bytes hash <<<"$fields"
       # Use the checkpointed bytes for accounting, closure and receipt evidence.
       read_ledger_prefix "$run/ledgers/$arm.jsonl" "$bytes" "$hash" "$snapshot" || finish ledger_rollback
+      problem=$(attempt_allotment_problem "$invocation" "$snapshot")
+      if [[ -n $problem ]]; then finish "$problem"; fi
       if ! summary=$(ledger_summary "$arm" "$invocation" "$snapshot"); then
         if [[ $status != 0 ]]; then record_receipt "$status" "$item" '{"settled":null}'; fi
         if [[ $status == 4 ]]; then finish ledger_stop; fi

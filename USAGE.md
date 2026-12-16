@@ -2363,9 +2363,12 @@ byte length and SHA-256 of the arm ledger prefix and retains its allotment.
 Receipts carry the same prefix. A saved exit from an older runner can use
 its receipt as evidence if the receipt pins the ledger prefix. A missing
 checkpoint and a missing or unpinned receipt require a fresh authorized
-run. A changed config tree, missing successful ledger close, rolled-back
-prefix, ledger stop, ambiguous
-interruption or exhausted retry budget ends the run as `INCOMPLETE`.
+run. An attempt that exits without its own ledger allotment, for example
+when eval-agent fails before opening the ledger, ends the run as
+`INCOMPLETE` (`attempt_ledger_missing`) without a retry. A changed config
+tree, missing successful ledger close, rolled-back prefix, ledger stop,
+ambiguous interruption or exhausted retry budget also ends the run as
+`INCOMPLETE`.
 After the run ends, read both reports under
 `/var/lib/gkg-gate/reports/<run-id>/`. Use the offline commands below for
 labelling and re-scoring. The deploy procedure requires a `PASS` report
