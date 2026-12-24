@@ -217,13 +217,14 @@ type askMarkerEdit struct {
 }
 
 var (
-	// A graph or chunk ID or a prefix of one, or a product ID (host:id), as one token.
-	askIDToken = regexp.MustCompile(`(?i)^(?:[[:xdigit:]]{12}|(?:[\w-]+:)*[a-z0-9-]+(?:\.[a-z0-9-]+)+:)\S*$`)
+	// One token: a graph or chunk ID or a prefix of one, a product ID (host:id),
+	// each with or without a label before it, or a lowercase "label:value".
+	askIDToken = regexp.MustCompile(`^(?:(?i:(?:[\w-]+:)*(?:[[:xdigit:]]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+:))\S*|[a-z][a-z0-9-]*:[^\s/]\S*)$`)
 	// The signs and labels a marker may start with: "!alt:", "?", "product id:".
 	askMarkerSign = regexp.MustCompile(`(?i)^(?:!alt:|\?)\s*`)
 	askNamedID    = regexp.MustCompile(`(?i)^(?:product|chunk|passage|graph|document)[ _]id\s*:`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
-	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
+	askFieldToken = regexp.MustCompile(`^[a-z_-]*$`)
 )
 
 // unresolvedAskMarkers finds citation debris left by the structured resolver,
@@ -278,7 +279,11 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 				}
 			}
 			if len(labels) > 1 && strings.Contains(tail, "|") {
-				continue // The bar separates table cells here, not an ID and its name.
+				before := text[strings.LastIndexByte(text[:start], '\n')+1 : start]
+				after, _, _ := strings.Cut(text[edit.end:], "\n")
+				if strings.Contains(before, "|") || strings.Contains(after, "|") {
+					continue // The bar inside separates table cells, not names.
+				}
 			}
 			edit.label = strings.Join(labels, ", ")
 		default:
