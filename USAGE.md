@@ -659,10 +659,8 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 **Streaming** extends the same answer with live progress. Send
 `Accept: text/event-stream` to `POST /v1/agent/ask`. JSON is the default
 and wins equal Accept weights. If neither format is acceptable, the server
-returns HTTP 406. The negotiated route succeeds `POST /v1/agent/ask/stream`,
-which still serves SSE and links to its successor. The legacy route has been
-deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive
-days without recorded calls on every gkg box.
+returns HTTP 406. The former `POST /v1/agent/ask/stream` and
+`POST /v1/agent/answer` routes were removed in favor of negotiated Ask and Responses.
 After preflight, the server flushes an opening SSE comment and then a
 `status` event with `{"label":"Working"}`. It sends `tool` events
 when a read-only call is about to run. On success a single `delta`
@@ -686,10 +684,8 @@ curl -N -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 ```
 
 `GET /v1/agent/status` reports the capability as
-`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]},"deprecated_routes":{}}`
-for a deployment before any deprecated route calls are recorded. The
-`deprecated_routes` object shows the persisted `last_call_at` and `count`
-per legacy route. An empty `reasoning_efforts` list disables that control.
+`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]},"vocabulary":{"state":"off","domains":[]}}`.
+An empty `reasoning_efforts` list disables that control.
 With `GKG_AGENT_STREAM=false`, SSE requests still receive the same SSE events
 and the panel requests JSON. After a failed stream, submit the question again
 if you want to retry.
@@ -743,11 +739,6 @@ Enable `GKG_AGENT_ENABLED=true` and `GKG_AGENT_ANSWER_ENABLED=true` to use
 `POST /v1/agent/responses`. The structured answer flag defaults to false.
 `GET /v1/agent/status` reports `answer: true` when both flags are on.
 The endpoint returns `501` when either flag is off.
-
-`POST /v1/agent/answer` is deprecated since 2026-12-11 and sends
-`Deprecation: true` with a successor-version link to `/v1/agent/responses`.
-E4 will remove it after seven consecutive days without a recorded call
-on any gkg box.
 
 ```sh
 curl -s http://localhost:8080/v1/agent/responses -H 'Content-Type: application/json' \
@@ -883,9 +874,9 @@ to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 `max_tool_calls` can lower the total executed-tool cap
 (`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
 
-Responses shares the structured answer prompt with `/v1/agent/answer`. It adds
-reference rules when caller context or stored conversation data is present and
-caller-instruction rules when `instructions` is nonempty.
+The Responses prompt adds reference rules when caller context or stored
+conversation data is present and caller-instruction rules when `instructions`
+is nonempty.
 
 `instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
 (the default), gkg adds caller instructions after its prose defaults. With
@@ -1965,11 +1956,11 @@ the same `ask_id` and, for Responses, the attested `caller` or `direct`.
 MCP `ask` generates an ID for its agent logs.
 
 The agent emits structured INFO records with `ask_id`, `route` (`ask`,
-`ask_stream`, `answer`, `responses`, or `mcp_ask`), and `duration_ms`.
+`responses`, or `mcp_ask`), and `duration_ms`.
 
 | `msg` | Additional fields |
 |---|---|
-| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When `/answer` or `/responses` substitutes a budget notice for an oversized result, the log records that notice. |
+| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When the structured run substitutes a budget notice for an oversized result, the log records that notice. |
 | `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `completed`, `error`, `timeout`, `canceled`, or `client_write_error` when a response write or SSE flush fails). HTTP fields are `kind` (`create`, `get`, or `delete`), `http_status` (the committed status, including 200 for errors sent after SSE starts), `failure_class` (the classified failure code or empty), and `delivery` (`json` or `sse`). For MCP, the string fields in this HTTP group are empty and `http_status` is 0. `supplied_history_turns` and `replayed_turns` count caller-supplied and replayed turns, respectively. `history_sha256` hashes the decoded caller-supplied history, when present. `context_product_ids` lists accepted context product IDs. `cards` and `alternatives` list projected product IDs. `dropped_markers` counts dropped markers and `warnings` lists projection warnings. `usage` contains `prompt`, `completion`, and `total` token counts and an `estimated` flag. |
 
 `response_cap` marks calls refused after the Responses request reaches its
@@ -2289,9 +2280,7 @@ line including the newline. `--family A` is the default. Use `--family S`
 for smoke, probe or warm-up runs.
 
 Each question must set a boolean `sse`. A value of `true` exercises
-`POST /v1/agent/ask` with `Accept: text/event-stream`, the successor to
-`POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1) and due for
-removal after seven consecutive days without recorded calls on every gkg box.
+`POST /v1/agent/ask` with `Accept: text/event-stream`.
 With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
 binds its view, prompts and tool limit in the output settings hash.
 The question can also set a `domain` and override `reasoning_effort` with a value
@@ -2347,9 +2336,7 @@ uses exact scope. Use `input` for the frozen question and put overrides in
 `generation`. The evaluator removes the row `id` and forwards the remaining
 request fields for handler validation.
 For example, `{"id":"manual-17","input":"Which lamp fits?","domain":"catalog","include":["usage"]}`
-is a Responses eval row. The former `--route answer` option was retired on
-2026-12-11. Use a fresh output file and run ID for structured evals from
-before the cutover.
+is a Responses eval row.
 
 A conversation row can include a `routes` array with one `ask` or
 `responses` entry for each item in `turns`. This requires

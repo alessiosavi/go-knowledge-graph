@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,47 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestRemovedAgentRoutesReturnNotFound(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Server.APIKey = "test-key"
+	h := newAPIServer(nil, cfg, nil, nil, nil, obs.New()).Handler()
+	for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
+		t.Run(path, func(t *testing.T) {
+			for _, bearer := range []string{"", "Bearer test-key"} {
+				r := httptest.NewRequest(http.MethodPost, path, nil)
+				r.Header.Set("Authorization", bearer)
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, r)
+				unknown := httptest.NewRequest(http.MethodPost, "/v1/agent/unknown", nil)
+				unknown.Header.Set("Authorization", bearer)
+				want := httptest.NewRecorder()
+				h.ServeHTTP(want, unknown)
+				if bearer != "" && want.Code != http.StatusNotFound {
+					t.Fatalf("authenticated unknown path status=%d, want 404", want.Code)
+				}
+				if rr.Code != want.Code || rr.Body.String() != want.Body.String() {
+					t.Errorf("authenticated=%v got %d %q, want %d %q", bearer != "", rr.Code, rr.Body, want.Code, want.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentStatusOmitsRemovedRouteUsage(t *testing.T) {
+	h := newAPIServer(nil, config.Config{}, nil, nil, nil, obs.New()).Handler()
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/agent/status", nil))
+	var status map[string]json.RawMessage
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &status) != nil {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
+	}
+	for _, key := range []string{"deprecated_routes", "deprecated_routes_error"} {
+		if _, ok := status[key]; ok {
+			t.Errorf("status contains %s", key)
+		}
+	}
+}
+
 // TestOpenAPIRoutes covers the production wiring (including conditional metrics
 // and the unconditional agent mounts), not a second list of expected routes.
 func TestOpenAPIRoutes(t *testing.T) {
@@ -23,48 +65,6 @@ func TestOpenAPIRoutes(t *testing.T) {
 	_ = s.Handler()
 	if findings := openAPIRouteFindings(s.RoutePatterns(), docs.OpenAPI); len(findings) != 0 {
 		t.Fatalf("OpenAPI drift:\n%s", strings.Join(findings, "\n"))
-	}
-}
-
-func TestOpenAPILegacyAgentDeprecationHeaders(t *testing.T) {
-	type response struct {
-		Ref     string `yaml:"$ref"`
-		Headers map[string]yaml.Node
-	}
-	var spec struct {
-		Paths map[string]struct {
-			Post struct {
-				Deprecated bool
-				Responses  map[string]response
-			}
-		}
-		Components struct{ Responses map[string]response }
-	}
-	if err := yaml.Unmarshal(docs.OpenAPI, &spec); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
-		post := spec.Paths[path].Post
-		if !post.Deprecated {
-			t.Errorf("%s is missing deprecated: true", path)
-		}
-		auth, ok := post.Responses["401"]
-		if !ok {
-			t.Errorf("%s omits its 401 response", path)
-		}
-		for _, header := range []string{"Deprecation", "Link"} {
-			if _, ok := post.Responses["200"].Headers[header]; !ok {
-				t.Errorf("%s 200 omits %s", path, header)
-			}
-			if _, local := auth.Headers[header]; local {
-				t.Errorf("%s 401 lists %s", path, header)
-			}
-			if name, ok := strings.CutPrefix(auth.Ref, "#/components/responses/"); ok {
-				if _, shared := spec.Components.Responses[name].Headers[header]; shared {
-					t.Errorf("%s 401 references a response with %s", path, header)
-				}
-			}
-		}
 	}
 }
 
@@ -78,8 +78,7 @@ func TestOpenAPIAgentAuthErrors(t *testing.T) {
 	var spec struct {
 		Paths map[string]struct {
 			Post struct {
-				Deprecated bool
-				Responses  map[string]struct{ Content map[string]media }
+				Responses map[string]struct{ Content map[string]media }
 			}
 		}
 	}
@@ -87,26 +86,13 @@ func TestOpenAPIAgentAuthErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := spec.Paths["/v1/agent/ask"].Post.Responses
-	stream := spec.Paths["/v1/agent/ask/stream"].Post.Responses
-	if !spec.Paths["/v1/agent/ask/stream"].Post.Deprecated {
-		t.Error("legacy stream operation is missing deprecated: true")
-	}
 	if _, ok := ask["406"]; !ok {
 		t.Error("ask operation is missing 406")
 	}
-	eventKinds := stream["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
-	negotiatedKinds := ask["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
-	if !slices.Equal(negotiatedKinds, eventKinds) {
-		t.Errorf("negotiated SSE errors %q differ from legacy SSE errors %q", negotiatedKinds, eventKinds)
-	}
+	eventKinds := ask["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
 	for _, kind := range []string{llmauth.PermanentClass, llmauth.TransientClass} {
-		for path, examples := range map[string]media{
-			"ask":    ask["502"].Content["application/json"],
-			"stream": stream["502"].Content["application/json"],
-		} {
-			if examples.Examples[kind].Value.Error != kind {
-				t.Errorf("%s JSON 502 lacks an example for %s", path, kind)
-			}
+		if ask["502"].Content["application/json"].Examples[kind].Value.Error != kind {
+			t.Errorf("ask JSON 502 lacks an example for %s", kind)
 		}
 		if !slices.Contains(eventKinds, kind) {
 			t.Errorf("SSE error kinds %q omit %s", eventKinds, kind)
@@ -284,8 +270,7 @@ func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 		method, path string
 		authorized   int
 	}{
-		{"POST", "/v1/agent/answer", 501},
-		{"POST", "/v1/agent/ask", 501}, {"POST", "/v1/agent/ask/stream", 501}, {"GET", "/v1/agent/status", 200},
+		{"POST", "/v1/agent/ask", 501}, {"POST", "/v1/agent/responses", 501}, {"GET", "/v1/agent/status", 200},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			for _, authorized := range []bool{false, true} {
@@ -301,19 +286,6 @@ func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 				}
 				if rr.Code != want {
 					t.Errorf("authorized=%v code=%d, want %d", authorized, rr.Code, want)
-				}
-				var deprecation, link string
-				if authorized {
-					switch tc.path {
-					case "/v1/agent/answer":
-						deprecation, link = "true", `</v1/agent/responses>; rel="successor-version"`
-					case "/v1/agent/ask/stream":
-						deprecation, link = "true", `</v1/agent/ask>; rel="successor-version"`
-					}
-				}
-				headers := rr.Result().Header
-				if headers.Get("Deprecation") != deprecation || headers.Get("Link") != link {
-					t.Errorf("authorized=%v deprecation headers = %v, want Deprecation=%q Link=%q", authorized, headers, deprecation, link)
 				}
 			}
 		})

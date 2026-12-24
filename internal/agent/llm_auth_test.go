@@ -214,7 +214,7 @@ func TestGCPAgentSettingsAndPerAttemptToken(t *testing.T) {
 			body := `{"question":"question","generation":{"temperature":0,"reasoning_effort":"minimal"}}`
 			handler, want := s.AskHandler(), `"answer":"answer"`
 			if stream {
-				handler, want = s.StreamHandler(), "event: done"
+				handler, want = s.streamHandler(), "event: done"
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
@@ -261,7 +261,7 @@ func TestGCPAgentAuthFailureBeforeAndAfterSSEHeaders(t *testing.T) {
 			s.llm.backoff = nil
 			handler, wantRequests := s.AskHandler(), int32(0)
 			if tc.stream {
-				handler = s.StreamHandler()
+				handler = s.streamHandler()
 			}
 			if tc.firstSucceeds {
 				s.llm.backoff = []time.Duration{0}
@@ -273,7 +273,8 @@ func TestGCPAgentAuthFailureBeforeAndAfterSSEHeaders(t *testing.T) {
 			}
 			if tc.firstSucceeds {
 				events := parseSSE(t, rec.Body.String())
-				if calls.Load() != 2 || len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
+				if calls.Load() != 2 || len(events) != 3 || events[0] != (sseEvent{name: "comment", data: "connected"}) ||
+					events[1].name != "status" || events[2].name != "error" {
 					t.Fatalf("tokens=%d body=%s", calls.Load(), rec.Body)
 				}
 			} else if rec.Flushed || strings.Contains(rec.Header().Get("Content-Type"), "event-stream") {
@@ -311,7 +312,7 @@ func TestGCPAgentClassifiesVertexAuthAndRejectsRedirects(t *testing.T) {
 				code    int
 			}{
 				{s.AskHandler(), http.StatusBadGateway},
-				{s.StreamHandler(), http.StatusOK},
+				{s.streamHandler(), http.StatusOK},
 			} {
 				rec := httptest.NewRecorder()
 				tc.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"question":"question"}`)))
@@ -321,10 +322,11 @@ func TestGCPAgentClassifiesVertexAuthAndRejectsRedirects(t *testing.T) {
 				}
 				if tc.code == http.StatusOK {
 					events := parseSSE(t, body)
-					if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
-						t.Fatalf("expected SSE status then error, got %s", body)
+					if len(events) != 3 || events[0] != (sseEvent{name: "comment", data: "connected"}) ||
+						events[1].name != "status" || events[2].name != "error" {
+						t.Fatalf("expected SSE connection comment, status, and error, got %s", body)
 					}
-					body = events[1].data
+					body = events[2].data
 				}
 				var failure errorBody
 				if err := json.Unmarshal([]byte(body), &failure); err != nil {

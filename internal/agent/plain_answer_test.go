@@ -134,9 +134,13 @@ func testPlainAskStreamProjectionAndLabels(t *testing.T, view bool) {
 		Arguments   json.RawMessage
 	}
 	var tools []streamedTool
-	for _, event := range parseSSE(t, postStream(t, s.StreamHandler(), "Read the product").Body.String()) {
+	for _, event := range parseSSE(t, postStream(t, s.AskHandler(), "Read the product").Body.String()) {
 		eventNames = append(eventNames, event.name)
 		switch event.name {
+		case "comment":
+			if event.data != "connected" {
+				t.Errorf("unexpected SSE comment: %q", event.data)
+			}
 		case "status":
 			// The frame order is checked below.
 		case "tool":
@@ -157,8 +161,8 @@ func testPlainAskStreamProjectionAndLabels(t *testing.T, view bool) {
 			t.Errorf("unexpected event: %+v", event)
 		}
 	}
-	if !slices.Equal(eventNames, []string{"status", "tool", "tool", "delta", "done"}) {
-		t.Errorf("events = %v, want status, tool, tool, delta, done", eventNames)
+	if !slices.Equal(eventNames, []string{"comment", "status", "tool", "tool", "delta", "done"}) {
+		t.Errorf("events = %v, want comment, status, tool, tool, delta, done", eventNames)
 	}
 	if len(tools) != 2 || tools[0].Name != "get_product" || tools[0].Label != "Reading a product" || string(tools[0].Arguments) != `{"product_id":"dentalica.com:4611686018427388053"}` || tools[1].Label != "Skipped (limit reached)" {
 		t.Errorf("tool events = %+v", tools)

@@ -33,19 +33,12 @@ type Resolver struct {
 	IsStore      func(string) bool
 }
 
-func (r Resolver) resolve(token string, recoverPrefix bool) Citation {
+func (r Resolver) resolve(token string) Citation {
 	citation := r.Exact(token)
-	if citation == (Citation{}) && recoverPrefix {
+	if citation == (Citation{}) {
 		citation = r.recover(token)
 	}
 	return citation
-}
-
-// Scan visits legacy answer citations and returns the byte spans of markers.
-func Scan(text string, resolver Resolver, cite func(Citation, bool)) [][2]int {
-	return scan(text, resolver, func(_ int, citation Citation, alternative bool) {
-		cite(citation, alternative)
-	}, false)
 }
 
 var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
@@ -74,12 +67,12 @@ func ScanResponseMarkers(text string, resolver Resolver, cite func(int, Citation
 		}
 		text = string(values)
 	}
-	return scan(text, resolver, cite, true), isJSON
+	return scan(text, resolver, cite), isJSON
 }
 
 // An unterminated group stops at the next group opener or the first token that
 // cannot be resolved. Responses can recover prefixed IDs in closed groups.
-func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict bool) (spans [][2]int) {
+func scan(text string, resolver Resolver, cite func(int, Citation, bool)) (spans [][2]int) {
 	var candidates []string
 
 	for offset := 0; offset < len(text); {
@@ -115,7 +108,7 @@ func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict
 					group := content[pos:end]
 					tokens := strings.FieldsFuncSeq(group, IsSeparator)
 					pos = end + 2
-					if strict && !validResponseMarkerGroup(tokens) {
+					if !validResponseMarkerGroup(tokens) {
 						citations := recoverResponseMarkerGroup(group, resolver)
 						if len(citations) == 0 {
 							continue
@@ -125,7 +118,7 @@ func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict
 						}
 					} else {
 						for token := range tokens {
-							cite(offset+start, resolver.resolve(token, strict), alternative)
+							cite(offset+start, resolver.resolve(token), alternative)
 						}
 					}
 					spans = append(spans, [2]int{offset + start, offset + pos})
@@ -135,7 +128,7 @@ func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict
 
 			if candidates == nil && resolver.KnownIDs != nil {
 				candidates = slices.DeleteFunc(resolver.KnownIDs(), func(id string) bool {
-					return id == "" || strings.ContainsFunc(id, IsSeparator) || strict && !validResponseMarkerID(id)
+					return strings.ContainsFunc(id, IsSeparator) || !validResponseMarkerID(id)
 				})
 				slices.SortFunc(candidates, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 			}
@@ -154,7 +147,7 @@ func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict
 				resolved = true
 				pos += len(id)
 			}
-			if !strict || resolved {
+			if resolved {
 				spans = append(spans, [2]int{offset + start, offset + pos})
 			}
 		}
@@ -175,7 +168,7 @@ func recoverResponseMarkerGroup(group string, resolver Resolver) []Citation {
 		tokens := strings.FieldsFuncSeq(entry, IsSeparator)
 		if validResponseMarkerGroup(tokens) {
 			for token := range tokens {
-				citations = append(citations, resolver.resolve(token, true))
+				citations = append(citations, resolver.resolve(token))
 			}
 			continue
 		}

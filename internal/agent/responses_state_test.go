@@ -173,13 +173,6 @@ func TestResponsePrefixRecoveryJourney(t *testing.T) {
 		!slices.Equal(turn.Evidence.CitedPassages, []string{responseChunkA, responseChunkB}) {
 		t.Errorf("stored turn = %q, cited products = %v, cited passages = %v", turn.Output, turn.Evidence.CitedProducts, turn.Evidence.CitedPassages)
 	}
-
-	answer := performAnswerJourney(t, s, validAnswerQuestion)
-	if answer.Summary != output || answer.Dropped != (answerDropped{NotReturned: 5}) ||
-		len(answer.Products) != 1 || answer.Products[0].ProductID != lampB ||
-		len(answer.Passages) != 1 || answer.Passages[0].ChunkID != responseChunkA {
-		t.Errorf("/answer result = %+v, want original text, five drops, card B and passage A", answer)
-	}
 }
 
 const responseTestPath = "/v1/agent/responses"

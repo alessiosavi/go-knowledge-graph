@@ -335,7 +335,7 @@ func testAnswerHTMLStreamDone(t *testing.T, view bool) {
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
 	s.cfg.Agent.AskView = view
-	rr := postStream(t, s.StreamHandler(), "q")
+	rr := postStream(t, s.AskHandler(), "q")
 	found := false
 	for _, ev := range parseSSE(t, rr.Body.String()) {
 		if ev.name != "done" {

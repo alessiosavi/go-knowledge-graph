@@ -175,34 +175,26 @@ func TestAskViewStructuredProviderParity(t *testing.T) {
 }
 
 func TestAskViewSplitStreamCitation(t *testing.T) {
-	for _, path := range []string{"/v1/agent/ask", "/v1/agent/ask/stream"} {
-		t.Run(path, func(t *testing.T) {
-			s, stub, _ := newAskViewFixture(t, 3)
-			s.cfg.Agent.AskView, s.cfg.Agent.Stream = true, true
-			stub.withStream(sseTool(0, "read", "get_chunks", viewGet), sseFinish("tool_calls"), sseDone).
-				withStream(sseContent("Read it[["+viewDocA[:9]), sseContent(viewDocA[9:]+"-c0]] [[chunk]]."), sseFinish("stop"), sseDone)
-			handler := s.AskHandler()
-			if strings.HasSuffix(path, "/stream") {
-				handler = s.StreamHandler()
-			}
-			rr := doReq(t, handler, http.MethodPost, path, `{"question":"Read it"}`, map[string]string{"Accept": "text/event-stream"})
-			events := parseSSE(t, rr.Body.String())
-			if path == "/v1/agent/ask" && len(events) > 0 && events[0] == (sseEvent{name: "comment", data: "connected"}) {
-				events = events[1:]
-			}
-			if len(events) != 4 || events[1].name != "tool" || !strings.Contains(events[1].data, viewDocA) ||
-				!strings.Contains(events[1].data, "Reading passages") || events[2].name != "delta" || events[3].name != "done" {
-				t.Fatalf("unexpected stream: %s", rr.Body)
-			}
-			var delta struct{ Text string }
-			var done AskResponse
-			if json.Unmarshal([]byte(events[2].data), &delta) != nil || json.Unmarshal([]byte(events[3].data), &done) != nil ||
-				delta.Text != done.Answer || !strings.HasPrefix(done.Answer, "Read it [Guide") ||
-				strings.Contains(done.Answer+done.AnswerHTML, viewDocA) || strings.Contains(done.Answer+done.AnswerHTML, "[[chunk]]") || len(done.Evidence) != 1 ||
-				!bytes.Contains(done.Evidence[0].Result, []byte(viewDocA)) {
-				t.Fatalf("unexpected delta or done: %v", events)
-			}
-		})
+	s, stub, _ := newAskViewFixture(t, 3)
+	s.cfg.Agent.AskView, s.cfg.Agent.Stream = true, true
+	stub.withStream(sseTool(0, "read", "get_chunks", viewGet), sseFinish("tool_calls"), sseDone).
+		withStream(sseContent("Read it[["+viewDocA[:9]), sseContent(viewDocA[9:]+"-c0]] [[chunk]]."), sseFinish("stop"), sseDone)
+	rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Read it"}`, map[string]string{"Accept": "text/event-stream"})
+	events := parseSSE(t, rr.Body.String())
+	if len(events) > 0 && events[0] == (sseEvent{name: "comment", data: "connected"}) {
+		events = events[1:]
+	}
+	if len(events) != 4 || events[1].name != "tool" || !strings.Contains(events[1].data, viewDocA) ||
+		!strings.Contains(events[1].data, "Reading passages") || events[2].name != "delta" || events[3].name != "done" {
+		t.Fatalf("unexpected stream: %s", rr.Body)
+	}
+	var delta struct{ Text string }
+	var done AskResponse
+	if json.Unmarshal([]byte(events[2].data), &delta) != nil || json.Unmarshal([]byte(events[3].data), &done) != nil ||
+		delta.Text != done.Answer || !strings.HasPrefix(done.Answer, "Read it [Guide") ||
+		strings.Contains(done.Answer+done.AnswerHTML, viewDocA) || strings.Contains(done.Answer+done.AnswerHTML, "[[chunk]]") || len(done.Evidence) != 1 ||
+		!bytes.Contains(done.Evidence[0].Result, []byte(viewDocA)) {
+		t.Fatalf("unexpected delta or done: %v", events)
 	}
 }
 
@@ -214,16 +206,13 @@ func TestAskViewErrorContract(t *testing.T) {
 		{http.StatusBadRequest, "the AI provider does not accept tool calls"},
 		{http.StatusServiceUnavailable, "503"},
 	} {
-		for _, path := range []string{"json", "negotiated", "deprecated"} {
+		for _, path := range []string{"json", "negotiated"} {
 			t.Run(fmt.Sprintf("%d/%s", tc.status, path), func(t *testing.T) {
 				s, stub, _ := newAskViewFixture(t, 3, stubResponse{status: tc.status})
 				s.cfg.Agent.AskView = true
 				accept, endpoint, handler := "application/json", "/v1/agent/ask", s.AskHandler()
 				if path != "json" {
 					accept = "text/event-stream"
-				}
-				if path == "deprecated" {
-					endpoint, handler = endpoint+"/stream", s.StreamHandler()
 				}
 				rr := doReq(t, handler, http.MethodPost, endpoint, `{"question":"Read it"}`, map[string]string{"Accept": accept})
 				wantStatus := http.StatusBadGateway
@@ -359,7 +348,7 @@ func TestAskViewUnknownDomain(t *testing.T) {
 		if rr.Code != 200 || !strings.Contains(rr.Body.String(), "No passages matched.") {
 			t.Fatalf("unknown domain HTTP %d: %s", rr.Code, rr.Body)
 		}
-		if rr := postAnswer(t, s, req); rr.Code != 400 {
+		if rr := postResponse(s, `{"input":"Read the guide","domain":"unlisted"}`); rr.Code != 400 {
 			t.Fatalf("answer accepted an unknown domain: HTTP %d", rr.Code)
 		}
 	})

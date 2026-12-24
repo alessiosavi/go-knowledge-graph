@@ -80,7 +80,7 @@ func TestAnswerFailureClassification(t *testing.T) {
 }
 
 func TestExecuteAnswerClassifiesRunFailureBeforeCancel(t *testing.T) {
-	req := AnswerRequest{Question: "Find lamps", Domain: answerTestDomain}
+	req := answerRequest{Question: "Find lamps", Domain: answerTestDomain}
 	for _, tc := range []struct {
 		name         string
 		transport    roundTripFunc
@@ -106,7 +106,7 @@ func TestExecuteAnswerClassifiesRunFailureBeforeCancel(t *testing.T) {
 				called = true
 				return tc.transport(r)
 			})
-			_, failure := s.executeAnswer(t.Context(), req, nil, nil, time.Now())
+			_, failure := s.executeAnswer(t.Context(), req, nil, &responseRunState{}, time.Now())
 			if !called || failure == nil {
 				t.Fatalf("provider called = %t, failure = %v", called, failure)
 			}

@@ -14,13 +14,13 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
-// AnswerRequest is an in-process question scoped to one domain.
-type AnswerRequest struct {
-	Question    string              `json:"question"`
-	Domain      string              `json:"domain"`
-	Context     *AnswerContext      `json:"context,omitempty"`
-	Generation  *GenerationSettings `json:"generation,omitempty"`
-	MaxProducts int                 `json:"max_products,omitempty"`
+// answerRequest is an in-process question scoped to one domain.
+type answerRequest struct {
+	Question    string
+	Domain      string
+	Context     *AnswerContext
+	Generation  *GenerationSettings
+	MaxProducts int
 }
 
 // AnswerContext carries the caller's conversation from the same shop.
@@ -67,14 +67,7 @@ func answerMode(ctx context.Context) *answerLoopState {
 	return state
 }
 
-// runAnswer runs an in-process answer within its own deadline.
-func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	return s.runStructuredAnswer(ctx, req, stores, nil, nil)
-}
-
-func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState, view *askViewRun) (answerRun, error) {
+func (s *Server) runStructuredAnswer(ctx context.Context, req answerRequest, stores []string, responses *responseRunState, view *askViewRun) (answerRun, error) {
 	if !graph.ValidDomain(req.Domain) && !(view != nil && req.Domain == "") {
 		return answerRun{}, errors.New("a valid domain is required")
 	}
@@ -82,9 +75,7 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 	if err != nil {
 		return answerRun{}, err
 	}
-	if responses != nil {
-		ask.Question = req.Question
-	}
+	ask.Question = req.Question
 	// A non-nil empty list restricts chunk links even when the domain has no stores.
 	if stores == nil && req.Domain != "" {
 		stores = []string{}
@@ -148,7 +139,7 @@ func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply,
 }
 
 type answerResult struct {
-	answer    AnswerResponse
+	answer    answerData
 	requested []string
 	resolved  map[string]string
 	scope     []string
@@ -156,26 +147,22 @@ type answerResult struct {
 	seen      *seenIndex
 }
 
-func (s *Server) executeAnswer(ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
+func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *agentHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	var state *responseConversation
-	if response != nil {
-		state = response.conversation
-	}
-	ctx, stores, turnContext, failure := s.prepareAnswer(ctx, req.Domain, input, state)
+	ctx, stores, turnContext, failure := s.prepareAnswer(ctx, req.Domain, input, response.conversation)
 	if failure != nil {
 		return answerResult{}, failure
 	}
 	req.Context = turnContext
-	run, failure := s.runPreparedAnswer(ctx, req, stores, response)
-	if failure != nil {
+	run, err := s.runStructuredAnswer(ctx, req, stores, response, nil)
+	if failure := s.classifyAnswerRunFailure(ctx, err); failure != nil {
 		return answerResult{}, failure
 	}
 	return s.finishAnswer(ctx, req, run, response, start)
 }
 
-func (s *Server) prepareAnswer(ctx context.Context, domain string, input *answerHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, *answerFailure) {
+func (s *Server) prepareAnswer(ctx context.Context, domain string, input *agentHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, *answerFailure) {
 	if s.store == nil {
 		return ctx, nil, nil, classifyAnswerReadFailure(ctx, errors.New("graph store is unavailable"))
 	}
@@ -211,23 +198,12 @@ func (s *Server) prepareAnswer(ctx context.Context, domain string, input *answer
 	return withScope(ctx, scope), stores, turnContext, nil
 }
 
-func (s *Server) runPreparedAnswer(ctx context.Context, req AnswerRequest, stores []string, response *responseRunState) (answerRun, *answerFailure) {
-	run, err := s.runStructuredAnswer(ctx, req, stores, response, nil)
-	if failure := s.classifyAnswerRunFailure(ctx, err); failure != nil {
-		return answerRun{}, failure
-	}
-	return run, nil
-}
-
-func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answerRun, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
+func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answerRun, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
 	result := answerResult{scope: requestScope(ctx).Domains, context: req.Context, seen: run.Seen}
-	var capture bool
-	if response != nil {
-		state := response.conversation
-		result.requested = responseRequestedProducts(state, req.Context)
-		capture = state != nil && state.save
-	}
-	marks := run.resolveMarks(response != nil)
+	state := response.conversation
+	result.requested = responseRequestedProducts(state, req.Context)
+	capture := state != nil && state.save
+	marks := run.resolveMarks()
 
 	var cards graph.ProductCards
 	var docs map[string]graph.ChunkDocument
@@ -273,13 +249,13 @@ func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answer
 
 // resolveMarks updates Seen for rendering verified excerpts. finishAnswer
 // saves the full index first for conversation capture.
-func (run *answerRun) resolveMarks(responses bool) markResult {
+func (run *answerRun) resolveMarks() markResult {
 	maxProducts := run.maxProducts
 	if run.term != nil {
 		run.Seen = run.term.projectionSeen(run.Seen)
 		maxProducts = math.MaxInt
 	}
-	marks := resolveAnswerMarks(run.Text, run.Seen, maxProducts, responses)
+	marks := resolveAnswerMarks(run.Text, run.Seen, maxProducts)
 	if run.term != nil {
 		run.term.prepareMarks(&marks)
 	}

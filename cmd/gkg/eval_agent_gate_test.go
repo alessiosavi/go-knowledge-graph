@@ -30,7 +30,7 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 		{"budget_final_success", `{"contract":"gkg-answer/2","status":"completed","warnings":["budget_final"]}`, "", 200, false},
 		{"http", `{"error":"invalid_request"}`, "invalid_request", 400, false},
 		{"timeout", `{"error":"timeout"}`, "timeout", 504, false},
-		{"legacy contract", `{"contract":"gkg-answer/1","complete":true}`, "decode", 200, true},
+		{"unknown contract", `{"contract":"unknown","complete":true}`, "decode", 200, true},
 		{"decode", `{"invalid":`, "decode", 200, true},
 		{"empty", "", "decode", 200, true},
 	} {
@@ -56,13 +56,6 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 				t.Fatalf("rows=%v stop=%v", rows, stop)
 			}
 		})
-	}
-}
-
-func TestEvalAgentRejectsLegacyAnswerRoute(t *testing.T) {
-	var stderr strings.Builder
-	if code := runEvalAgent([]string{"--route", "answer"}, &stderr); code != 2 || !strings.Contains(stderr.String(), "use --route responses") {
-		t.Fatalf("exit %d, stderr %q, want a refusal naming the successor", code, stderr.String())
 	}
 }
 

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -87,8 +88,7 @@ func buildResponsePrompts(ctx context.Context, cfg config.Config, in responsePro
 func renderResponsePrompts(ctx context.Context, cfg config.Config, in responsePromptInput, nonce string) responsePrompt {
 	hasCaller := in.instructions != ""
 	system, final := configuredAnswerPrompts(ctx, cfg, in.maxProducts, in.callLimit, !hasCaller)
-	// v1 retains its original system message on the final turn. Responses
-	// replaces that message, so carry its grounding and scope into the final.
+	// Carry grounding and scope into the replacement system message for the final turn.
 	final += "\n- " + answerMarkOpenedProducts + "\n- Tool results " + promptUntrustedDataRule + promptReadOnlyRule +
 		"- " + answerEvidenceDetail + "\n" + promptDocumentDateRule + domainPromptSuffix(ctx)
 	ref := in.reference
@@ -115,8 +115,8 @@ func renderResponsePrompts(ctx context.Context, cfg config.Config, in responsePr
 			system += "\n- " + answerNamedProductsGuidance
 		}
 	} else {
-		user = answerUserContent(in.input, nil, answerCatalogueWithGuidance(ref.catalogue))
-		finalUser = answerUserContent(in.input, nil, ref.catalogue)
+		user = responseCatalogueQuestion(in.input, answerCatalogueWithGuidance(ref.catalogue))
+		finalUser = responseCatalogueQuestion(in.input, ref.catalogue)
 	}
 	if ref.catalogue != "" {
 		final += answerNamedProductsSystemRule
@@ -223,4 +223,105 @@ func writeResponseTurns(content *strings.Builder, heading string, turns []Histor
 		}
 		fmt.Fprintf(content, "\n%s: %s", role, quoteAnswerContext(turn.Text))
 	}
+}
+
+const answerProductExample = "shop.example:123"
+const answerSelectionTrigger = "When the shopper asks for a kind of product or describes what they need without naming or pointing to specific products"
+
+const answerProductMarker = "Use [[product_id]] for a product that answers the request."
+const answerMarkerCap = "Use at most %d product markers. This cap takes precedence over the other product marker rules."
+const answerNamedSelection = "If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers. " +
+	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
+	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
+	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
+	"even if they do not meet the request, unless the shopper excludes them."
+const answerMarkerFormat = "Place each product marker right after its name, using the full store-prefixed product_id " +
+	"(for example Example Lamp [[" + answerProductExample + "]]); " +
+	"if a product_id contains brackets, commas, spaces or a line break, use its id instead. " +
+	"Mark each passage you rely on as [[chunk id]], one marker per id. Write no other ids, hashes or links."
+
+const answerMarkerRule = answerProductMarker + " " +
+	answerSelectionTrigger + ", answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so. " +
+	answerMarkerCap + " " + answerNamedSelection + " " + answerMarkerFormat
+
+const answerMarkerExample = "Example with placeholder ids (not real products): \"Example Lamp [[" + answerProductExample + "]] is dimmable.\""
+const answerMarkerInstructions = answerMarkerRule + "\n- " + answerMarkerExample + "\n"
+
+const answerReadNamedProducts = "- When the shopper names or points to specific products, find and open each of them " +
+	"(search by name or code, or get_product by a known id) before answering.\n"
+const answerReadProductSpecs = "- For how-to-use or specification questions about a product, call get_product with with_texts true, " +
+	"read the documents its pages list with get_chunks, and when a page is partial or lists fewer chunks than it has, " +
+	"continue with chunk neighbours or a chunk search for the product"
+const answerNotDocumented = "If a point is not in what you read, say it is not documented."
+const answerNoEstimates = "Do not estimate or round numbers you did not read."
+const answerEvidenceDetail = answerNotDocumented + " " + answerNoEstimates
+const answerTurnCallLimit = "Request at most %d get_product calls per turn, with searches and other tool calls counting toward the same limit."
+const answerMarkOpenedProducts = "Mark only products you opened."
+const answerRetrievalRules = answerReadNamedProducts + answerReadProductSpecs + "; answer every point asked from what you read. " + answerEvidenceDetail + "\n" +
+	"- " + answerSelectionTrigger + ", open every product hit that may fit, up to %d. " +
+	answerTurnCallLimit + " Continue on the next turn until you have opened them or the tool budget runs out. " + answerMarkOpenedProducts + "\n"
+
+const answerQuestionHeading = "New question:"
+const answerQuestionBoundary = `everything after the first line that is exactly "` + answerQuestionHeading + `"`
+const answerNamedProductsPreambles = "conversation context or a catalogue lookup block"
+const answerSearchQuerySource = `the shopper's current question (` + answerQuestionBoundary + ` when conversation context is present, otherwise the whole message)`
+const answerNamedProductsSearchQuerySource = `the shopper's current question (` + answerQuestionBoundary + ` when ` + answerNamedProductsPreambles + ` is present, otherwise the whole message)`
+
+const answerProductEvidenceRule = "- Do not say a product lacks a feature unless what you read says so.\n"
+const answerLanguageRule = "- Answer in the language of the shopper's current question.\n"
+const answerEvidenceBeforeBoundary = answerProductEvidenceRule + "- When the user message contains "
+const answerEvidenceAfterBoundary = ` is the shopper's current request. Use products on screen and conversation history only to resolve references such as "this", "these", or "the second one".
+`
+const answerEvidenceRules = answerEvidenceBeforeBoundary + "conversation context, " + answerQuestionBoundary + answerEvidenceAfterBoundary
+const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNamedProductsPreambles + ", " + answerQuestionBoundary + answerEvidenceAfterBoundary
+
+const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
+const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents."
+
+func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int, proseDefaults bool) (string, string) {
+	rules, querySource, systemRule := answerEvidenceRules, answerSearchQuerySource, ""
+	if cfg.Agent.AnswerNamedProducts {
+		rules, querySource = answerNamedProductsEvidenceRules, answerNamedProductsSearchQuerySource
+		systemRule = answerNamedProductsSystemRule
+	}
+	style, opening := "", finalPromptAnswerNow+finalPromptNoTools
+	if proseDefaults {
+		style, opening = promptStyleRule, finalPromptOpening
+		rules += answerLanguageRule
+	}
+	var meaningSearch string
+	if cfg.ProductText.Search {
+		meaningSearch = fmt.Sprintf(describedProductRule, querySource) + "\n"
+	}
+	system := answerSystemPrompt(ctx, rules, maxProducts, callLimit, style, meaningSearch)
+	return system + systemRule, answerFinalPrompt(rules, maxProducts, opening)
+}
+
+func answerFinalPrompt(evidenceRules string, maxProducts int, opening string) string {
+	return opening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
+		evidenceRules + answerFinalPromptSuffix
+}
+
+func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int, style, meaningSearch string) string {
+	return promptToolOpening + style + "- " + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
+		promptBeforeProductExample + answerProductExample + promptBeforeMeaningSearch + meaningSearch +
+		promptAfterMeaningSearch + promptPassageIDs + "\n" + promptDocumentDateRule +
+		fmt.Sprintf(answerRetrievalRules, maxProducts, callLimit) + evidenceRules +
+		answerDateFilterRule + domainPromptSuffix(ctx)
+}
+
+func quoteAnswerContext(text string) string {
+	var quoted strings.Builder
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(text) // Encoding a string to a strings.Builder cannot fail.
+	// JSON escapes U+2028 and U+2029, but leaves U+0085 (next line) literal.
+	return strings.ReplaceAll(strings.TrimSuffix(quoted.String(), "\n"), "\u0085", `\u0085`)
+}
+
+func responseCatalogueQuestion(question, catalogue string) string {
+	if catalogue == "" {
+		return question
+	}
+	return catalogue + "\n\n" + answerQuestionHeading + "\n" + question
 }
