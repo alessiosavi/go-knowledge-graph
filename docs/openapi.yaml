@@ -2903,11 +2903,14 @@ components:
             Raw JSON tool result or tool error, of any JSON type. May be null or omitted.
             In structured runs, search and get_product evidence for courses and events
             includes an event field. The server compares dates in the title and record
-            texts with the UTC request date. Today counts as upcoming. Dates more than
-            10 years earlier are ignored. Status is past, upcoming, partly_past for
-            mixed dates, or unknown if no readable date remains. The dates array lists
-            up to eight latest distinct dates in ascending order, with the source key
-            and status for each date.
+            texts with the UTC request date. Today counts as ahead. Dates more than
+            10 years earlier are ignored. Status is all_dates_past, all_dates_ahead,
+            some_dates_ahead, or no_date. The dates array lists up to eight latest
+            distinct dates in ascending order, with the source key and a past boolean.
+            For all_dates_past or no_date, get_product includes later_editions with
+            up to five same-store events with similar titles, ordered by their first
+            date ahead. Each entry has a graph id, title and date. An empty array
+            means the lookup found none. If the lookup fails, the field is omitted.
     AgentResponseRequest:
       type: object
       additionalProperties: false
@@ -2986,7 +2989,7 @@ components:
         products:
           type: array
           maxItems: 10
-          description: Product cards. Events with status past are omitted.
+          description: Product cards. Events with status all_dates_past are omitted.
           items:
             $ref: "#/components/schemas/AgentResponseProduct"
         warnings:
@@ -3003,7 +3006,7 @@ components:
             marker, so the list is normally empty. The two lists share a
             card limit, with products taking priority.
             A product cited in both roles appears in products only.
-            Events with status past are omitted.
+            Events with status all_dates_past are omitted.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         comparison:

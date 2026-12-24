@@ -72,7 +72,7 @@ func (s *Server) withholdPastEventCards(ctx context.Context, today time.Time, ma
 	}
 	past := make(map[string]bool)
 	for id, record := range records {
-		past[id] = eventdate.Evaluate(today, record.Title, record.Texts).Status == eventdate.Past
+		past[id] = eventdate.Evaluate(today, record.Title, record.Texts).Status == eventdate.AllDatesPast
 	}
 	withheld := func(id string) bool { return past[cards.Cards[id].ID] }
 	marks.Products = slices.DeleteFunc(marks.Products, withheld)

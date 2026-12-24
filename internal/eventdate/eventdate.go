@@ -21,10 +21,10 @@ func IsEvent(category, subcategory string) bool {
 }
 
 const (
-	Unknown    = "unknown"
-	Past       = "past"
-	Upcoming   = "upcoming"
-	PartlyPast = "partly_past"
+	AllDatesPast   = "all_dates_past"
+	AllDatesAhead  = "all_dates_ahead"
+	SomeDatesAhead = "some_dates_ahead"
+	NoDate         = "no_date"
 )
 
 type Text struct {
@@ -32,9 +32,16 @@ type Text struct {
 }
 
 type Date struct {
-	Date   string `json:"date"`
-	Key    string `json:"key"`
-	Status string `json:"status"`
+	Date string `json:"date"`
+	Key  string `json:"key"`
+	Past bool   `json:"past"`
+
+	first time.Time
+}
+
+// Compare orders dates by their earliest reading, as Evaluate does.
+func (d Date) Compare(other Date) int {
+	return d.first.Compare(other.first)
 }
 
 type Result struct {
@@ -43,7 +50,7 @@ type Result struct {
 }
 
 // Evaluate compares the full dates in an event record with the UTC day of
-// today. An event today is upcoming. It lists at most the eight latest dates.
+// today. Dates on that day count as ahead. It lists at most the eight latest dates.
 func Evaluate(today time.Time, title string, texts []Text) Result {
 	year, month, day := today.UTC().Date()
 	today = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
@@ -70,22 +77,20 @@ func Evaluate(today time.Time, title string, texts []Text) Result {
 		add(text.Key, text.Text)
 	}
 	if len(found) == 0 {
-		return Result{Status: Unknown}
+		return Result{Status: NoDate}
 	}
 	slices.SortStableFunc(found, func(a, b keyedDate) int { return a.first.Compare(b.first) })
-	out := Result{Status: PartlyPast}
+	out := Result{Status: SomeDatesAhead}
 	switch {
 	case found[len(found)-1].first.Before(today):
-		out.Status = Past
+		out.Status = AllDatesPast
 	case !found[0].first.Before(today):
-		out.Status = Upcoming
+		out.Status = AllDatesAhead
 	}
 	for _, date := range found[max(0, len(found)-8):] {
-		status := Upcoming
-		if date.first.Before(today) {
-			status = Past
-		}
-		out.Dates = append(out.Dates, Date{Date: date.text, Key: date.key, Status: status})
+		out.Dates = append(out.Dates, Date{
+			Date: date.text, Key: date.key, Past: date.first.Before(today), first: date.first,
+		})
 	}
 	return out
 }

@@ -60,25 +60,30 @@ func TestFindDates(t *testing.T) {
 }
 
 func TestEventStatus(t *testing.T) {
+	type dateEvidence struct {
+		date, key string
+		past      bool
+	}
+	dateFields := func(d Date) dateEvidence { return dateEvidence{d.Date, d.Key, d.Past} }
 	today := time.Date(2026, time.April, 17, 0, 30, 0, 0, time.FixedZone("fixture", 3600))
 	for _, tc := range []struct {
 		name, title, text, status string
-		dates                     []Date
+		dates                     []dateEvidence
 	}{
-		{name: "unknown", text: "Born 12 June 1964", status: "unknown"},
-		{name: "past", title: "Course 15 April 2026", status: "past", dates: []Date{{"2026-04-15", "title", "past"}}},
-		{name: "today in UTC", title: "Course 16 April 2026", status: "upcoming", dates: []Date{{"2026-04-16", "title", "upcoming"}}},
-		{name: "future with biography", text: "Born 12 June 1964. Starts 17 April 2026.", status: "upcoming", dates: []Date{{"2026-04-17", "event_date", "upcoming"}}},
-		{name: "cutoff inclusive", text: "15 April 2016, 16 April 2016", status: "past", dates: []Date{{"2016-04-16", "event_date", "past"}}},
-		{name: "both readings past", text: "03/04/2026", status: "past", dates: []Date{{"03/04/2026", "event_date", "past"}}},
-		{name: "both readings upcoming", text: "05/06/2026", status: "upcoming", dates: []Date{{"05/06/2026", "event_date", "upcoming"}}},
-		{name: "readings on both sides of today", text: "04/05/2026; 11/03/2026", status: "unknown"},
-		{name: "mixed", title: "Course 27 March 2026", text: "27 March 2026; 17 April 2026", status: "partly_past",
-			dates: []Date{{"2026-03-27", "title", "past"}, {"2026-04-17", "event_date", "upcoming"}}},
+		{name: "no_date", text: "Born 12 June 1964", status: "no_date"},
+		{name: "all_dates_past", title: "Course 15 April 2026", status: "all_dates_past", dates: []dateEvidence{{"2026-04-15", "title", true}}},
+		{name: "today in UTC", title: "Course 16 April 2026", status: "all_dates_ahead", dates: []dateEvidence{{"2026-04-16", "title", false}}},
+		{name: "future with biography", text: "Born 12 June 1964. Starts 17 April 2026.", status: "all_dates_ahead", dates: []dateEvidence{{"2026-04-17", "event_date", false}}},
+		{name: "cutoff inclusive", text: "15 April 2016, 16 April 2016", status: "all_dates_past", dates: []dateEvidence{{"2016-04-16", "event_date", true}}},
+		{name: "both readings past", text: "03/04/2026", status: "all_dates_past", dates: []dateEvidence{{"03/04/2026", "event_date", true}}},
+		{name: "both readings upcoming", text: "05/06/2026", status: "all_dates_ahead", dates: []dateEvidence{{"05/06/2026", "event_date", false}}},
+		{name: "readings on both sides of today", text: "04/05/2026; 11/03/2026", status: "no_date"},
+		{name: "mixed", title: "Course 27 March 2026", text: "27 March 2026; 17 April 2026", status: "some_dates_ahead",
+			dates: []dateEvidence{{"2026-03-27", "title", true}, {"2026-04-17", "event_date", false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Evaluate(today, tc.title, []Text{{Key: "event_date", Text: tc.text}})
-			if got.Status != tc.status || !slices.Equal(got.Dates, tc.dates) {
+			if got.Status != tc.status || !slices.EqualFunc(got.Dates, tc.dates, func(d Date, want dateEvidence) bool { return dateFields(d) == want }) {
 				t.Errorf("event = %+v, want %s %+v", got, tc.status, tc.dates)
 			}
 		})
@@ -94,16 +99,12 @@ func TestEventStatus(t *testing.T) {
 				texts = append(texts, Text{Key: "series", Text: fmt.Sprintf("%d April 2026", day)})
 			}
 			got := Evaluate(today, "", texts)
-			if got.Status != "partly_past" || len(got.Dates) != min(8, count) {
+			if got.Status != "some_dates_ahead" || len(got.Dates) != min(8, count) {
 				t.Fatalf("event = %+v", got)
 			}
 			for i, date := range got.Dates {
 				day := start + max(0, count-8) + i
-				status := "upcoming"
-				if day < 16 {
-					status = "past"
-				}
-				if date != (Date{fmt.Sprintf("2026-04-%02d", day), "series", status}) {
+				if dateFields(date) != (dateEvidence{fmt.Sprintf("2026-04-%02d", day), "series", day < 16}) {
 					t.Errorf("date %d = %+v", i, date)
 				}
 			}

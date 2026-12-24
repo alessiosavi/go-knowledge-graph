@@ -19,13 +19,19 @@ import (
 
 type eventJourneyStore struct {
 	*answerProductDetailsHTTPStore
-	records map[string]graph.EventProduct
-	reads   [][]string
-	readErr error
+	records         map[string]graph.EventProduct
+	reads           [][]string
+	readErr         error
+	beforeEventRead func(context.Context, []string) error
 }
 
-func (s *eventJourneyStore) EventProducts(_ context.Context, ids []string) (map[string]graph.EventProduct, error) {
+func (s *eventJourneyStore) EventProducts(ctx context.Context, ids []string) (map[string]graph.EventProduct, error) {
 	s.reads = append(s.reads, slices.Clone(ids))
+	if s.beforeEventRead != nil {
+		if err := s.beforeEventRead(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
 	out := make(map[string]graph.EventProduct)
 	for _, id := range ids {
 		if record, ok := s.records[id]; ok {
@@ -49,6 +55,7 @@ func (s *eventJourneyStore) GetProductWithMentions(ctx context.Context, lookup g
 
 func newEventJourneyStore() *eventJourneyStore {
 	s := &eventJourneyStore{answerProductDetailsHTTPStore: answerJourneyProductDetailsStore(), records: make(map[string]graph.EventProduct)}
+	s.products = func(context.Context, string, string, int) ([]graph.Product, error) { return nil, nil }
 	for i, productID := range []string{lampA, lampB, lampC, "shop.example:1004"} {
 		id := string(rune('a' + i))
 		card := answerCard(productID, id)
@@ -98,9 +105,9 @@ func TestEventProductTool(t *testing.T) {
 		reads              int
 		err                error
 	}{
-		{"trimmed ninth text", `{"id":"a","with_texts":true}`, "upcoming", true, true, 16, 1, nil},
-		{"later run with texts disabled", `{"id":"a","with_texts":false}`, "past", true, true, 18, 1, nil},
-		{"selected keys", `{"id":"a","with_texts":true,"text_keys":["description_0"]}`, "upcoming", true, true, 16, 1, nil},
+		{"trimmed ninth text", `{"id":"a","with_texts":true}`, "all_dates_ahead", true, true, 16, 1, nil},
+		{"later run with texts disabled", `{"id":"a","with_texts":false}`, "all_dates_past", true, true, 18, 1, nil},
+		{"selected keys", `{"id":"a","with_texts":true,"text_keys":["description_0"]}`, "all_dates_ahead", true, true, 16, 1, nil},
 		{"no request date", `{"id":"a"}`, "", false, true, 0, 0, nil},
 		{"plain loop", `{"id":"a"}`, "", true, false, 16, 0, nil},
 		{"expiry on an ordinary product", `{"id":"b","with_texts":true}`, "", true, true, 16, 0, nil},
@@ -124,14 +131,17 @@ func TestEventProductTool(t *testing.T) {
 				t.Fatalf("wire size = %d, err = %v", len(wire), err)
 			}
 			out := decodeAnswerToolResult[struct {
-				Event *eventdate.Result `json:"event"`
+				Event *struct {
+					Status string
+					Dates  json.RawMessage
+				} `json:"event"`
 			}](t, string(wire))
 			if tc.status == "" {
 				if out.Event != nil {
 					t.Fatalf("unexpected event: %+v", out.Event)
 				}
 			} else if out.Event == nil || out.Event.Status != tc.status ||
-				!slices.Equal(out.Event.Dates, []eventdate.Date{{Date: "2026-04-17", Key: "event_date", Status: tc.status}}) {
+				string(out.Event.Dates) != fmt.Sprintf(`[{"date":"2026-04-17","key":"event_date","past":%t}]`, tc.status == "all_dates_past") {
 				t.Fatalf("event = %+v, want %s on 2026-04-17", out.Event, tc.status)
 			}
 			if len(store.reads) != tc.reads {
@@ -186,8 +196,8 @@ func TestEventSearchWire(t *testing.T) {
 				}
 			}](t, string(evidence[0].Result))
 			if len(got.Hits) != 2 || got.Hits[0].Match != "title" || got.Hits[1].Match != "meaning" ||
-				got.Hits[0].Event == nil || got.Hits[0].Event.Status != "past" ||
-				got.Hits[1].Event == nil || got.Hits[1].Event.Status != "upcoming" {
+				got.Hits[0].Event == nil || got.Hits[0].Event.Status != "all_dates_past" ||
+				got.Hits[1].Event == nil || got.Hits[1].Event.Status != "all_dates_ahead" {
 				t.Fatalf("edition evidence = %s", evidence[0].Result)
 			}
 			if len(store.reads) != 1 || !slices.Equal(store.reads[0], []string{"a", "b"}) {

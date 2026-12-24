@@ -528,13 +528,14 @@ func TestTermEncodedPreflightFallsBackToNone(t *testing.T) {
 		if active {
 			s.SetVocabulary(startup)
 		}
-		s.cfg.Agent.CompactTokens = 5500
+		// Leave room for the ordinary request while the escaped term evidence exceeds the limit.
+		s.cfg.Agent.CompactTokens = 5600
 		checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}))
 		stub.srv.Close()
 		return stub.requestBodies
 	}
 	if before, after := run(false), run(true); len(before) != 2 || !slices.EqualFunc(before, after, bytes.Equal) {
-		t.Fatal("oversized encoded term changed fallback provider bytes")
+		t.Fatalf("oversized encoded term changed fallback provider bytes: %d base requests, %d active requests", len(before), len(after))
 	}
 }
 
