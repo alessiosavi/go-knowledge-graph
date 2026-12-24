@@ -325,10 +325,11 @@ reported total counts the available associations when either status is set.
   The agent's `search` tool also fits `auto` and `product` results before
   recording evidence and reports the number of hits dropped for the budget in
   `hits_omitted`.
-- Mixed searches (`kind=auto`) cap product hits at `GKG_AGENT_SEARCH_PRODUCTS`
-  (`agent.search_products`, default 3, valid integers 1–20) and at half the
-  requested limit. The prompt rule to search with the shopper's whole
-  description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.
+- In answer mode, mixed searches give products up to half the result limit
+  and fill the remaining slots with passages. Outside answer mode,
+  `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3, valid integers
+  1–20) caps product hits, up to half the result limit. The prompt rule to search
+  with the shopper's whole description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.
 - Structured answers share a card limit across products and alternatives.
   `GKG_AGENT_ANSWER_MAX_PRODUCTS` (`agent.answer_max_products`, default 10,
   valid integers 1–10) sets that limit, and the request's `max_products`
@@ -432,9 +433,10 @@ reported total counts the available associations when either status is set.
   compatibility with Memgraph 3.14. That version skips a text-index property
   declared after one with a higher internal ID (IDs follow the first use of
   a property name). Memgraph 3.15 indexes `domain_tok` without this ordering.
-- `kind: auto` merges entity and chunk hits by fused score; with a small
-  `limit`, entities (up to two fusion legs) can crowd chunks out — ask for
-  the kind explicitly when that matters.
+- Outside answer mode, `kind: auto` merges entity and passage hits. Dense
+  passage hits put exact entity names first, then alternate passages and
+  entities by rank within each kind. With a small `limit`, entity matches can
+  crowd passages out. In answer mode, mixed search lists products and passages.
 - Traversal surfaces one edge per (head, rel, tail, chunk); the same triple
   appearing in several chunks is intentionally several evidence rows.
 

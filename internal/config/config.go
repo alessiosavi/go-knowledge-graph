@@ -269,7 +269,7 @@ type AgentConfig struct {
 	ContextBudgetKB     int           `yaml:"context_budget_kb"` // cumulative tool-result transcript budget (default 256 KiB)
 	CompactTokens       int           `yaml:"compact_tokens"`
 	ContextWindowTokens int           `yaml:"context_window_tokens"` // zero when the model window is unknown
-	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search before applying the result limit
+	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search outside answer mode
 }
 
 // SearchProductSlots also supplies the default for callers using a literal Config.

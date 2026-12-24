@@ -321,6 +321,28 @@ func TestAskContextTradeTermFollowUp(t *testing.T) {
 	})
 }
 
+func TestAskViewMixedSearchListsOnlyOpenableHits(t *testing.T) {
+	s, stub, store := newAskViewFixture(t, 2,
+		toolCallReply("find", "search", `{"query":"reading lamp"}`), contentReply("Reading lamp."))
+	s.cfg.Agent.AskView = true
+	store.productSearchToolStore = mixedSearchFixture(12, 30)
+	resp, err := s.Ask(t.Context(), AskRequest{Question: "Find a reading lamp.", Domain: answerTestDomain})
+	stub.srv.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := answerToolResults(t, stub, 1)["find"]
+	if len(resp.Evidence) != 1 || string(resp.Evidence[0].Result) != visible {
+		t.Fatal("text view evidence differs from the model's search result")
+	}
+	out := decodeAnswerToolResult[searchOut](t, visible)
+	kinds := searchHitKinds(out.Hits)
+	want := slices.Concat(slices.Repeat([]string{"product"}, 10), slices.Repeat([]string{"chunk"}, 10))
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("hit kinds = %v, want %v", kinds, want)
+	}
+}
+
 func TestAskViewSearchTitle(t *testing.T) {
 	s, _, store := newAskViewFixture(t, 3,
 		toolCallReply("find", "search", `{"query":"sample guide","kind":"chunk"}`),
