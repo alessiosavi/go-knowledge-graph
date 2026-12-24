@@ -230,7 +230,7 @@ func (s *Server) AskHandler() http.Handler {
 			writeAskError(w, err)
 			return err
 		}
-		resp, err := s.runWithEvents(withScope(ctx, scope), req, askEvents{})
+		resp, err := s.runAsk(withScope(ctx, scope), req, askEvents{})
 		if err != nil {
 			slog.Warn("agent: ask failed", "err", err)
 			writeAskError(w, err)

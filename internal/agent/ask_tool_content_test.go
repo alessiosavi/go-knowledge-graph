@@ -14,6 +14,10 @@ import (
 // OpenAI-compatible providers require content on every tool message, so a
 // result clipped by the instruction budget still sends a placeholder.
 func TestAskInstructionsToolMessageKeepsContentAtBudgetEdge(t *testing.T) {
+	forAskViews(t, testAskInstructionsToolMessageKeepsContentAtBudgetEdge)
+}
+
+func testAskInstructionsToolMessageKeepsContentAtBudgetEdge(t *testing.T, view bool) {
 	for _, route := range instructionAskRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			cfg := enabledCfg("https://model.example")
@@ -23,10 +27,14 @@ func TestAskInstructionsToolMessageKeepsContentAtBudgetEdge(t *testing.T) {
 			laterCall.id = "chunk-2"
 			s, turns := askInstructionServer(t, cfg, "",
 				toolCallsReply(firstCall), toolCallsReply(laterCall), contentReply("Desk lamp."))
+			s.cfg.Agent.AskView = view
 			ctx := withScope(t.Context(), graph.Exact("catalog"))
 			baseResult, err := s.execTool(ctx, firstCall.name, json.RawMessage(firstCall.args))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if view {
+				baseResult = modelToolResult(baseResult)
 			}
 			base, err := json.Marshal(baseResult)
 			if err != nil {

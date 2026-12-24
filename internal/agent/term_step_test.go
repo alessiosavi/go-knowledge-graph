@@ -30,6 +30,22 @@ const (
 	termJourneyUnknown = "cccccccccccccccccccccccccccccccc-c0"
 )
 
+func TestReviewerTermPassageOnlyVerified(t *testing.T) {
+	s, _, sim, startup := newTermStepServer(t,
+		toolCallReply("ordinary", "search", `{"kind":"chunk","query":"drive"}`),
+		contentReply("See the manual [["+termJourneyChunkA+"]]."))
+	s.SetVocabulary(startup)
+	sim.chunks = []graph.ChunkSearchRow{{
+		ID: termJourneyChunkA, DocID: sim.docs[termJourneyChunkA].DocumentID, Domain: answerTestDomain,
+		Title: "Guide", Text: "Different excerpt from the ordinary search round.",
+	}}
+	out := checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase + " drive", "store": false}))
+	got := termResponsePassages(t, out)
+	if len(got) != 1 || len(got[0].Excerpts) != 1 || got[0].Excerpts[0].Text != sim.passages[termJourneyChunkA] {
+		t.Fatalf("want exactly the verified term excerpt, got %s", out["passages"])
+	}
+}
+
 type termStepStore struct {
 	*answerProductDetailsHTTPStore
 	passages     map[string]string

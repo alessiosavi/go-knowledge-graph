@@ -84,8 +84,15 @@ func (s *requestScopeStore) ChunkDocuments(_ context.Context, scope graph.Scope,
 }
 
 func TestAskHierarchyJourneysAndWire(t *testing.T) {
+	forAskViews(t, testAskHierarchyJourneysAndWire)
+}
+
+func testAskHierarchyJourneysAndWire(t *testing.T, view bool) {
 	for _, mode := range []string{"in-process", "http", "plan", "stream", "stream-plan"} {
 		t.Run(mode, func(t *testing.T) {
+			if view && mode == "in-process" {
+				t.Skip("the setting is HTTP-only")
+			}
 			plan := strings.Contains(mode, "plan")
 			stream := strings.HasPrefix(mode, "stream")
 			var noLinkRequests [][]byte
@@ -114,9 +121,22 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					cfg := enabledCfg(stub.srv.URL)
 					cfg.Agent.Stream = stream
 					s := NewServer(cfg, nil, nil)
+					s.cfg.Agent.AskView = view
 					store := &requestScopeStore{linked: linked}
 					s.store = store
 
+					if plan && view {
+						var rr *httptest.ResponseRecorder
+						if stream {
+							rr = doReq(t, s.StreamHandler(), http.MethodPost, "/v1/agent/ask/stream", hierarchyQuestion, nil)
+						} else {
+							rr = postAsk(t, s.AskHandler(), hierarchyQuestion)
+						}
+						if !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+							t.Fatalf("expected tool rejection, got HTTP %d: %s", rr.Code, rr.Body)
+						}
+						return
+					}
 					var resp AskResponse
 					switch {
 					case stream:
@@ -244,6 +264,10 @@ func TestAnswerHierarchyKeepsScopeAfterRelink(t *testing.T) {
 }
 
 func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
+	forAskViews(t, testRequestScopeLookupFailureBeforeProvider)
+}
+
+func testRequestScopeLookupFailureBeforeProvider(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name                string
 		err                 error
@@ -258,6 +282,7 @@ func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
 			cfg := enabledCfg(stub.srv.URL)
 			cfg.Agent.AnswerEnabled = true
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			store := &requestScopeStore{resolveErr: tc.err}
 			s.store = store
 			expectAnswerHTTP(t, postAsk(t, s.AskHandler(), hierarchyQuestion), tc.status, tc.askKind, "")
@@ -276,10 +301,15 @@ func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
 }
 
 func TestRequestScopeDeadlineBeforeProvider(t *testing.T) {
+	forAskViews(t, testRequestScopeDeadlineBeforeProvider)
+}
+
+func testRequestScopeDeadlineBeforeProvider(t *testing.T, view bool) {
 	stub := newLLMStub(t, contentReply("Unexpected provider call"))
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.AnswerEnabled = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.timeout = 20 * time.Millisecond
 	s.store = &requestScopeStore{beforeResolve: func(ctx context.Context) { <-ctx.Done() }}
 	for _, tc := range []struct {

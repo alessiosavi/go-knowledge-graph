@@ -398,6 +398,7 @@ func (s *Server) toolGetChunks(ctx context.Context, raw json.RawMessage) (any, e
 	}
 	if answer := answerMode(ctx); answer != nil {
 		req.ProductStores = answer.stores
+		req.WithDisplayTitles = answer.view != nil
 	}
 	if args.WithProducts != nil {
 		var value *bool

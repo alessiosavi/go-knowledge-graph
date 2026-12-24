@@ -115,8 +115,13 @@ func TestAgentAskLogResponseSummaryLifecycle(t *testing.T) {
 }
 
 func TestAgentAskLogValidationBoundaries(t *testing.T) {
+	forAskViews(t, testAgentAskLogValidationBoundaries)
+}
+
+func testAgentAskLogValidationBoundaries(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	s.cfg.Agent.AskView = view
 	s.cfg.Server.APIKey = "fixture-auth"
 	h := responseStateHTTP(s)
 	bearer := map[string]string{"Authorization": "Bearer " + s.cfg.Server.APIKey}
@@ -152,6 +157,10 @@ func TestAgentAskLogValidationBoundaries(t *testing.T) {
 }
 
 func TestAgentAskLogEarlyRejections(t *testing.T) {
+	forAskViews(t, testAgentAskLogEarlyRejections)
+}
+
+func testAgentAskLogEarlyRejections(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name, path, accept, route, failure string
 		status                             int
@@ -167,6 +176,7 @@ func TestAgentAskLogEarlyRejections(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			s := newAskSummaryServer(t, 1)
+			s.cfg.Agent.AskView = view
 			s.cfg.Server.APIKey = "fixture-auth"
 			s.cfg.Agent.Enabled = tc.status == http.StatusNotAcceptable
 			rest := api.NewServer(s.cfg, nil, nil)
@@ -206,11 +216,16 @@ func TestAgentAskLogEarlyRejections(t *testing.T) {
 }
 
 func TestAgentAskLogNegotiatedStreamTerminalError(t *testing.T) {
+	forAskViews(t, testAgentAskLogNegotiatedStreamTerminalError)
+}
+
+func testAgentAskLogNegotiatedStreamTerminalError(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	stub := newLLMStub(t).withStream(sseError("fixture failure"))
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 	rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Fixture input"}`,
 		map[string]string{"Accept": askSSE})
@@ -218,10 +233,18 @@ func TestAgentAskLogNegotiatedStreamTerminalError(t *testing.T) {
 	if rr.Code != http.StatusOK || len(events) != 3 || events[2].name != "error" {
 		t.Fatalf("status = %d, events = %v", rr.Code, events)
 	}
-	checkAskSummaryGolden(t, "sse_terminal_error", askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest)))
+	golden := "sse_terminal_error"
+	if view {
+		golden = "sse_terminal_error_ask_view"
+	}
+	checkAskSummaryGolden(t, golden, askSummary(t, logs.String(), rr.Header().Get(askIDHeaderTest)))
 }
 
 func TestAgentAskLogDeliveryAndUsage(t *testing.T) {
+	forAskViews(t, testAgentAskLogDeliveryAndUsage)
+}
+
+func testAgentAskLogDeliveryAndUsage(t *testing.T, view bool) {
 	const usage = `{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}`
 	for _, tc := range []struct{ route, delivery string }{
 		{"ask", "json"}, {"answer", "json"}, {"ask", "sse"}, {"ask/stream", "sse"},
@@ -229,6 +252,7 @@ func TestAgentAskLogDeliveryAndUsage(t *testing.T) {
 		t.Run(tc.route+"/"+tc.delivery, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, withResponseUsage(contentReply("Fixture output."), usage))
+			s.cfg.Agent.AskView = view
 			h := s.AskHandler()
 			headers := map[string]string{}
 			if tc.delivery == "sse" {
@@ -362,9 +386,14 @@ func TestAgentAskLogReturnedAlternatives(t *testing.T) {
 }
 
 func TestAgentAskLogDuplicateStreamUsage(t *testing.T) {
+	forAskViews(t, testAgentAskLogDuplicateStreamUsage)
+}
+
+func testAgentAskLogDuplicateStreamUsage(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	s := newAskSummaryServer(t, 1, sseContent("A lamp.")+
 		"data: {\"usage\":{\"prompt_tokens\":10},\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":2}}\n\n"+sseDone)
+	s.cfg.Agent.AskView = view
 	rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Find lamps."}`,
 		map[string]string{"Accept": askSSE})
 	events := parseSSE(t, rr.Body.String())
@@ -378,6 +407,10 @@ func TestAgentAskLogDuplicateStreamUsage(t *testing.T) {
 }
 
 func TestAgentAskLogProviderErrorUsage(t *testing.T) {
+	forAskViews(t, testAgentAskLogProviderErrorUsage)
+}
+
+func testAgentAskLogProviderErrorUsage(t *testing.T, view bool) {
 	const usage = `{"prompt_tokens":10,"completion_tokens":2}`
 	for _, tc := range []struct {
 		name, accept, reply string
@@ -390,6 +423,7 @@ func TestAgentAskLogProviderErrorUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			s := newAskSummaryServer(t, 1, tc.reply)
+			s.cfg.Agent.AskView = view
 			rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", `{"question":"Find lamps."}`,
 				map[string]string{"Accept": tc.accept})
 			if rr.Code != tc.status {
@@ -411,10 +445,15 @@ func TestAgentAskLogProviderErrorUsage(t *testing.T) {
 }
 
 func TestAgentAskLogRetryUsagePreservesResponse(t *testing.T) {
+	forAskViews(t, testAgentAskLogRetryUsagePreservesResponse)
+}
+
+func testAgentAskLogRetryUsagePreservesResponse(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	const failed = `{"usage":{"prompt_tokens":10,"completion_tokens":2},"error":{"message":"fixture failure"}}`
 	const accepted = `{"prompt_tokens":20,"completion_tokens":3}`
 	s := newAskSummaryServer(t, 1, failed, withResponseUsage(contentReply("A lamp."), accepted).body)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = []time.Duration{0}
 	rr := postResponse(s, responseBody(`,"include":["usage"]`))
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
@@ -435,6 +474,10 @@ func TestAgentAskLogRetryUsagePreservesResponse(t *testing.T) {
 }
 
 func TestAgentAskLogJSONWriteFailure(t *testing.T) {
+	forAskViews(t, testAgentAskLogJSONWriteFailure)
+}
+
+func testAgentAskLogJSONWriteFailure(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name, request string
 		status        int
@@ -445,6 +488,7 @@ func TestAgentAskLogJSONWriteFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			s := newAskSummaryServer(t, 1, contentReply("A lamp.").body)
+			s.cfg.Agent.AskView = view
 			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), failWriteAt: 1}
 			r := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(tc.request))
 			s.AskHandler().ServeHTTP(w, r)

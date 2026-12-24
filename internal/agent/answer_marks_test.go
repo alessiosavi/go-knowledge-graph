@@ -12,6 +12,14 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
+func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
+	return resolveAnswerMarks(text, seen, maxProducts, false)
+}
+
+func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markResult {
+	return resolveAnswerMarks(text, seen, maxProducts, true)
+}
+
 func checkMarks(t *testing.T, text string, seen *seenIndex, products, chunks []string, dropped int, summary string) {
 	t.Helper()
 	got := resolveMarks(text, seen, config.MaxAnswerProducts)
