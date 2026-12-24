@@ -453,7 +453,7 @@ func TestEvalAgentRefusesEmptyStopFile(t *testing.T) {
 
 func TestEvalAgentRefusesStopFileAliases(t *testing.T) {
 	for _, test := range []struct{ field, kind string }{
-		{"--out", "direct"}, {"--out", "directory link"}, {"--out", "dangling link"},
+		{"--out", "direct"}, {"--out", "directory link"}, {"--out", "other case"},
 		{"--ledger", "symbolic link"}, {"--embed-ledger", "hard link"},
 	} {
 		t.Run(test.field+"/"+test.kind, func(t *testing.T) {
@@ -470,8 +470,8 @@ func TestEvalAgentRefusesStopFileAliases(t *testing.T) {
 				if err = os.Symlink(dir, opt.stopFile); err == nil {
 					opt.stopFile = filepath.Join(opt.stopFile, filepath.Base(path))
 				}
-			case "dangling link":
-				err = os.Symlink(filepath.Base(path), opt.stopFile)
+			case "other case":
+				opt.stopFile = filepath.Join(dir, strings.ToUpper(filepath.Base(path)))
 			default:
 				if err := os.WriteFile(path, []byte("fixture ledger"), 0600); err != nil {
 					t.Fatal(err)

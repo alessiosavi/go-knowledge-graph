@@ -2293,7 +2293,9 @@ Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1) and due for
 removal after seven consecutive days without recorded calls on every gkg box.
 With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
-binds its view, prompts and tool limit in the output settings hash.
+binds its view, prompts and tool limit in the output settings hash. A reply
+without an answer is recorded with `error_class` `no_answer` or
+`final_turn_failed`, and a failed read of the domain's shops fails the row.
 The question can also set a `domain` and override `reasoning_effort` with a value
 the configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.

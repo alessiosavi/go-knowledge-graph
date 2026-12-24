@@ -231,7 +231,11 @@ func TestEvalAgentAskViewRow(t *testing.T) {
 			agentEvalReply(w, "A fixture [[fixture.invalid:hidden]].")
 		}
 	})
-	fixture := newAgentEvalFixture(t, provider, agentEvalQuestion("text", false))
+	dir := t.TempDir()
+	fixture := agentEvalFixture{questions: filepath.Join(dir, "questions.jsonl"), out: filepath.Join(dir, "answers.jsonl"),
+		ledger: filepath.Join(dir, "ledger.jsonl"), manifest: strings.Repeat("a", 64), runID: "agent-block", allotment: "10"}
+	fixture.setLedger(t, "DS", agentEvalTestModel)
+	writeJudgeEvalInput(t, fixture.questions, agentEvalQuestion("text", false))
 	cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AskView: true, Auth: config.AuthStatic, BaseURL: provider.URL, Model: agentEvalTestModel}}
 	opt := evalAgentOptions{questions: fixture.questions, out: fixture.out, ledger: fixture.ledger, genesis: fixture.genesis,
 		manifest: fixture.manifest, runID: fixture.runID, allotment: fixture.allotment, arm: "DS", family: "A", route: evalAskRoute}
@@ -258,5 +262,82 @@ func TestEvalAgentAskViewRow(t *testing.T) {
 		len(row.Evidence) != 1 || row.Evidence[0].Tool != "search" || !strings.Contains(row.Evidence[0].Visible, "Fixture keyword") ||
 		len(row.SearchLegs) != 1 || len(row.Calls) != 2 {
 		t.Fatalf("text eval output = %s", raw)
+	}
+}
+
+type evalBrokenBindingStore struct{ evalResponsesStore }
+
+func (evalBrokenBindingStore) DomainStores(context.Context, string) (bool, []string, error) {
+	return false, nil, errors.New("simulated graph read failure")
+}
+
+// A stock sentence or an answer without its shop data must not count as an answer.
+func TestEvalTextFailureRows(t *testing.T) {
+	for _, problem := range []string{"blank", "final-404", "graph"} {
+		for _, mode := range []string{"chain", "standalone-json", "standalone-stream"} {
+			t.Run(problem+"/"+mode, func(t *testing.T) {
+				provider, script := startAgentEvalProvider(t, func(w http.ResponseWriter, n int, req agentEvalWireRequest) {
+					switch problem {
+					case "blank":
+						if req.Stream {
+							agentEvalStream(w, `{"choices":[{"index":0,"delta":{"content":"   "}}]}`)
+						} else {
+							agentEvalReply(w, "   ")
+						}
+					case "final-404":
+						if n == 0 {
+							if req.Stream {
+								agentEvalStream(w, strings.Replace(agentEvalStreamTool, "cypher", "unknown", 1))
+							} else {
+								agentEvalReply(w, "", agentEvalTool("id", "unknown", "{}"))
+							}
+						} else {
+							w.WriteHeader(http.StatusNotFound) // not retried
+						}
+					case "graph":
+						if req.Stream {
+							agentEvalStream(w, agentEvalStreamAnswer)
+						} else {
+							agentEvalReply(w, "Ungrounded fixture.")
+						}
+					}
+				})
+				cfg := config.Config{Agent: config.AgentConfig{
+					Enabled: true, AnswerEnabled: true, AskView: true, BaseURL: provider.URL,
+					MaxSteps: 1, Stream: mode == "standalone-stream",
+				}}
+				option := agent.WithEvalStore(evalResponsesStore{})
+				if problem == "graph" {
+					option = agent.WithEvalStore(evalBrokenBindingStore{})
+				}
+				server := agent.NewEvalServer(cfg, nil, nil, option)
+				if mode != "chain" {
+					question := evalAgentQuestion{id: "probe", ask: agent.AskRequest{Question: "Read a fixture.", Domain: evalAnswerTestDomain}, sse: cfg.Agent.Stream}
+					row, _ := evalAgentAskRow(t.Context(), server, new(llmusage.Transport), question, evalAgentMetadata{}, true)
+					if row.ErrorClass == nil {
+						t.Errorf("successful row answer=%q, sse=%+v, provider calls=%d", row.Answer, row.SSE, len(script.sent()))
+					}
+					return
+				}
+				q := evalAgentQuestion{id: "probe", answer: []byte(`{"domain":"eval-agent-answer","store":false,"include":["all"]}`),
+					turns: []string{"Read a fixture.", "Continue."}, routes: []string{evalAskRoute, evalResponsesRoute}}
+				var rows []evalAgentStructuredAnswer
+				err := runEvalAgentChain(t.Context(), evalAgentChainHandler(server, q), nil, q,
+					evalAgentMetadata{}, evalgate.HistoryCommerce, func() error { return nil },
+					func(row evalAgentStructuredAnswer) error { rows = append(rows, row); return nil }, false)
+				if err != nil || len(rows) != 2 {
+					t.Fatalf("rows=%d err=%v", len(rows), err)
+				}
+				raw, err := json.Marshal(rows[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				scored, err := evalgate.DecodeRow(raw)
+				if err != nil || !scored.Error || rows[0].Status != "failed" || rows[1].ErrorClass != evalgate.PriorTurnFailed {
+					t.Errorf("first row HTTP=%d status=%q error=%q scorer_error=%t decode_error=%v text=%q; next error=%q; calls=%d",
+						rows[0].HTTPStatus, rows[0].Status, rows[0].ErrorClass, scored.Error, err, scored.Response.OutputText, rows[1].ErrorClass, len(script.sent()))
+				}
+			})
+		}
 	}
 }
