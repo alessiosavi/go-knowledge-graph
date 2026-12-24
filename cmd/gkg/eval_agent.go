@@ -114,6 +114,9 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("eval-agent", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
+		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|responses] [--snapshot ID] [--provider-arm DS|GM]")
+		fmt.Fprintln(stderr, "The default route is ask. The structured responses route requires --snapshot.")
+		fmt.Fprintln(stderr, "Question rows with turns require --route responses.")
 		fmt.Fprintln(stderr, "For streaming text answers, use an ask question row with sse set to true.")
 		fs.PrintDefaults()
 	}
@@ -166,6 +169,10 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	}
 	if err := opt.validateEmbeddingFlags(); err != nil {
 		fmt.Fprintf(stderr, "gkg eval-agent: %v\n", err)
+		return 2
+	}
+	if opt.route == "answer" {
+		fmt.Fprintln(stderr, "gkg eval-agent: --route answer was retired; use --route responses")
 		return 2
 	}
 	if fs.NArg() != 0 || opt.questions == "" || opt.out == "" || opt.arm == "" || opt.route == "" ||

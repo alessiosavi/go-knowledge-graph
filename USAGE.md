@@ -1947,8 +1947,9 @@ Names go only to `--out`. Stdout contains aggregates.
 
 ### Agent request logs
 
-The ask, ask stream, and answer endpoints return `X-Gkg-Ask-Id` when the
-request reaches the agent handler, including errors. The Responses endpoint
+Ask (`POST /v1/agent/ask`) in JSON or SSE mode and Responses
+(`POST /v1/agent/responses`) return `X-Gkg-Ask-Id` when the request reaches
+the agent handler, including errors. The Responses endpoint
 also returns the header on bearer rejections and uses the same ID in the
 success payload's `id` field. For SSE, the ID is available in the response
 headers before the first event. The server's `http` access record includes

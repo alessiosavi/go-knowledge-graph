@@ -305,6 +305,40 @@ Name "Lamp A": 1 products
 	}
 }
 
+func TestResponseFirstProviderRequest(t *testing.T) {
+	store := answerJourneyStore()
+	product := store.cards.Cards[lampA].Product
+	product.Title, product.Domain = "Night Light", answerTestDomain
+	store.matchNames = scanNamedProducts([]graph.Product{product})
+	s, stub := newAnswerHTTPServer(t, store, 2, contentReply("One lamp."))
+	s.cfg.Agent.AnswerNamedProducts = true
+	s.cfg.ProductText.Search = true
+	s.cfg.Agent.ContextWindowTokens, s.cfg.Agent.MaxTokens = 32768, new(1024)
+	s.cfg.Agent.TopKEnabled, s.cfg.Agent.ReasoningEfforts = true, []string{"high"}
+	checkResponse(t, postResponse(s, `{"input":"  Find Night Light  ","domain":"catalog","max_products":2,`+
+		`"generation":{"temperature":0.4,"top_p":0.8,"top_k":20,"reasoning_effort":"high"}}`))
+	stub.srv.Close()
+	if len(stub.requests) != 1 {
+		t.Fatalf("provider requests = %d, want one", len(stub.requests))
+	}
+	req := stub.requests[0]
+	messages := requestMessages(t, req)
+	if system := messages[0]["content"].(string); !strings.Contains(system, wantResponseMeaningQuery) {
+		t.Error("first system message is missing the meaning search guidance")
+	}
+	user := messages[1]["content"].(string)
+	if !strings.Contains(user, "Catalogue lookup: products whose names") || !strings.Contains(user, lampA) {
+		t.Errorf("first user message is missing the catalogue match: %s", user)
+	}
+	for field, want := range map[string]any{
+		"temperature": 0.4, "top_p": 0.8, "top_k": 20.0, "reasoning_effort": "high", "max_tokens": 1024.0,
+	} {
+		if got := req[field]; got != want {
+			t.Errorf("%s = %v, want %v", field, got, want)
+		}
+	}
+}
+
 func TestResponsePromptsCallerExceptions(t *testing.T) {
 	for _, mode := range []instructionsMode{instructionsAppend, instructionsReplace} {
 		t.Run(string(mode), func(t *testing.T) {

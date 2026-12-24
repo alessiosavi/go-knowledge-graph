@@ -137,7 +137,7 @@ func (w *askHTTPWriter) rejectBody(status int, class, detail string) {
 
 // decodeAskQuestion decodes and validates the ask request body, writing the
 // JSON error response itself when the request is unusable.
-func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, *agentHTTPContext, bool) {
+func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, *responseHTTPContext, bool) {
 	var body struct {
 		AskRequest
 		Instructions     json.RawMessage `json:"instructions"`
@@ -192,14 +192,14 @@ func (s *Server) decodeAskInstructions(req *AskRequest, instructions, mode json.
 	return nil
 }
 
-func (s *Server) decodeAskContext(raw json.RawMessage) (*agentHTTPContext, error) {
+func (s *Server) decodeAskContext(raw json.RawMessage) (*responseHTTPContext, error) {
 	if raw == nil || jsontext.Value(raw).Kind() == jsontext.KindNull {
 		return nil, nil
 	}
 	if !s.cfg.Agent.AskView {
 		return nil, errors.New("context is not supported on this server")
 	}
-	var input agentHTTPContext
+	var input responseHTTPContext
 	if err := decodeAskField(raw, "context", &input, jsonv2.RejectUnknownMembers(true)); err != nil {
 		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
 			syntax.JSONPointer = "/context" + syntax.JSONPointer
@@ -229,7 +229,7 @@ func decodeAskField(raw json.RawMessage, field string, dst any, opts ...jsonv2.O
 
 // prepareHTTPAsk resolves scope and validates caller context before sending a reply.
 // With product IDs, it also supplies the domain binding to the run.
-func (s *Server) prepareHTTPAsk(w *askHTTPWriter, ctx context.Context, req *AskRequest, input *agentHTTPContext) (context.Context, []string, error) {
+func (s *Server) prepareHTTPAsk(w *askHTTPWriter, ctx context.Context, req *AskRequest, input *responseHTTPContext) (context.Context, []string, error) {
 	scope, err := s.resolveRequestScope(ctx, req.Domain)
 	if err != nil {
 		writeAskError(w, err)
