@@ -41,17 +41,20 @@ type evalAgentOptions struct {
 }
 
 const (
-	evalAskRoute          = "ask"
-	evalResponsesRoute    = "responses"
+	evalAskRoute          = evalgate.AskRoute
+	evalResponsesRoute    = evalgate.ResponsesRoute
 	evalResponsesContract = "gkg-answer/2"
+	evalAskPath           = "/v1/agent/ask"
 )
 
 type evalAgentQuestion struct {
 	id       string
+	route    string
 	ask      agent.AskRequest
 	sse      bool
 	answer   []byte
 	turns    []string
+	routes   []string
 	progress evalAgentChainProgress
 }
 
@@ -78,6 +81,7 @@ type evalAgentAnswer struct {
 	Calls                 []llmusage.Call      `json:"calls"`
 	SSE                   *evalAgentSSE        `json:"sse"`
 	DiscardedExtraContent int                  `json:"discarded_extra_content"`
+	SearchLegs            []map[string]int     `json:"search_legs,omitempty"`
 }
 
 type evalAgentStructuredAnswer struct {
@@ -147,15 +151,20 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if code := llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr); code != 0 {
-		return code
-	}
-	var emptyEmbeddingFlag bool
+	var emptyStopFlag, emptyEmbeddingFlag bool
 	fs.Visit(func(f *flag.Flag) {
-		if strings.HasPrefix(f.Name, "embed-") && f.Value.String() == "" {
-			emptyEmbeddingFlag = true
+		if f.Value.String() == "" {
+			emptyStopFlag = emptyStopFlag || f.Name == "stop-file"
+			emptyEmbeddingFlag = emptyEmbeddingFlag || strings.HasPrefix(f.Name, "embed-")
 		}
 	})
+	if emptyStopFlag {
+		fmt.Fprintln(stderr, "gkg eval-agent: --stop-file requires a nonempty value")
+		return 2
+	}
+	if code := opt.checkStopFile(stderr); code != 0 {
+		return code
+	}
 	if emptyEmbeddingFlag {
 		fmt.Fprintln(stderr, "gkg eval-agent: embedding safety flags require nonempty values")
 		return 2
@@ -218,7 +227,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 
 func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config.Config, stderr io.Writer,
 	openGraph func(context.Context, search.QueryEmbedder) (*graph.Store, func(), error), options ...agent.EvalOption) int {
-	if code := llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr); code != 0 {
+	if code := opt.checkStopFile(stderr); code != 0 {
 		return code
 	}
 	report := func(err error, code int) int {
@@ -322,7 +331,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 		}
 	}
 	opt.bindInvocation = slices.ContainsFunc(questions, func(q evalAgentQuestion) bool { return len(q.turns) != 0 })
-	if opt.snapshotID != "" {
+	if opt.snapshotID != "" || (opt.route == evalAskRoute && cfg.Agent.AskView) {
 		opt.settingsHash, err = boundEvalAgentSettings(cfg, opt, questions, validManifest)
 		if err != nil {
 			return fail(err)
@@ -383,7 +392,10 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 			if q.progress.next == len(q.turns) {
 				continue
 			}
-		} else if _, answered := done[q.id]; answered {
+		} else if saved, answered := done[q.id]; answered {
+			if saved != nil {
+				return fail(fmt.Errorf("saved row %q is a turn but the frozen question is not a chain", q.id))
+			}
 			continue
 		}
 		pending = append(pending, q)
@@ -480,7 +492,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 			appendRow := func(row evalAgentStructuredAnswer) error {
 				return appendEvalAgentAttempt(out, enc, row, nil)
 			}
-			if err := runEvalAgentChain(ctx, server.ResponsesHandler(), transport, q, metadata, opt.historyProfile, check, appendRow, safety); err != nil {
+			if err := runEvalAgentChain(ctx, evalAgentChainHandler(server, q), transport, q, metadata, opt.historyProfile, check, appendRow, safety); err != nil {
 				if stopped := ledger.Check(); evalAgentInterrupted(stopped, safety) {
 					return fail(stopped)
 				}
@@ -497,7 +509,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 			row, answerErr = answer, err
 			finished = answer.ErrorClass == ""
 		} else {
-			answer, permanent := evalAgentAskRow(ctx, server, transport, q, metadata)
+			answer, permanent := evalAgentAskRow(ctx, server, transport, q, metadata, cfg.Agent.AskView)
 			row, stopAfterAppend = answer, permanent
 			finished = answer.ErrorClass == nil
 		}
@@ -547,7 +559,7 @@ func withEvalAgentRequest(ctx context.Context, id string, observation *agent.Eva
 	return agent.WithEvalObservation(llmusage.WithID(ctx, id), observation)
 }
 
-func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentAnswer, bool) {
+func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata, view bool) (evalAgentAnswer, bool) {
 	row := evalAgentAnswer{evalAgentMetadata: metadata}
 	ctx, stats := withEvalEmbeddingStats(ctx)
 	started := time.Now()
@@ -573,9 +585,15 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 		row.Evidence = []agent.EvalEvidence{}
 	}
 	row.Steps = observation.Steps
+	if view {
+		row.SearchLegs = observation.SearchLegs
+	}
 	row.ToolErrors, row.UnknownTools = observation.ToolErrors, observation.UnknownTools
 	row.DiscardedExtraContent = observation.DiscardedExtraContent
 	class, permanent := agent.EvalErrorClass(askErr)
+	if class == "" {
+		class = observation.Unanswered
+	}
 	if class != "" {
 		row.ErrorClass = &class
 	} else {
@@ -589,9 +607,13 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 	var observation agent.EvalObservation
 	ctx, stats := withEvalEmbeddingStats(ctx)
 	ctx = withEvalAgentRequest(ctx, q.id, &observation)
-	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
+	route, path := evalResponsesRoute, api.ResponsesPath
+	if q.route == evalAskRoute {
+		route, path = evalAskRoute, evalAskPath
+	}
+	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: route,
 		VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.ResponsesPath, bytes.NewReader(q.answer))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(q.answer))
 	if err != nil {
 		row.ErrorClass = "request"
 		return row, err
@@ -621,7 +643,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 		row.ErrorClass, row.ResponseText = "decode", w.String()
 	} else {
 		row.Response = w.Bytes()
-		if w.status < 400 && (response.Contract != evalResponsesContract ||
+		if route == evalResponsesRoute && w.status < 400 && (response.Contract != evalResponsesContract ||
 			response.Status != "completed" && response.Status != "incomplete" && response.Status != "failed") {
 			row.ErrorClass = "decode"
 		}
@@ -638,6 +660,8 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 			class = response.Error
 		}
 		row.ErrorClass = class
+	} else if observation.Unanswered != "" {
+		row.ErrorClass = observation.Unanswered
 	} else if w.status >= 400 {
 		row.ErrorClass = response.Error
 		if row.ErrorClass == "" {
@@ -693,9 +717,17 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 	}
 	selectID := func(id string) bool { return len(onlyIDs) == 0 || selected[id] }
 	err = scanEvalJSONL(f, func(raw []byte) error {
-		turns, err := evalgate.ReadQuestionTurns(raw)
+		turns, routes, err := evalgate.ReadQuestionTurns(raw)
 		if err != nil {
 			return err
+		}
+		if len(routes) != 0 {
+			if opt.route != evalResponsesRoute {
+				return errors.New("routes require --route responses")
+			}
+			if !cfg.AskView {
+				return errors.New("routes require GKG_AGENT_ASK_VIEW=true")
+			}
 		}
 		if opt.route == evalResponsesRoute {
 			var row struct {
@@ -730,7 +762,7 @@ func readEvalAgentQuestions(opt evalAgentOptions, cfg config.AgentConfig) ([]eva
 						return fmt.Errorf("chain %q: %w", row.ID, err)
 					}
 				}
-				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload, turns: turns})
+				questions = append(questions, evalAgentQuestion{id: row.ID, answer: payload, turns: turns, routes: routes})
 			}
 			return nil
 		}
@@ -855,7 +887,9 @@ func openEvalAgentResume(opt evalAgentOptions, model string, ledgerFiles ...os.F
 		if row.Route != nil {
 			route = *row.Route
 		}
-		if route != opt.route {
+		// An invocation rooted in responses can also contain ask chain turns.
+		// Resume verifies each saved turn against the frozen route by ordinal.
+		if route != opt.route && !(opt.route == evalResponsesRoute && route == evalAskRoute && row.Turn != nil) {
 			return fmt.Errorf("answer route mismatch: row has %q, requested %q", route, opt.route)
 		}
 		if row.SnapshotID != opt.snapshotID {
@@ -900,7 +934,7 @@ func askEvalAgentStream(ctx context.Context, server *agent.Server, q evalAgentQu
 	if err != nil {
 		return agent.AskResponse{}, agent.EvalObservation{}, err
 	}
-	const path = "/v1/agent/ask"
+	const path = evalAskPath
 	// Authenticate the ephemeral loopback listener before running a metered ask.
 	authorization := "Bearer " + rand.Text()
 	mux := http.NewServeMux()

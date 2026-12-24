@@ -119,8 +119,19 @@ func (u *responseUsageWire) decode() *Usage {
 		Steps: *u.Steps, ToolCalls: *u.ToolCalls, Estimated: *u.Estimated}
 }
 
+func decodeAskReply(raw json.RawMessage) (string, bool) {
+	var body struct {
+		Answer *string `json:"answer"`
+		Steps  *int    `json:"steps"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.Answer == nil || body.Steps == nil || *body.Steps < 0 {
+		return "", false
+	}
+	return *body.Answer, true
+}
+
 // DecodeRow distinguishes an unreadable record from an identified answer error.
-// Fixed and chain rows share the same response contract.
+// Chain rows may hold either HTTP reply shape.
 func DecodeRow(raw []byte) (Row, error) {
 	var row Row
 	var wire struct {
@@ -138,6 +149,15 @@ func DecodeRow(raw []byte) (Row, error) {
 	if wire.PreCleaningReply != nil {
 		row.PreCleaningReply = *wire.PreCleaningReply
 	}
+	if row.Route == AskRoute {
+		text, ok := decodeAskReply(wire.Response)
+		row.Error = row.HTTPStatus != 200 || row.ErrorClass != "" || !ok || wire.PreCleaningReply == nil
+		if !row.Error {
+			row.Response.Status, row.Response.OutputText = "completed", text
+		}
+		return row, nil
+	}
+
 	var response struct {
 		*Response
 		ID           *string            `json:"id"`
@@ -179,7 +199,7 @@ func DecodeRow(raw []byte) (Row, error) {
 		}
 	}
 	r.Usage = response.Usage.decode()
-	row.Error = row.Route != "responses" || row.HTTPStatus != 200 || row.ErrorClass != "" || badBody || badPassage || wire.PreCleaningReply == nil ||
+	row.Error = row.Route != ResponsesRoute || row.HTTPStatus != 200 || row.ErrorClass != "" || badBody || badPassage || wire.PreCleaningReply == nil ||
 		r.Contract != responseContract || r.Status != "completed" || response.ID == nil || response.OutputText == nil ||
 		r.Products == nil || r.Alternatives == nil || r.Passages == nil || r.Usage == nil
 	return row, nil

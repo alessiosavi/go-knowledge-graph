@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
@@ -24,8 +25,17 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		"enabled": cfg.ProductText.Search, "floor": cfg.ProductText.Floor,
 		"search_timeout": cfg.ProductText.SearchTimeout, "auto_timeout": cfg.ProductText.AutoTimeout,
 	}
+	askView := cfg.Agent.AskView && (opt.route == evalAskRoute || slices.ContainsFunc(questions, func(q evalAgentQuestion) bool {
+		return slices.Contains(q.routes, evalAskRoute)
+	}))
+	if askView {
+		settings["ask_view"] = "structured"
+		delete(settings["agent"].(map[string]any), "system_prompt_sha256")
+	}
 	if opt.route == evalResponsesRoute {
 		settings["responses_contract"] = evalResponsesContract
+	}
+	if opt.route == evalResponsesRoute || askView {
 		settings["responses_prompts"] = agent.EvalResponsePrompts(cfg)
 		settings["responses_total_tool_limit"] = cfg.Agent.ResponseToolCallLimit()
 	}
@@ -35,6 +45,7 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 		SSE    bool
 		Answer []byte
 		Turns  []string `json:"turns,omitempty"`
+		Routes []string `json:"routes,omitempty"`
 	}
 	requests := make([]request, 0, len(questions))
 	for _, q := range questions {
@@ -45,7 +56,7 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 			}
 			settings["history_profile"] = profile
 		}
-		requests = append(requests, request{ID: q.id, Ask: q.ask, SSE: q.sse, Answer: q.answer, Turns: q.turns})
+		requests = append(requests, request{ID: q.id, Ask: q.ask, SSE: q.sse, Answer: q.answer, Turns: q.turns, Routes: q.routes})
 	}
 	settings["selected_requests"] = requests
 	return hashEvalSettingsProjection(settings)

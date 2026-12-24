@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
+	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
@@ -22,17 +23,29 @@ func evalAgentChainPayload(payload []byte) ([]byte, error) {
 		return nil, err
 	}
 	delete(wire, "turns")
+	delete(wire, "routes")
 	wire["store"] = json.RawMessage("false")
 	wire["include"] = json.RawMessage(`["all"]`)
 	return json.Marshal(wire)
 }
 
-func evalAgentTurnPayload(base []byte, input string, history []agent.HistoryTurn) ([]byte, error) {
+func evalAgentTurnPayload(base []byte, route, input string, history []agent.HistoryTurn) ([]byte, error) {
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(base, &wire); err != nil {
 		return nil, err
 	}
-	wire["input"], _ = json.Marshal(input)
+	if route == evalAskRoute {
+		ask := make(map[string]json.RawMessage)
+		for _, field := range []string{"domain", "generation", "instructions", "instructions_mode", "context"} {
+			if value, ok := wire[field]; ok {
+				ask[field] = value
+			}
+		}
+		wire = ask
+		wire["question"], _ = json.Marshal(input)
+	} else {
+		wire["input"], _ = json.Marshal(input)
+	}
 	if len(history) > 0 {
 		ctx := make(map[string]json.RawMessage)
 		if raw := wire["context"]; raw != nil {
@@ -44,6 +57,13 @@ func evalAgentTurnPayload(base []byte, input string, history []agent.HistoryTurn
 		wire["context"], _ = json.Marshal(ctx)
 	}
 	return json.Marshal(wire)
+}
+
+func (q evalAgentQuestion) turnRoute(index int) string {
+	if len(q.routes) != 0 {
+		return q.routes[index]
+	}
+	return evalResponsesRoute
 }
 
 // Resume from a durable prefix, verifying the same evidence the scorer uses.
@@ -58,12 +78,23 @@ func resumeEvalAgentChain(q evalAgentQuestion, done map[string]*evalgate.ChainRe
 		if i != progress.next || saved == nil {
 			return progress, fmt.Errorf("saved turn %q does not match the frozen chain prefix", id)
 		}
-		if _, err := progress.VerifyTurn(profile, i+1, input, *saved); err != nil {
+		if _, err := progress.VerifyTurn(profile, i+1, input, q.turnRoute(i), *saved); err != nil {
 			return progress, fmt.Errorf("saved turn %q: %w", id, err)
 		}
 		progress.next++
 	}
 	return progress, nil
+}
+
+func evalAgentChainHandler(server *agent.Server, q evalAgentQuestion) http.Handler {
+	responses := server.ResponsesHandler()
+	if len(q.routes) == 0 {
+		return responses
+	}
+	mux := http.NewServeMux()
+	mux.Handle(api.ResponsesPath, responses)
+	mux.Handle(evalAskPath, server.AskHandler())
+	return mux
 }
 
 func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llmusage.Transport, q evalAgentQuestion,
@@ -74,13 +105,13 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		input := q.turns[i]
+		input, route := q.turns[i], q.turnRoute(i)
 		metadata.ID = evalgate.TurnID(q.id, i+1)
 		turn := &evalgate.ChainTurn{Turn: i + 1, Input: input, HistoryProfile: profile,
 			HistoryWindow: []evalgate.HistoryEvidence{}}
 		if progress.Failed {
 			turn.Status, turn.Reason = "failed", evalgate.PriorTurnFailed
-			row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
+			row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: route,
 				ErrorClass: turn.Reason, VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{},
 				ChainTurn: turn}
 			if ctx.Value(evalEmbeddingTelemetryKey{}) != nil {
@@ -98,11 +129,11 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 		if err != nil {
 			return fmt.Errorf("turn %q: %w", metadata.ID, err)
 		}
-		payload, err := evalAgentTurnPayload(q.answer, input, history)
+		payload, err := evalAgentTurnPayload(q.answer, route, input, history)
 		if err != nil {
 			return fmt.Errorf("turn %q: %w", metadata.ID, err)
 		}
-		request := evalAgentQuestion{id: metadata.ID, answer: payload}
+		request := evalAgentQuestion{id: metadata.ID, answer: payload, route: route}
 		row, answerErr := evalAgentAnswerRow(ctx, handler, transport, request, metadata)
 		if err := check(); evalAgentInterrupted(err, safety) {
 			return err
@@ -115,7 +146,7 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 			}
 		}
 		turn.HistoryWindow = evidence
-		reply := evalgate.ChainRecord{HTTPStatus: row.HTTPStatus, ErrorClass: row.ErrorClass, Response: row.Response}
+		reply := evalgate.ChainRecord{Route: row.Route, HTTPStatus: row.HTTPStatus, ErrorClass: row.ErrorClass, Response: row.Response}
 		status, text := reply.ReplayOutcome(profile)
 		if status == "failed" {
 			if row.ErrorClass == "" {

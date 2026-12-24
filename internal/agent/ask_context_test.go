@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -208,6 +209,39 @@ func TestAskFailureLogOff(t *testing.T) {
 				}
 				if got := records[0]; got["error_class"] != "agent_error" || got["upstream_status"] != float64(413) || got["ask_id"] == "" {
 					t.Errorf("failure warning = %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAskHTTPObservesPreflightFailures(t *testing.T) {
+	for _, accept := range []string{"application/json", "text/event-stream", "image/png"} {
+		for _, test := range []struct {
+			name, body string
+			graphErr   error
+			want       int
+		}{
+			{"invalid context", `{"question":"Fixture","context":{"product_ids":["fixture.invalid:item"]}}`, nil, 400},
+			{"failed graph read", fmt.Sprintf(`{"question":"Fixture","domain":%q,"context":{"product_ids":[%q]}}`, answerTestDomain, lampA), errors.New("fixture graph unavailable"), 502},
+		} {
+			t.Run(accept+"/"+test.name, func(t *testing.T) {
+				s, stub, store := newAskViewFixture(t, 2)
+				s.cfg.Agent.AskView = true
+				store.domains = func(context.Context, string) (bool, []string, error) { return false, nil, test.graphErr }
+				var observation EvalObservation
+				req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(test.body))
+				req.Header.Set("Accept", accept)
+				req.Header.Set("Content-Type", "application/json")
+				rr := httptest.NewRecorder()
+				s.AskHandler().ServeHTTP(rr, req.WithContext(WithEvalObservation(t.Context(), &observation)))
+				want := test.want
+				if accept == "image/png" {
+					want = 406
+				}
+				stub.srv.Close()
+				if rr.Code != want || observation.Err == nil || len(stub.requests) != 0 {
+					t.Fatalf("HTTP %d, observer error %v, model calls %d; want HTTP %d and an observed preflight failure", rr.Code, observation.Err, len(stub.requests), want)
 				}
 			})
 		}

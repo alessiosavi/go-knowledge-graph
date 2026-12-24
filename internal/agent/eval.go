@@ -130,6 +130,7 @@ type EvalObservation struct {
 	DiscardedExtraContent int
 	Steps                 int
 	Err                   error
+	Unanswered            string // Why a text ask replied with a stock sentence: no_answer or final_turn_failed.
 	AnswerText            string // Final reply before citation markers are removed, for answer mode only.
 	NamedProducts         *EvalNamedProducts
 	SearchLegs            []map[string]int

@@ -76,6 +76,7 @@ func TestEvalAgentSafety(t *testing.T) {
 		{name: "budget-ask", reply: []string{"no-usage"}, wantCode: 4, wantRows: 1, llm: 1},
 		{name: "budget-chain", route: "responses", reply: []string{"no-usage"}, wantCode: 4, wantRows: 1, llm: 1},
 		{name: "output-limit", wantCode: 2},
+		{name: "mixed-text-429", route: "responses", reply: []string{"ok", "429"}, source: "llm", stopID: "chain#t2", wantCode: 5, wantRows: 1, llm: 2},
 		{name: "chain", route: "responses", reply: []string{"ok", "429"}, source: "llm", stopID: "chain#t2", wantCode: 5, wantRows: 1, llm: 2},
 		{name: "retry-500", reply: []string{"500", "ok", "ok"}, wantRows: 2, llm: 3},
 		{name: "unflagged-429", reply: []string{"429", "ok", "ok"}, wantRows: 2, llm: 3},
@@ -164,8 +165,13 @@ func TestEvalAgentSafety(t *testing.T) {
 				opt.stopFile = ""
 			}
 			if tc.route == "responses" && tc.wantRows == 1 {
-				writeJudgeEvalInput(t, f.questions, map[string]any{"id": "chain", "domain": evalAnswerTestDomain,
-					"turns": []string{"First", "Second", "Third"}})
+				question := map[string]any{"id": "chain", "domain": evalAnswerTestDomain,
+					"turns": []string{"First", "Second", "Third"}}
+				if tc.name == "mixed-text-429" {
+					cfg.Agent.AskView = true
+					question["routes"] = []string{"responses", "ask", "responses"}
+				}
+				writeJudgeEvalInput(t, f.questions, question)
 			} else {
 				var questions []map[string]any
 				ids := []string{"one", "two"}
@@ -435,5 +441,58 @@ func TestEvalAgentStopFolderMissing(t *testing.T) {
 	if code := runEvalAgent([]string{"--stop-file", path}, &stderr); code != 2 ||
 		!strings.Contains(stderr.String(), "stop file folder") {
 		t.Fatalf("exit=%d stderr=%s", code, &stderr)
+	}
+}
+
+func TestEvalAgentRefusesEmptyStopFile(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := runEvalAgent([]string{"--stop-file="}, &stderr); code != 2 || !strings.Contains(stderr.String(), "--stop-file requires a nonempty value") {
+		t.Fatalf("exit=%d stderr=%s", code, &stderr)
+	}
+}
+
+func TestEvalAgentRefusesStopFileAliases(t *testing.T) {
+	for _, test := range []struct{ field, kind string }{
+		{"--out", "direct"}, {"--out", "directory link"}, {"--out", "other case"},
+		{"--ledger", "symbolic link"}, {"--embed-ledger", "hard link"},
+	} {
+		t.Run(test.field+"/"+test.kind, func(t *testing.T) {
+			dir := t.TempDir()
+			opt := evalAgentOptions{out: filepath.Join(dir, "answers"), ledger: filepath.Join(dir, "ledger"), embedLedger: filepath.Join(dir, "embeddings")}
+			paths := map[string]string{"--out": opt.out, "--ledger": opt.ledger, "--embed-ledger": opt.embedLedger}
+			path := paths[test.field]
+			opt.stopFile = filepath.Join(dir, "stop")
+			var err error
+			switch test.kind {
+			case "direct":
+				opt.stopFile = path
+			case "directory link":
+				if err = os.Symlink(dir, opt.stopFile); err == nil {
+					opt.stopFile = filepath.Join(opt.stopFile, filepath.Base(path))
+				}
+			case "other case":
+				opt.stopFile = filepath.Join(dir, strings.ToUpper(filepath.Base(path)))
+			default:
+				if err := os.WriteFile(path, []byte("fixture ledger"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if test.kind == "hard link" {
+					err = os.Link(path, opt.stopFile)
+				} else {
+					err = os.Symlink(path, opt.stopFile)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			args := []string{"--out", opt.out, "--ledger", opt.ledger, "--embed-ledger", opt.embedLedger, "--stop-file", opt.stopFile}
+			if code := runEvalAgent(args, &stderr); code != 2 || !strings.Contains(stderr.String(), "--stop-file must refer to a different file than "+test.field) {
+				t.Fatalf("exit=%d stderr=%s", code, &stderr)
+			}
+			if _, err := os.Lstat(opt.out); !os.IsNotExist(err) {
+				t.Fatalf("output was created: %v", err)
+			}
+		})
 	}
 }

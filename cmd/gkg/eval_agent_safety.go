@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
@@ -58,4 +63,37 @@ func (e evalAgentEmbedder) EmbedQuery(ctx context.Context, text string) ([]float
 		stats.errors.Add(1)
 	}
 	return vec, err
+}
+
+func (opt evalAgentOptions) checkStopFile(stderr io.Writer) int {
+	if opt.stopFile != "" {
+		if err := opt.validateStopFile(); err != nil {
+			fmt.Fprintf(stderr, "gkg eval-agent: %v\n", err)
+			return 2
+		}
+	}
+	return llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr)
+}
+
+func (opt evalAgentOptions) validateStopFile() error {
+	for _, other := range []struct{ flag, path string }{
+		{"--out", opt.out}, {"--ledger", opt.ledger}, {"--embed-ledger", opt.embedLedger},
+	} {
+		if other.path != "" && sameEvalFile(opt.stopFile, other.path) {
+			return fmt.Errorf("--stop-file must refer to a different file than %s", other.flag)
+		}
+	}
+	return nil
+}
+
+// sameEvalFile also compares files that do not exist yet: the same name in the
+// same folder. Names that differ only in case count as equal, because some
+// file systems treat them so.
+func sameEvalFile(a, b string) bool {
+	same := func(a, b string) bool {
+		x, errA := os.Stat(a)
+		y, errB := os.Stat(b)
+		return errA == nil && errB == nil && os.SameFile(x, y)
+	}
+	return same(a, b) || strings.EqualFold(filepath.Base(a), filepath.Base(b)) && same(filepath.Dir(a), filepath.Dir(b))
 }

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -215,6 +216,51 @@ func TestHTTPMCPAskRunsAgent(t *testing.T) {
 	}
 }
 
+func TestHTTPMCPAskView(t *testing.T) {
+	for _, view := range []bool{false, true} {
+		t.Run(fmt.Sprint(view), func(t *testing.T) {
+			provider, script := startAgentEvalProvider(t, func(w http.ResponseWriter, n int, req agentEvalWireRequest) {
+				switch n {
+				case 0:
+					agentEvalReply(w, "", agentEvalTool("first", "search", `{"query":"synthetic"}`),
+						agentEvalTool("second", "get_chunks", `{"ids":["fixture-c0"]}`))
+				case 1:
+					agentEvalReply(w, "", agentEvalTool("third", "list_documents", "{}"))
+				case 2:
+					agentEvalReply(w, "A fixture [[fixture-c0]].")
+				default:
+					t.Error("unexpected model request")
+				}
+			})
+			cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AskView: view, BaseURL: provider.URL}}
+			progress := make(chan string, 3)
+			result := callHTTPAsk(t, cfg, &mcpgo.ClientOptions{
+				ProgressNotificationHandler: func(_ context.Context, req *mcpgo.ProgressNotificationClientRequest) {
+					progress <- fmt.Sprintf("%g:%s", req.Params.Progress, req.Params.Message)
+				},
+			}, "fixture")
+			fields, err := json.Marshal(result.StructuredContent)
+			if result.IsError || err != nil || string(fields) != `{"answer":"A fixture.","steps":2}` {
+				t.Fatalf("MCP reply = %s (%v)", fields, err)
+			}
+			for _, want := range []string{"1:search", "2:list_documents"} {
+				select {
+				case got := <-progress:
+					if got != want {
+						t.Fatalf("progress = %q, want %q", got, want)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("missing progress %q", want)
+				}
+			}
+			requests := script.sent()
+			if len(requests) != 3 || slices.ContainsFunc(requests[0].Tools, func(tool json.RawMessage) bool { return strings.Contains(string(tool), `"cypher"`) }) == view {
+				t.Fatalf("MCP provider tool set did not follow ask view=%t (%d requests)", view, len(requests))
+			}
+		})
+	}
+}
+
 func TestHTTPMCPAskAgentErrors(t *testing.T) {
 	const key = "synthetic-secret-key"
 	for _, tc := range []struct {
@@ -223,35 +269,38 @@ func TestHTTPMCPAskAgentErrors(t *testing.T) {
 		{"provider", "the agent provider rejected the request (HTTP 401)"},
 		{"timeout", "the agent timed out before answering"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			release := make(chan struct{})
-			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.Copy(io.Discard, r.Body)
-				if tc.name == "timeout" {
-					select {
-					case <-release:
-					case <-r.Context().Done():
+		for _, view := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%t", tc.name, view), func(t *testing.T) {
+				release := make(chan struct{})
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.Copy(io.Discard, r.Body)
+					if tc.name == "timeout" {
+						select {
+						case <-release:
+						case <-r.Context().Done():
+						}
+						return
 					}
-					return
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = fmt.Fprintf(w, "Request to http://%s%s rejected, credential: %s", r.Host, r.URL.Path, key)
+				}))
+				t.Cleanup(provider.Close)
+				defer close(release)
+				cfg := config.Config{}
+				cfg.Agent.Enabled = true
+				cfg.Agent.BaseURL = provider.URL
+				cfg.Agent.APIKey = key
+				cfg.Agent.AskView = view
+				cfg.Agent.TimeoutS = 1
+				res := callHTTPAsk(t, cfg, nil, "")
+				if !res.IsError || len(res.Content) != 1 {
+					t.Fatalf("ask returned %+v, want a tool error", res)
 				}
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = fmt.Fprintf(w, "Request to http://%s%s rejected, credential: %s", r.Host, r.URL.Path, key)
-			}))
-			t.Cleanup(provider.Close)
-			defer close(release)
-			cfg := config.Config{}
-			cfg.Agent.Enabled = true
-			cfg.Agent.BaseURL = provider.URL
-			cfg.Agent.APIKey = key
-			cfg.Agent.TimeoutS = 1
-			res := callHTTPAsk(t, cfg, nil, "")
-			if !res.IsError || len(res.Content) != 1 {
-				t.Fatalf("ask returned %+v, want a tool error", res)
-			}
-			msg, ok := res.Content[0].(*mcpgo.TextContent)
-			if !ok || msg.Text != tc.want {
-				t.Errorf("error = %+v, want %q", res.Content[0], tc.want)
-			}
-		})
+				msg, ok := res.Content[0].(*mcpgo.TextContent)
+				if !ok || msg.Text != tc.want {
+					t.Errorf("error = %+v, want %q", res.Content[0], tc.want)
+				}
+			})
+		}
 	}
 }
