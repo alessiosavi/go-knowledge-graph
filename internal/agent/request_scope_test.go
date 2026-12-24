@@ -90,9 +90,6 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 func testAskHierarchyJourneysAndWire(t *testing.T, view bool) {
 	for _, mode := range []string{"in-process", "http", "plan", "stream", "stream-plan"} {
 		t.Run(mode, func(t *testing.T) {
-			if view && mode == "in-process" {
-				t.Skip("the setting is HTTP-only")
-			}
 			plan := strings.Contains(mode, "plan")
 			stream := strings.HasPrefix(mode, "stream")
 			var noLinkRequests [][]byte

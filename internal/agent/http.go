@@ -51,12 +51,17 @@ func (w *askHTTPWriter) Write(body []byte) (int, error) {
 	return n, err
 }
 
-func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, err error) {
-	if w.decodeFailed {
-		return
-	}
+func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, route string, err error) {
 	if w.writeErr != nil {
 		err = w.writeErr
+	}
+	if route == obs.AgentRouteAsk || route == obs.AgentRouteAskStream {
+		if o := evalObservation(ctx); o != nil {
+			o.Err = err
+		}
+	}
+	if w.decodeFailed {
+		return
 	}
 	failure := w.failureClass
 	switch {
@@ -80,7 +85,7 @@ func (s *Server) loggedHTTPAsk(route, kind string, serve func(*askHTTPWriter, *h
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r, log := s.startHTTPAsk(w, r, route)
 		writer := &askHTTPWriter{ResponseWriter: w, kind: kind, delivery: "json"}
-		writer.finish(r.Context(), log, serve(writer, r))
+		writer.finish(r.Context(), log, route, serve(writer, r))
 	})
 }
 

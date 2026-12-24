@@ -32,12 +32,21 @@ type ChainRecord struct {
 }
 
 func (r ChainRecord) reply() (status, text string) {
+	if r.HTTPStatus != http.StatusOK {
+		return "", ""
+	}
+	if r.Route == AskRoute {
+		if text, ok := decodeAskReply(r.Response); ok && r.ErrorClass == "" {
+			return "completed", text
+		}
+		return "", ""
+	}
 	var body struct {
 		Contract   string  `json:"contract"`
 		Status     string  `json:"status"`
 		OutputText *string `json:"output_text"`
 	}
-	if r.HTTPStatus != http.StatusOK || json.Unmarshal(r.Response, &body) != nil ||
+	if json.Unmarshal(r.Response, &body) != nil ||
 		body.Contract != responseContract || body.OutputText == nil {
 		return "", ""
 	}
@@ -59,8 +68,8 @@ func (r ChainRecord) ReplayOutcome(profile string) (status, text string) {
 
 // VerifyTurn validates and consumes one saved turn. Its return value is the
 // exact window sent for that turn, reconstructed from earlier accepted replies.
-func (c *ChainReplay) VerifyTurn(profile string, ordinal int, input string, r ChainRecord) ([]conversation.HistoryTurn, error) {
-	if r.Turn != ordinal || r.Input != input || r.Route != "responses" ||
+func (c *ChainReplay) VerifyTurn(profile string, ordinal int, input, route string, r ChainRecord) ([]conversation.HistoryTurn, error) {
+	if r.Turn != ordinal || r.Input != input || r.Route != route ||
 		r.HistoryProfile != profile || r.HistoryWindow == nil {
 		return nil, errors.New("turn metadata differs from the frozen chain or invocation")
 	}

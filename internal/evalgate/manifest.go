@@ -77,6 +77,7 @@ type frozenQuestion struct {
 	Context      json.RawMessage `json:"context,omitempty"`
 
 	chainID string
+	route   string
 	turn    int
 }
 
@@ -122,7 +123,7 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 			if err := json.Unmarshal(raw, &q); err != nil {
 				return fmt.Errorf("invalid question: %w", err)
 			}
-			turns, err := ReadQuestionTurns(raw)
+			turns, routes, err := ReadQuestionTurns(raw)
 			if err != nil {
 				return fmt.Errorf("invalid question: %w", err)
 			}
@@ -153,6 +154,10 @@ func readGateInputs(path string, m Manifest) (gateInputs, error) {
 				turn := q
 				turn.ID, turn.Input = TurnID(q.ID, i+1), text
 				turn.chainID, turn.turn = q.ID, i+1
+				turn.route = ResponsesRoute
+				if len(routes) != 0 {
+					turn.route = routes[i]
+				}
 				if err := add(turn); err != nil {
 					return err
 				}

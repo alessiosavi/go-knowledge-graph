@@ -221,8 +221,10 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 		if row.Arm != receipt.Arm || row.SnapshotID != receipt.RunID || row.Manifest != receipt.QuestionsSHA256 {
 			return fmt.Errorf("output row %s bindings do not match receipt: want arm %q, snapshot_id equal to run_id, manifest equal to the set file sha256 %s", row.ID, receipt.Arm, receipt.QuestionsSHA256)
 		}
-		if err := checkResponseDomain(row.Response.Status, row.Response.Domain, question.Domain); err != nil {
-			return err
+		if question.route != AskRoute {
+			if err := checkResponseDomain(row.Response.Status, row.Response.Domain, question.Domain); err != nil {
+				return err
+			}
 		}
 		if !validSHA256(row.SettingsHash) || settingsHash != "" && row.SettingsHash != settingsHash {
 			return errors.New("missing or mixed settings hash within invocation")
@@ -263,7 +265,7 @@ func readInvocation(root *os.Root, receipt Receipt, questions map[string]frozenQ
 			if !ok {
 				break
 			}
-			history, err := chain.VerifyTurn(receipt.HistoryProfile, ordinal, questions[id].Input, record)
+			history, err := chain.VerifyTurn(receipt.HistoryProfile, ordinal, questions[id].Input, questions[id].route, record)
 			if err != nil {
 				return Invocation{}, "", fmt.Errorf("turn %q: %w", id, err)
 			}

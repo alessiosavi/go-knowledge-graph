@@ -106,8 +106,16 @@ func TestEvalGateChainRejectsConflictingQuestionFields(t *testing.T) {
 }
 
 func TestEvalAgentChainedRowsScore(t *testing.T) {
+	t.Run("responses", func(t *testing.T) { testEvalAgentChainedRowsScore(t, false) })
+	t.Run("mixed", func(t *testing.T) { testEvalAgentChainedRowsScore(t, true) })
+}
+
+func testEvalAgentChainedRowsScore(t *testing.T, mixed bool) {
 	fixture := newEvalGateFiles(t)
 	questions := []byte(`{"id":"o1","domain":"fixture","turns":["Initial fixture","Follow-up fixture","Third fixture","Final fixture"]}` + "\n")
+	if mixed {
+		questions = bytes.Replace(questions, []byte("}"), []byte(`,"routes":["ask","responses","ask","responses"]}`), 1)
+	}
 	gold := []byte(`{"row_id":"o1#t4","absolute":true,"expect":"cards","alternatives":"any","min_distinct_eligible":1,"eligible_product_ids":["p1"]}` + "\n")
 	rubrics := []byte(`{"set":"other","row_id":"o1#t1","rubric_id":"r1","text":"Synthetic rubric","absolute":false}` + "\n")
 	for name, raw := range map[string][]byte{"other.jsonl": questions, "gold.jsonl": gold, "rubrics.jsonl": rubrics} {
@@ -116,7 +124,7 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 	}
 	const reply = `{"contract":"gkg-answer/2","id":"fixture-result","status":"completed","domain":"fixture","output_text":"Sample.","products":[{"product_id":"p1","title":"Part A"}],"alternatives":[{"product_id":"p2","title":"Part B"}],"passages":[],"usage":` + gateTestUsage + `}`
 	opt := evalAgentOptions{route: evalResponsesRoute, questions: filepath.Join(fixture.root, "other.jsonl")}
-	selected, err := readEvalAgentQuestions(opt, config.AgentConfig{})
+	selected, err := readEvalAgentQuestions(opt, config.AgentConfig{AskView: mixed})
 	if err != nil || len(selected) != 1 {
 		t.Fatalf("load scorer fixture: %v, %v", selected, err)
 	}
@@ -131,14 +139,18 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 				var output bytes.Buffer
 				encoder := json.NewEncoder(&output)
 				calls := 0
-				handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls++
 					if fail && arm == "candidate" && calls == 2 {
 						w.WriteHeader(http.StatusBadGateway)
 						io.WriteString(w, `{"error":"unavailable"}`)
 						return
 					}
-					io.WriteString(w, reply)
+					if r.URL.Path == evalAskPath {
+						io.WriteString(w, `{"answer":"Fixture text reply.","steps":1,"evidence":[]}`)
+					} else {
+						io.WriteString(w, reply)
+					}
 				})
 				err := runEvalAgentChain(t.Context(), handler, nil, selected[0], metadata, evalgate.HistoryCommerce,
 					func() error { return nil }, func(row evalAgentStructuredAnswer) error { return encoder.Encode(row) }, false)
@@ -158,6 +170,9 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 	code, blind, stderr := fixture.invoke(t, "labels", "export", "--manifest", fixture.manifest, "--run", fixture.run)
 	if code != 0 || !strings.Contains(blind, "Follow-up fixture") || !strings.Contains(blind, "Synthetic rubric") {
 		t.Fatalf("judge export = (%d, %q, %q)", code, blind, stderr)
+	}
+	if mixed && !strings.Contains(blind, "Fixture text reply.") {
+		t.Fatalf("judge export omitted the mixed chain text: %s", blind)
 	}
 	importEvalGateVotes(t, fixture, blind)
 	fixture.out = filepath.Join(fixture.root, "pass")

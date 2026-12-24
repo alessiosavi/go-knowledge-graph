@@ -306,7 +306,7 @@ func (s *Server) askRequest(ctx context.Context, req AskRequest, progress func(c
 			return ctx.Err()
 		}
 	}
-	return s.runWithEvents(ctx, req, events)
+	return s.runAsk(ctx, req, nil, events)
 }
 
 // rawOrNull returns raw when it is valid JSON so evidence marshaling cannot

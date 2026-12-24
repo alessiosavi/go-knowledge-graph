@@ -475,7 +475,8 @@ Prefer `ask` for natural-language questions. Pass `question` and optionally
 timeout. Request `include_evidence: true` to add evidence within a 32 KiB
 budget for `structuredContent`. Clients that previously parsed JSON from
 `content[0].text` must read `structuredContent`. Use `content[0].text` for the
-projected Markdown.
+projected Markdown. With `GKG_AGENT_ASK_VIEW=true`, MCP `ask` uses the same
+agent run as `POST /v1/agent/ask`.
 `truncated: true` means evidence was shortened or omitted. An answer that
 exhausts the budget is returned in full with no evidence.
 Use `search`, `get_entity`, `get_chunks`, and `traverse` for targeted lookups.
@@ -2288,6 +2289,8 @@ Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`, the successor to
 `POST /v1/agent/ask/stream`, deprecated since 2026-12-11 (gkg E1) and due for
 removal after seven consecutive days without recorded calls on every gkg box.
+With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
+binds its view, prompts and tool limit in the output settings hash.
 The question can also set a `domain` and override `reasoning_effort` with a value
 the configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.
@@ -2309,6 +2312,9 @@ and any `Retry-After` value. After reviewing the marker and waiting for the
 provider to recover, remove it and rerun with the original arguments. Finished
 rows are kept and the interrupted question or turn is retried. Set a model
 output token limit at or below the LLM ledger's `output_ceiling_tokens`.
+An explicitly empty `--stop-file` exits with code 2. A stop path that names
+the output, the LLM ledger or the embedding ledger also exits with code 2,
+including when the paths are linked.
 
 Pass `--embed-ledger PATH`, `--embed-cap USD` and `--embed-price USD` together
 to meter query embeddings. Start with an existing empty file with mode
@@ -2342,6 +2348,21 @@ is a Responses eval row. The former `--route answer` option was retired on
 2026-12-11. Use a fresh output file and run ID for structured evals from
 before the cutover.
 
+A conversation row can include a `routes` array with one `ask` or
+`responses` entry for each item in `turns`. This requires
+`--route responses` and `GKG_AGENT_ASK_VIEW=true`. With no `routes`,
+the invocation route applies to every turn.
+
+```json
+{"id":"fixture","domain":"sample","turns":["What fits?","Any options?","Summarize."],"routes":["ask","responses","ask"]}
+```
+
+Text turns send the bounded history to `POST /v1/agent/ask`. The text
+answer becomes the next assistant entry, and any product IDs in the
+frozen context are sent on each turn. Output records identify the route
+used for each turn. Resume checks the saved route and history against
+the frozen conversation, including its route sequence in the settings hash.
+
 For an answer A/B, use the same provider arm and settings across the two
 retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and
 label the treatment with `--arm NAME`. Use a separate output and run ID for
@@ -2372,8 +2393,8 @@ body that was received. The provider ledger still accounts for usage.
 
 Answer resume checks the snapshot, arm, model, route, ledger manifest and
 settings hash. The settings hash covers the selected request bodies, model and
-prompt configuration, scope, valid-row manifest and leg overrides. Existing
-ask runs can continue in their original format without `--snapshot`.
+prompt configuration, scope, valid-row manifest and leg overrides. With the ask view disabled,
+existing ask runs can continue in their original format without `--snapshot`.
 The version 2 settings projection requires fresh output files and run IDs
 for older snapshot-bound runs.
 

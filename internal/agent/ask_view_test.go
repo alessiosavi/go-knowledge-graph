@@ -270,6 +270,22 @@ func TestAskViewTradeTerm(t *testing.T) {
 	})
 }
 
+func TestAskViewTradeTermProgress(t *testing.T) {
+	s, _, _, startup := newTermStepServer(t,
+		toolCallReply("read", "get_chunks", viewGet),
+		contentReply("Bench drive [["+lampA+"]] fits."))
+	s.cfg.Agent.AskView = true
+	s.SetVocabulary(startup)
+	var seen []string
+	resp, err := s.AskWithProgress(t.Context(), AskRequest{Question: termJourneyPhrase + " drive", Domain: answerTestDomain},
+		func(_ context.Context, step int, tool string) {
+			seen = append(seen, fmt.Sprintf("%d:%s", step, tool))
+		})
+	if err != nil || resp.Answer != "Bench drive fits." || !slices.Equal(seen, []string{"1:get_chunks", "2:get_chunks"}) {
+		t.Fatalf("term reply=%q, progress=%v, error=%v", resp.Answer, seen, err)
+	}
+}
+
 func TestAskContextTradeTermFollowUp(t *testing.T) {
 	const followUp = "I mean the drive"
 	answer := "Bench drive [[" + lampA + "]] fits. See the drive guide[[" + termJourneyChunkA + "]]."

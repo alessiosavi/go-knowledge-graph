@@ -47,7 +47,7 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 		w := &askHTTPWriter{ResponseWriter: response, kind: "create", delivery: "json"}
 		askErr := errAskRejected
 		finishLog := func(err error) {
-			w.finish(r.Context(), log, err)
+			w.finish(r.Context(), log, route, err)
 		}
 		finish := finishLog
 		defer func() { finish(askErr) }()
@@ -64,17 +64,11 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 		ctx, stores, err := s.prepareHTTPAsk(w, ctx, &req, input)
 		if err != nil {
 			askErr = err
-			if o := evalObservation(ctx); o != nil {
-				o.Err = err
-			}
 			return
 		}
 		ctx, err = s.llm.prepareStream(ctx)
 		if err != nil {
 			askErr = err
-			if o := evalObservation(r.Context()); o != nil {
-				o.Err = err
-			}
 			kind, detail := classifyStreamError(err)
 			writeError(w, http.StatusBadGateway, kind, detail)
 			return
