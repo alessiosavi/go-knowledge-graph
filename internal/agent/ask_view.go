@@ -14,7 +14,6 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
-	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/yuin/goldmark/v2/util"
 )
 
@@ -233,22 +232,21 @@ type askMarkerEdit struct {
 }
 
 var (
-	askGraphIDToken = regexp.MustCompile(`^[[:xdigit:]]{12}`)
+	// One token: a graph or chunk ID or a prefix of one, a product ID (host:id),
+	// each with or without a label before it, or a lowercase "label:value".
+	askIDToken = regexp.MustCompile(`^(?:(?i:(?:[\w-]+:)*(?:[[:xdigit:]]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+:))\S*|[a-z][a-z0-9-]*:[^\s/]\S*)$`)
+	// The signs and labels a marker may start with: "!alt:", "?", "product id:".
+	askMarkerSign = regexp.MustCompile(`(?i)^(?:!alt:|\?)\s*`)
+	askNamedID    = regexp.MustCompile(`(?i)^(?:product|chunk|passage|graph|document)[ _]id\s*:`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
-	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
+	askFieldToken = regexp.MustCompile(`^[a-z_-]*$`)
 )
 
-// unresolvedAskMarkers removes citation debris left by the structured resolver
-// while keeping readable labels and Markdown literals in the text view.
+// unresolvedAskMarkers finds citation debris left by the structured resolver,
+// for text asks and output_text. It touches only what looks like a citation:
+// readable labels, arrays, table cells, escapes and Markdown literals stay.
 func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
-	isID := func(token string) bool {
-		if token == "" || askGraphIDToken.MatchString(token) {
-			return true
-		}
-		_, err := productobs.ProductStoreFromID(token)
-		return err == nil
-	}
-	noLetter := func(label string) bool { return !strings.ContainsFunc(label, unicode.IsLetter) }
+	isID := func(token string) bool { return token == "" || askIDToken.MatchString(token) }
 	var edits []askMarkerEdit
 	for i, pos := 0, 0; pos < len(text); {
 		limit := len(text)
@@ -267,7 +265,7 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 		}
 		start := pos + open
 		pos = start + 2
-		if literal[start] != 0 {
+		if literal[start] != 0 || start > 0 && text[start-1] == '\\' || strings.HasPrefix(text[pos:limit], "[") {
 			continue
 		}
 		rest := text[pos:limit]
@@ -280,22 +278,28 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 		edit := askMarkerEdit{start: start, end: pos}
 		switch {
 		case strings.HasPrefix(rest[end:], "]]"):
-			if line := text[strings.LastIndexByte(text[:start], '\n')+1 : start]; strings.Contains(tail, "|") &&
-				strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
-				continue // The bar separates table cells here.
+			edit.end += end + 2
+			if strings.TrimSpace(tail) != "" && json.Valid([]byte(text[start:edit.end])) {
+				continue // An array, not a citation.
 			}
 			var labels []string
 			for part := range strings.FieldsFuncSeq(tail, func(r rune) bool { return r == '|' || r == ',' }) {
 				// Models sometimes nest single brackets inside a group.
-				part = strings.TrimSpace(strings.TrimPrefix(strings.Trim(part, "[] \t"), "?"))
-				if !isID(part) && !askFieldToken.MatchString(part) {
+				part = askMarkerSign.ReplaceAllString(strings.Trim(part, "[] \t"), "")
+				if name, id, ok := strings.Cut(part, ": "); ok && !askNamedID.MatchString(part) && isID(strings.TrimSpace(id)) {
+					part = name // "Lamp A: <id>"
+				}
+				if !isID(part) && !askNamedID.MatchString(part) && !askFieldToken.MatchString(part) {
 					labels = append(labels, part)
 				}
 			}
-			if slices.ContainsFunc(labels, noLetter) {
-				continue // Numbers are an array or a note, not a citation.
+			if len(labels) > 1 && strings.Contains(tail, "|") {
+				before := text[strings.LastIndexByte(text[:start], '\n')+1 : start]
+				after, _, _ := strings.Cut(text[edit.end:], "\n")
+				if strings.Contains(before, "|") || strings.Contains(after, "|") {
+					continue // The bar inside separates table cells, not names.
+				}
 			}
-			edit.end += end + 2
 			edit.label = strings.Join(labels, ", ")
 		default:
 			end := strings.IndexFunc(tail, func(r rune) bool { return r == ']' || r == ',' || r == '[' || unicode.IsSpace(r) })

@@ -414,8 +414,25 @@ func TestAskViewUnresolvedMarkers(t *testing.T) {
 		{"lowercase code", "Use SKU [[ab-1234]] here.", "Use SKU ab-1234 here."},
 		{"unclosed prose at end", "The filing says [[consult the clerk first", "The filing says consult the clerk first"},
 		{"table cells", "| A | B |\n|---|---|\n| [[Alpha | Beta]] |", "| A | B |\n|---|---|\n| [[Alpha | Beta]] |"},
+		{"named ID", "Pick [[product id: shop.example:7695, Sample Kit]].", "Pick Sample Kit."},
 		{"question prefix", "Read the manual [[? " + viewDocA + "-c0]].", "Read the manual."},
 		{"multiple labels", "See [[? First Label, chunk | Second Label]].", "See First Label, Second Label."},
+		{"prefixed passage and name", "Read [[evidence:" + viewDocA + "-c0, Sample Kit]].", "Read Sample Kit."},
+		{"prefixed product and name", "Pick [[item:1031, Sample Kit]].", "Pick Sample Kit."},
+		{"store without a dot", "Pick [[acme:12345, Sample Kit]].", "Pick Sample Kit."},
+		{"web address and name", "See [[https://example.invalid/guide, Sample Kit]].", "See https://example.invalid/guide, Sample Kit."},
+		{"time", "Meet at [[Time: 12:30]].", "Meet at Time: 12:30."},
+		{"named passage", "Read [[chunk id: manual-1]] first.", "Read first."},
+		{"named unknown product", "Pick [[Product ID: missing]] now.", "Pick now."},
+		{"name before ID", "Use [[Lamp A: shop.example:9999]].", "Use Lamp A."},
+		{"alternative", "Or [[!alt: unknown]] instead.", "Or instead."},
+		{"alternative with name", "Or [[!ALT: Sample Kit]] instead.", "Or Sample Kit instead."},
+		{"words as an array", "Flags: [[true, false]].", "Flags: [[true, false]]."},
+		{"nested array", "Tensor [[[1, 2]]] here.", "Tensor [[[1, 2]]] here."},
+		{"text array", `Rows [["a", "b"], ["c", "d"]].`, `Rows [["a", "b"], ["c", "d"]].`},
+		{"escaped bracket", `Write \[[chunk]] as shown.`, `Write \[[chunk]] as shown.`},
+		{"table without outer bars", "A | B | C\n---|---|---\nx | [[Alpha | Beta]]", "A | B | C\n---|---|---\nx | [[Alpha | Beta]]"},
+		{"label with ID in a table", "| A |\n|---|\n| [[shop.example:7695|Sample Kit]] |", "| A |\n|---|\n| Sample Kit |"},
 		{"inline code", "Keep `[[chunk]]`.", "Keep `[[chunk]]`."},
 		{"fenced code", "~~~\n[[chunk]]\n~~~", "~~~\n[[chunk]]\n~~~"},
 		{"link destination", "[Guide](https://example.invalid/[[chunk]])", "[Guide](https://example.invalid/[[chunk]])"},
@@ -434,15 +451,33 @@ func TestAskViewUnresolvedMarkers(t *testing.T) {
 	}
 }
 
-func TestResponsesKeepsUnresolvedMarkerText(t *testing.T) {
-	const reply = "Read the manual [[chunk]] for more."
-	s, _, _ := newAskViewFixture(t, 3, contentReply(reply))
-	s.cfg.Agent.AskView = true
-	out := checkResponse(t, doReq(t, s.ResponsesHandler(), http.MethodPost, "/v1/agent/responses",
-		fmt.Sprintf(`{"domain":%q,"input":"Read the manuals","store":false}`, answerTestDomain), nil))
-	var got string
-	if json.Unmarshal(out["output_text"], &got) != nil || got != reply {
-		t.Fatalf("output_text = %s, want %q", out["output_text"], reply)
+func TestResponsesUnresolvedMarkers(t *testing.T) {
+	const passage = "[[" + viewDocB + "-c0]]"
+	for _, tc := range []struct{ name, reply, want string }{
+		{"internal token", "Read the manual [[chunk]] for more.", "Read the manual for more."},
+		{"label", "Use the [[shop.example:7695|Sample Kit]], then rinse.", "Use the Sample Kit, then rinse."},
+		{"beside a resolved marker", "Use [[AB1234XY]] as shown" + passage + " and [[chunk]].", "Use AB1234XY as shown and."},
+		// Cleaning never turns a reply into an empty one.
+		{"only leftovers", "[[chunk]]", "[[chunk]]"},
+		{"code", "Keep `[[chunk]]`.", "Keep `[[chunk]]`."},
+		{"array", "The matrix is [[1, 0], [0, 1]].", "The matrix is [[1, 0], [0, 1]]."},
+		{"JSON", `{"note":"[[chunk]]"}`, `{"note":"[[chunk]]"}`},
+		// Without a leftover the text keeps its exact spacing.
+		{"resolved only", "Two  spaces stay" + passage + "  here.", "Two  spaces stay  here."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, store := newAskViewFixture(t, 3,
+				toolCallReply("find", "search", `{"query":"sample guide","kind":"chunk"}`), contentReply(tc.reply))
+			store.chunks = []graph.ChunkSearchRow{{
+				ID: viewDocB + "-c0", DocID: viewDocB, Domain: answerTestDomain, Title: "Notes", Text: "Sample passage.",
+			}}
+			out := checkResponse(t, doReq(t, s.ResponsesHandler(), http.MethodPost, "/v1/agent/responses",
+				fmt.Sprintf(`{"domain":%q,"input":"Read the manuals","store":false}`, answerTestDomain), nil))
+			var got string
+			if json.Unmarshal(out["output_text"], &got) != nil || got != tc.want {
+				t.Fatalf("output_text = %s, want %q", out["output_text"], tc.want)
+			}
+		})
 	}
 }
 
