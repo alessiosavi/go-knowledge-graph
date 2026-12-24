@@ -90,6 +90,7 @@
             ? JSON.stringify(opts.json)
             : undefined,
     });
+    opts.signal?.throwIfAborted();
     const authError = res.status === 401 ? unauthorized(res) : null;
     if (authError && !opts.withRawText) throw authError;
     if (res.ok && opts.accept) {
@@ -509,11 +510,15 @@
   // ask panel consumes the SSE endpoint; otherwise it uses the JSON one.
   let askStreaming = false;
   let askContext = false;
+  let agentProbe = null;
   const FOLLOW_UP_LIMIT = 10;
   let followUpBoxes = [];
+  let followUpDomain = "";
   let answerHistory = [];
   let autoStructuredDomain = null;
   let pendingAsk = null;
+  // Legacy text asks can be canceled at sign-in while keeping their usual mode lock.
+  let pendingLegacyTextAsk = null;
   const answerLimits = [
     { key: "max_products", id: "ask-max-products", max: 10, error: "Max products must be a whole number from 1 to 10." },
     { key: "max_tool_calls", id: "ask-max-tool-calls", max: Infinity, error: "Max tool calls must be a positive integer." },
@@ -536,6 +541,7 @@
     if (structuredMode() && picker.value === "" && productBoundDomains.size === 1) {
       autoStructuredDomain = productBoundDomains.values().next().value;
       picker.value = autoStructuredDomain;
+      if (askContext) updateAnswerContext();
     }
   }
 
@@ -549,6 +555,10 @@
     return followUpBoxes.filter((box) => box.checked).map((box) => box.value);
   }
 
+  function productsMatchDomain(domain) {
+    return !askContext || domain === followUpDomain;
+  }
+
   function boundedAnswerHistory() {
     const history = answerHistory.slice(-6).map(({ role, text }) => ({
       role, text: Array.from(text).slice(0, 1000).join(""),
@@ -560,7 +570,7 @@
   }
 
   function addAnswerContext(request) {
-    const productIDs = request.domain ? selectedProducts() : [];
+    const productIDs = request.domain && productsMatchDomain(request.domain) ? selectedProducts() : [];
     const history = boundedAnswerHistory();
     if (!productIDs.length && !history.length) return;
     request.context = {};
@@ -576,8 +586,13 @@
   }
 
   function updateAnswerContext() {
-    const selected = selectedProducts().length;
-    for (const box of followUpBoxes) box.disabled = !box.checked && selected >= FOLLOW_UP_LIMIT;
+    const domain = $("ask-domain").value;
+    const productsAvailable = productsMatchDomain(domain || followUpDomain);
+    const selected = productsAvailable ? selectedProducts().length : 0;
+    for (const box of followUpBoxes) {
+      if (!productsAvailable) box.checked = false;
+      box.disabled = !productsAvailable || (!box.checked && selected >= FOLLOW_UP_LIMIT);
+    }
     const turns = boundedAnswerHistory().length;
     const sharedText = askContext && !structuredMode();
     const visible = (sharedText || structuredMode()) && (selected > 0 || turns > 0);
@@ -596,10 +611,14 @@
     $("ask-live-evidence").replaceChildren();
   }
 
-  function cancelPendingAsk() {
-    if (!pendingAsk) return;
-    const request = pendingAsk;
-    pendingAsk = null;
+  function cancelPendingAsk(request = pendingAsk) {
+    if (!request) return;
+    if (request === pendingAsk) {
+      pendingAsk = null;
+    } else {
+      pendingLegacyTextAsk = null;
+      $("ask-mode").disabled = false;
+    }
     request.abort();
     setBusy($("ask-submit"), false);
     clearAskProgress();
@@ -653,8 +672,12 @@
   }
 
   async function probeAgent() {
+    agentProbe?.abort();
+    agentProbe = new AbortController();
+    const { signal } = agentProbe;
     try {
-      const st = await api("/v1/agent/status");
+      const st = await api("/v1/agent/status", { signal });
+      signal.throwIfAborted();
       $("ask-panel").hidden = !(st && st.enabled);
       askStreaming = !!(st && st.enabled && st.stream);
       setAskContext(!!(st && st.enabled && st.ask_context === true));
@@ -675,6 +698,7 @@
         reasoning.disabled = efforts.length === 0;
       }
     } catch (_) {
+      if (signal.aborted) return;
       $("ask-panel").hidden = true;
       askStreaming = false;
       setAskContext(false);
@@ -878,7 +902,7 @@
 
   // The done payload completes the answer. Progress for a shared conversation
   // is provisional so a canceled or failed ask leaves the last answer intact.
-  async function askViaStream(request, statusNode, signal) {
+  async function askViaStream(request, statusNode, signal, shared) {
     const res = await api("/v1/agent/ask", {
       method: "POST",
       json: request,
@@ -891,7 +915,7 @@
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const evidence = $(signal ? "ask-live-evidence" : "ask-evidence");
+    const evidence = $(shared ? "ask-live-evidence" : "ask-evidence");
     const draft = $("ask-live-answer");
     let buffer = "";
     let done = null;
@@ -915,11 +939,11 @@
         if (!ev || done) continue;
         if (ev.name === "tool") {
           evidence.append(toolEventRow(ev.data));
-        } else if (signal && ev.name === "delta" && typeof ev.data.text === "string") {
+        } else if (shared && ev.name === "delta" && typeof ev.data.text === "string") {
           draft.textContent += ev.data.text;
         } else if (ev.name === "done") {
           done = ev.data;
-          finishTextAnswer(done, statusNode, request.question, !!signal);
+          finishTextAnswer(done, statusNode, request.question, shared);
         } else if (ev.name === "error") {
           const detail =
             (ev.data && (ev.data.detail || ev.data.error)) ||
@@ -1828,6 +1852,7 @@
         return;
       }
       renderStructuredAnswer(res, rawText);
+      followUpDomain = request.domain;
       rememberAnswer(request.input, res.output_text);
       statusNode.textContent = structuredAnswerAnnouncement(res);
     } catch (err) {
@@ -1836,17 +1861,20 @@
     } finally {
       if (pendingAsk === controller) {
         pendingAsk = null;
+        if (askContext) updateAnswerContext();
         setBusy(submit, false);
       }
     }
   }
 
   async function askText(request, statusNode, submit) {
-    const controller = askContext ? new AbortController() : null;
-    const signal = controller?.signal;
-    if (controller) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const shared = askContext;
+    if (shared) {
       pendingAsk = controller;
     } else {
+      pendingLegacyTextAsk = controller;
       followUpBoxes = [];
       clearAnswerJSONDownload();
       setAnswerDownload("");
@@ -1859,10 +1887,10 @@
     statusNode.textContent = "thinking…";
     try {
       addCallerInstructions(request);
-      if (controller) addAnswerContext(request);
+      if (shared) addAnswerContext(request);
       if (askStreaming && typeof ReadableStream === "function" &&
         typeof ReadableStream.prototype.getReader === "function" && typeof TextDecoder === "function") {
-        await askViaStream(request, statusNode, signal);
+        await askViaStream(request, statusNode, signal, shared);
         return;
       }
       const res = await api("/v1/agent/ask", {
@@ -1871,17 +1899,18 @@
         accept: "application/json",
         signal,
       });
-      signal?.throwIfAborted();
-      finishTextAnswer(res, statusNode, request.question, !!signal);
+      signal.throwIfAborted();
+      finishTextAnswer(res, statusNode, request.question, shared);
     } catch (err) {
-      if (!signal?.aborted) showAskFailure(statusNode, String(err.message || err));
+      if (!signal.aborted) showAskFailure(statusNode, String(err.message || err));
     } finally {
-      if (!signal?.aborted) {
-        pendingAsk = null;
-        if (controller) {
+      if (!signal.aborted) {
+        if (shared) {
+          pendingAsk = null;
           clearAskProgress();
           updateAnswerContext();
         } else {
+          pendingLegacyTextAsk = null;
           $("ask-mode").disabled = false;
         }
         setBusy(submit, false);
@@ -2238,6 +2267,8 @@
       ask();
     });
     $("auth-save").addEventListener("click", () => {
+      cancelPendingAsk(pendingLegacyTextAsk);
+      resetAnswerConversation(true);
       apiKey = $("auth-key").value.trim();
       try {
         localStorage.setItem(KEY_STORE, apiKey);

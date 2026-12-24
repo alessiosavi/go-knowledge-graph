@@ -144,6 +144,17 @@ function streamTextAnswer(p) {
   };
 }
 
+async function refreshDomains(p, nextDomains) {
+  const ingested = { id: "d-ingested", products_bound: false };
+  p.replies.set("/v1/domains", [...nextDomains, ingested]);
+  p.replies.set("/v1/ingest", { document_id: "ingest-doc" });
+  p.replies.set("/v1/documents/ingest-doc/status", { status: "done", domain: ingested.id });
+  get(p, "ingest-kind").value = "text";
+  get(p, "ingest-body").value = "A new document";
+  await p.fire("ingest-form", "submit");
+  assert.ok(p.requests.filter((r) => r.path === "/v1/domains").length > 1, "ingest must refresh domains");
+}
+
 test("agent status gates the structured mode selector", async () => {
   for (const [agentStatus, panelHidden, rowHidden] of [
     [status, false, false],
@@ -267,15 +278,19 @@ test("leaving structured mode restores All domains for text and re-entering auto
   assert.equal(get(p, "ask-domain").value, catalogue.id);
 });
 
-test("a 501 agent_disabled fallback restores All domains for the next text ask", async () => {
-  const p = await structured();
-  assert.equal(get(p, "ask-domain").value, catalogue.id);
-  respond(p, 501, { error: "agent_disabled" });
-  await ask(p);
-  assert.equal(get(p, "ask-mode").value, "text");
-  await ask(p, "Try text.");
-  assert.equal(textAskDomain(p), "");
-});
+for (const agentStatus of [status, contextStatus]) {
+  test(`a first 501 agent_disabled restores All domains (${agentStatus.ask_context ? "shared" : "legacy"})`, async () => {
+    const p = await structured(agentStatus);
+    assert.equal(get(p, "ask-domain").value, catalogue.id);
+    respond(p, 501, { error: "agent_disabled" });
+    await ask(p);
+    assert.equal(get(p, "ask-mode").value, "text");
+    assert.equal(get(p, "ask-status").textContent, "Structured answers are not enabled on this server.");
+    assert.equal(get(p, "ask-domain").value, "");
+    await ask(p, "Try text.");
+    assert.equal(textAskDomain(p), "");
+  });
+}
 
 test("text asks keep a product domain explicitly picked in structured mode", async () => {
   const p = await structured();
@@ -885,6 +900,76 @@ test("new conversation and an explicit domain change clear shared context in tex
   assert.deepEqual(latestBody(p).context, { history: exchange("New domain.", "Text reply.") });
 });
 
+test("retained cards do not supply products to a new automatic domain", async () => {
+  const p = await structured(contextStatus);
+  await ask(p);
+  await mode(p, "text");
+  await p.fire("ask-new-conversation", "click");
+  assert.equal(get(p, "ask-domain").value, "");
+  await refreshDomains(p, [secondStore]);
+  const visibleBox = checkboxes(p)[0];
+  if (visibleBox && !visibleBox.disabled) tick(visibleBox);
+  await mode(p, "structured");
+  assert.equal(get(p, "ask-domain").value, secondStore.id);
+  p.replies.set(path, answer({ domain: secondStore.id, products: [] }));
+  await ask(p, "Find another product.");
+  assert.deepEqual(latestBody(p), {
+    input: "Find another product.", domain: secondStore.id, store: false, include: ["all"],
+  });
+});
+
+for (const agentStatus of [status, contextStatus]) {
+  for (const pendingMode of ["structured", "text JSON", "text stream"]) {
+    test(`sign-in clears a pending ${pendingMode} ask (${agentStatus.ask_context ? "shared" : "legacy"})`, async () => {
+      const p = await structured({ ...agentStatus, stream: pendingMode === "text stream" });
+      await ask(p);
+      const [box] = checkboxes(p);
+      tick(box);
+      const structuredAsk = pendingMode === "structured";
+      if (!structuredAsk) await mode(p, "text");
+      const stream = pendingMode === "text stream" ? streamTextAnswer(p) : null;
+      const held = stream ? null : holdTextReply(p, structuredAsk ? path : textPath);
+      await ask(p, "Question on the old key.");
+      const old = structuredAsk ? requests(p).at(-1) : textPost(p);
+      if (held) assert.equal(held.bodyRequested, true);
+      if (stream) {
+        stream.send("tool", { label: "Old evidence" });
+        stream.send("delta", { text: "Old draft" });
+        await setImmediate();
+      }
+      const docs = "/v1/documents";
+      p.replies.set(docs, () => new Response(null, { status: 401 }));
+      await p.fire("docs-refresh", "click");
+      assert.equal(get(p, "auth-bar").hidden, false);
+      p.replies.set(docs, { documents: [] });
+      get(p, "auth-key").value = "replacement-key";
+      await p.fire("auth-save", "click");
+      const busyAfterSignIn = get(p, "ask-submit").disabled;
+      if (stream) {
+        stream.send("done", { answer: "Late old reply." });
+        stream.close();
+      } else {
+        held.sendBody(JSON.stringify(structuredAsk ? answer({ output_text: "Late old reply." }) : { answer: "Late old reply." }));
+      }
+      await setImmediate();
+      assert.deepEqual({
+        aborted: old.signal?.aborted,
+        busyAfterSignIn,
+        modeDisabled: get(p, "ask-mode").disabled,
+        shown: deepText(result(p)),
+        draft: deepText(get(p, "ask-live-answer")),
+        evidence: deepText(get(p, "ask-evidence")) + deepText(get(p, "ask-live-evidence")),
+        context: get(p, "ask-context-note").textContent,
+      }, { aborted: true, busyAfterSignIn: false, modeDisabled: false, shown: "", draft: "", evidence: "", context: "" });
+      await mode(p, "structured");
+      p.replies.set(path, answer());
+      await ask(p, "Question on the replacement key.");
+      assert.equal(requests(p).at(-1).headers.Authorization, "Bearer replacement-key");
+      assert.equal(Object.hasOwn(latestBody(p), "context"), false);
+    });
+  }
+}
+
 for (const from of ["structured", "text JSON", "text stream"]) {
   test(`switching during a pending ${from} ask aborts it and keeps earlier turns`, async () => {
     const p = await structured({ ...contextStatus, stream: from === "text stream" });
@@ -1100,8 +1185,7 @@ test("a domain refresh removing the selected domain aborts the follow-up and cle
   assert.equal(submit.disabled, true);
   assert.equal(submit.textContent, "Asking…");
 
-  p.replies.set("/v1/domains", [secondStore]);
-  await p.fire("auth-save", "click");
+  await refreshDomains(p, [secondStore]);
   assert.equal(picker.value, secondStore.id);
   assert.equal(signal.aborted, true, "losing the selected domain must abort the pending follow-up");
   assert.equal(submit.disabled, false);
