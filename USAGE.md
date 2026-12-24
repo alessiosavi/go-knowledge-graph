@@ -627,7 +627,17 @@ document adds its source as `[Title]`. Titles are omitted in JSON, in code,
 in single-word replies, and when the title is unknown. Tool results follow
 the structured run's size limits. A provider that rejects tool calls
 produces HTTP 502 for JSON or an `error` event after streaming starts.
-Text asks do not store conversations or accept `context`.
+Text asks are stateless. When `GET /v1/agent/status` reports `"ask_context": true`,
+send the same `context` object to JSON and streaming asks as to
+`POST /v1/agent/responses`. For example,
+`{"question":"Does it come in blue?","context":{"history":[{"role":"user","text":"I need a desk lamp."}]}}`.
+History accepts six earlier user or assistant turns, up to 1,000 characters
+each and 4 KiB total. Up to ten product IDs can be supplied with a domain
+whose stores match the IDs. History can be supplied without a domain.
+`context: null` is equivalent to omission. With the setting off, non-null
+context returns HTTP 400 (`invalid_request`). Invalid context fields also
+return `invalid_request`. Invalid limits, roles, or product scope return
+`invalid_context`. Both errors are JSON responses before SSE starts.
 
 JSON and streaming asks accept optional `instructions` and
 `instructions_mode` (`append` by default, or `replace`). The instruction limit

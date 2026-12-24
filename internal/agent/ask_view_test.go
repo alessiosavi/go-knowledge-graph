@@ -116,7 +116,7 @@ func TestAskViewStructuredProviderParity(t *testing.T) {
 			provider := func(ask bool) [][]byte {
 				s, stub, _ := newAskViewFixture(t, 1, toolCallReply("read", "get_chunks", viewGet), contentReply("Read the manual."))
 				s.cfg.Agent.AskView = ask
-				body := fmt.Sprintf(`{"domain":%q,"instructions":"Use short sentences.","instructions_mode":%q,`, answerTestDomain, mode)
+				body := fmt.Sprintf(`{"domain":%q,"instructions":"Use short sentences.","instructions_mode":%q,"context":{"product_ids":[%q],"history":[{"role":"user","text":"Earlier request"}]},`, answerTestDomain, mode, lampA)
 				if mode == "budget edge" {
 					store := s.store.(askViewFixtureStore)
 					store.budgetEdge = true
@@ -155,6 +155,17 @@ func TestAskViewStructuredProviderParity(t *testing.T) {
 				return bytes.Equal(withoutNonce(a), withoutNonce(b))
 			}) {
 				t.Fatal("provider requests differ from /responses after normalizing caller-instruction nonces")
+			}
+			if mode != "budget edge" {
+				for turn, raw := range ask {
+					if !bytes.Contains(raw, []byte("Earlier request")) || !bytes.Contains(raw, []byte(lampA)) {
+						t.Errorf("turn %d did not receive history and products", turn+1)
+					}
+				}
+				var final chatRequest
+				if err := json.Unmarshal(ask[1], &final); err != nil || len(final.Tools) != 0 {
+					t.Fatalf("second request was not a tools-less final turn: %v", err)
+				}
 			}
 			if bytes.Contains(ask[1], []byte("document_title")) || bytes.Contains(ask[1], []byte("quick")) {
 				t.Error("document title leaked into model tool result")
@@ -255,6 +266,52 @@ func TestAskViewTradeTerm(t *testing.T) {
 			len(got.Evidence) < 2 || got.Evidence[0].Tool != "get_chunks" || got.Evidence[1].Tool != "get_product" ||
 			!bytes.Contains(got.Evidence[1].Result, []byte(lampA)) || sim.documentReads != 0 {
 			t.Fatalf("unexpected term reply HTTP %d: %s", rr.Code, rr.Body)
+		}
+	})
+}
+
+func TestAskContextTradeTermFollowUp(t *testing.T) {
+	const followUp = "I mean the drive"
+	answer := "Bench drive [[" + lampA + "]] fits. See the drive guide[[" + termJourneyChunkA + "]]."
+	forAskViews(t, func(t *testing.T, view bool) {
+		s, _, sim, startup := newTermStepServer(t, contentReply(termJourneyAskBack), contentReply(answer))
+		s.SetVocabulary(startup)
+		first := checkResponse(t, termPost(s, t.Context(), map[string]any{
+			"input": termJourneyPhrase, "store": false,
+		}))
+		var clarification string
+		if err := json.Unmarshal(first["output_text"], &clarification); err != nil || clarification != termJourneyAskBack {
+			t.Fatalf("structured reply did not ask for clarification: %s (%v)", first["output_text"], err)
+		}
+		history := AnswerContext{History: []HistoryTurn{
+			{Role: "user", Text: termJourneyPhrase},
+			{Role: "assistant", Text: clarification},
+		}}
+		if !view {
+			out := checkResponse(t, termPost(s, t.Context(), map[string]any{
+				"input": followUp, "context": history, "store": false,
+			}))
+			assertTermCards(t, out, []string{lampA})
+			passages := termResponsePassages(t, out)
+			if len(passages) != 1 || passages[0].ChunkID != termJourneyChunkA {
+				t.Fatalf("structured follow-up evidence = %+v", passages)
+			}
+			return
+		}
+
+		s.cfg.Agent.AskView = true
+		body, err := json.Marshal(map[string]any{"question": followUp, "domain": answerTestDomain, "context": history})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rr := postAsk(t, s.AskHandler(), string(body))
+		var got AskResponse
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &got) != nil ||
+			!strings.Contains(got.Answer, "[Lamp A manual]") || len(got.Evidence) < 2 ||
+			got.Evidence[0].Tool != "get_chunks" || !bytes.Contains(got.Evidence[0].Result, []byte(termJourneyChunkA)) ||
+			got.Evidence[1].Tool != "get_product" || !bytes.Contains(got.Evidence[1].Result, []byte(lampA)) ||
+			sim.query != followUp+" geared drive" {
+			t.Fatalf("unexpected follow-up query %q or HTTP %d: %s", sim.query, rr.Code, rr.Body)
 		}
 	})
 }

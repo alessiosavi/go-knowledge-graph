@@ -56,22 +56,21 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return
 		}
-		req, ok := s.decodeAskQuestion(w, r)
+		req, input, ok := s.decodeAskQuestion(w, r)
 		if !ok {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		ctx, stores, err := s.prepareHTTPAsk(w, ctx, &req, input)
 		if err != nil {
 			askErr = err
 			if o := evalObservation(ctx); o != nil {
 				o.Err = err
 			}
-			writeAskError(w, err)
 			return
 		}
-		ctx, err = s.llm.prepareStream(withScope(ctx, scope))
+		ctx, err = s.llm.prepareStream(ctx)
 		if err != nil {
 			askErr = err
 			if o := evalObservation(r.Context()); o != nil {
@@ -139,7 +138,7 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 					return ctx.Err()
 				}
 			}
-			resp, err := s.runAsk(ctx, req, askEvents{tool: emit, stream: true})
+			resp, err := s.runAsk(ctx, req, stores, askEvents{tool: emit, stream: true})
 			select {
 			case done <- askResult{resp: resp, err: err}:
 				// The handler owns the terminal log after receiving the result.

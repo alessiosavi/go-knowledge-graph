@@ -135,7 +135,7 @@ func BenchmarkResponsesNullScanAtBodyCap(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
-		if err := rejectResponseNulls(body); err != nil {
+		if err := rejectJSONNulls(body, ""); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -133,14 +133,15 @@ func (w *askHTTPWriter) rejectBody(status int, class, detail string) {
 
 // decodeAskQuestion decodes and validates the ask request body, writing the
 // JSON error response itself when the request is unusable.
-func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, bool) {
+func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, *answerHTTPContext, bool) {
 	var body struct {
 		AskRequest
 		Instructions     json.RawMessage `json:"instructions"`
 		InstructionsMode json.RawMessage `json:"instructions_mode"`
+		Context          json.RawMessage `json:"context"`
 	}
 	if !decodeAgentRequest(w, r, &body) {
-		return AskRequest{}, false
+		return AskRequest{}, nil, false
 	}
 	log := obs.AgentAsk(r.Context())
 	log.Question(body.Question, body.Domain)
@@ -150,19 +151,25 @@ func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskReques
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return AskRequest{}, false
+		return AskRequest{}, nil, false
 	}
 	log.Instructions(string(req.instructionsMode), req.instructions)
-	return req, true
+	input, err := s.decodeAskContext(body.Context)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return AskRequest{}, nil, false
+	}
+	input.logHistory(log, 0)
+	return req, input, true
 }
 
 func (s *Server) decodeAskInstructions(req *AskRequest, instructions, mode json.RawMessage) error {
 	var text string
-	if err := decodeAskInstructionField(instructions, "instructions", &text); err != nil {
+	if err := decodeAskField(instructions, "instructions", &text); err != nil {
 		return err
 	}
 	var selected *instructionsMode
-	if err := decodeAskInstructionField(mode, "instructions_mode", &selected); err != nil {
+	if err := decodeAskField(mode, "instructions_mode", &selected); err != nil {
 		return err
 	}
 	if limit := min(maxCallerInstructionsBytes, s.contextBudgetBytes()/4); len(text) > limit {
@@ -181,20 +188,73 @@ func (s *Server) decodeAskInstructions(req *AskRequest, instructions, mode json.
 	return nil
 }
 
-// Ask keeps its original decoder for existing fields. The new fields have
-// the same non-null string contract and diagnostics as Responses.
-func decodeAskInstructionField(raw json.RawMessage, field string, dst any) error {
+func (s *Server) decodeAskContext(raw json.RawMessage) (*answerHTTPContext, error) {
+	if raw == nil || jsontext.Value(raw).Kind() == jsontext.KindNull {
+		return nil, nil
+	}
+	if !s.cfg.Agent.AskView {
+		return nil, errors.New("context is not supported on this server")
+	}
+	var input responseHTTPContext
+	if err := decodeAskField(raw, "context", &input, jsonv2.RejectUnknownMembers(true)); err != nil {
+		if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+			syntax.JSONPointer = "/context" + syntax.JSONPointer
+		}
+		return nil, err
+	}
+	if err := rejectJSONNulls(raw, "/context"); err != nil {
+		return nil, err
+	}
+	return input.answerContext(), nil
+}
+
+// Decode individual ask fields with the stricter Responses decoder.
+func decodeAskField(raw json.RawMessage, field string, dst any, opts ...jsonv2.Options) error {
 	if raw == nil {
 		return nil
 	}
 	if jsontext.Value(raw).Kind() == jsontext.KindNull {
 		return fmt.Errorf("/%s must not be null", field)
 	}
-	err := jsonv2.Unmarshal(raw, dst)
+	err := jsonv2.Unmarshal(raw, dst, opts...)
 	if semantic, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
 		semantic.JSONPointer = jsontext.Pointer("/"+field) + semantic.JSONPointer
 	}
 	return err
+}
+
+// prepareHTTPAsk resolves scope and validates caller context before sending a reply.
+// With product IDs, it also supplies the domain binding to the run.
+func (s *Server) prepareHTTPAsk(w *askHTTPWriter, ctx context.Context, req *AskRequest, input *answerHTTPContext) (context.Context, []string, error) {
+	scope, err := s.resolveRequestScope(ctx, req.Domain)
+	if err != nil {
+		writeAskError(w, err)
+		return ctx, nil, err
+	}
+	ctx = withScope(ctx, scope)
+	if input == nil {
+		return ctx, nil, nil
+	}
+
+	var stores []string
+	if len(input.ProductIDs) != 0 {
+		if req.Domain == "" {
+			writeError(w, http.StatusBadRequest, "invalid_context", "context product IDs require a domain")
+			return ctx, nil, errAskRejected
+		}
+		stores, err = s.askDomainStores(ctx, req.Domain)
+		if err != nil {
+			writeAskError(w, err)
+			return ctx, nil, err
+		}
+	}
+	req.context, err = input.validate(stores)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_context", err.Error())
+		return ctx, nil, err
+	}
+	obs.AgentAsk(ctx).ContextProducts(req.context.ProductIDs)
+	return ctx, stores, nil
 }
 
 func normalizeAskQuestion(req AskRequest, caps generationCapabilities) (AskRequest, error) {
@@ -218,19 +278,18 @@ func (s *Server) AskHandler() http.Handler {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return errAskRejected
 		}
-		req, ok := s.decodeAskQuestion(w, r)
+		req, input, ok := s.decodeAskQuestion(w, r)
 		if !ok {
 			return errAskRejected
 		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		ctx, stores, err := s.prepareHTTPAsk(w, ctx, &req, input)
 		if err != nil {
-			writeAskError(w, err)
 			return err
 		}
-		resp, err := s.runAsk(withScope(ctx, scope), req, askEvents{})
+		resp, err := s.runAsk(ctx, req, stores, askEvents{})
 		if err != nil {
 			slog.Warn("agent: ask failed", "err", err)
 			writeAskError(w, err)
@@ -267,7 +326,7 @@ func writeAskError(w http.ResponseWriter, err error) {
 }
 
 // StatusHandler serves GET /v1/agent/status: the UI's capability probe
-// (enabled, answer, stream, and generation capabilities), behind the same bearer policy.
+// (enabled, answer, stream, ask_context, and generation capabilities), behind the same bearer policy.
 // "stream" reports whether the ask stream endpoint will run the provider
 // calls streamed: the agent must be enabled, streaming on, and streaming
 // not memoized unsupported for this process.
@@ -282,6 +341,9 @@ func (s *Server) StatusHandler() http.Handler {
 			"stream":            s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
 			"deprecated_routes": routes,
 			"vocabulary":        s.vocabularyStatus(),
+		}
+		if s.cfg.Agent.Enabled && s.cfg.Agent.AskView {
+			body["ask_context"] = true
 		}
 		if err != nil {
 			body["deprecated_routes_error"] = "unavailable"
