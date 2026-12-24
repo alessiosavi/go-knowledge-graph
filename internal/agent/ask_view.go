@@ -26,34 +26,49 @@ type askViewRun struct {
 	titles    map[string]string // document ID to title
 }
 
-func (s *Server) runAsk(ctx context.Context, req AskRequest, events askEvents) (AskResponse, error) {
+func (s *Server) askDomainStores(ctx context.Context, domain string) ([]string, error) {
+	if s.store == nil {
+		return nil, errors.New("graph store is unavailable")
+	}
+	exists, stores, err := s.store.DomainStores(ctx, domain)
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case graph.IsQueryTimeout(ctx, err):
+		return nil, context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return nil, context.Canceled
+	case err != nil:
+		slog.WarnContext(ctx, "agent: domain stores lookup failed", "err", err)
+		return nil, errors.New("could not read graph data for the agent")
+	case !exists:
+		return nil, nil
+	default:
+		return stores, nil
+	}
+}
+
+func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, events askEvents) (AskResponse, error) {
 	if !s.cfg.Agent.AskView {
 		return s.runWithEvents(ctx, req, events)
 	}
 
-	var stores []string
-	if req.Domain != "" && s.store != nil {
-		exists, domainStores, err := s.store.DomainStores(ctx, req.Domain)
-		switch {
-		case ctx.Err() != nil:
-			return AskResponse{}, ctx.Err()
-		case graph.IsQueryTimeout(ctx, err):
-			return AskResponse{}, context.DeadlineExceeded
-		case errors.Is(err, context.Canceled):
-			return AskResponse{}, context.Canceled
-		case err != nil:
-			// The structured run treats missing bindings as an empty list for this domain.
-			slog.WarnContext(ctx, "agent: domain stores lookup failed", "err", err)
-		case exists:
-			stores = domainStores
+	// Requests with validated product IDs already have the domain binding.
+	if stores == nil && req.Domain != "" && s.store != nil {
+		var err error
+		stores, err = s.askDomainStores(ctx, req.Domain)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return AskResponse{}, err
 		}
+		// After any other failure the structured run treats the missing bindings
+		// as an empty list for this domain.
 	}
 	view := askViewRun{
 		events: events, evidence: make([]EvidenceItem, 0, s.maxSteps),
 		documents: make(map[string]string), titles: make(map[string]string),
 	}
 	run, err := s.runStructuredAnswer(ctx, AnswerRequest{
-		Question: req.Question, Domain: req.Domain, Generation: req.Generation,
+		Question: req.Question, Domain: req.Domain, Generation: req.Generation, Context: req.context,
 	}, stores, &responseRunState{
 		instructions: req.instructions, instructionsMode: req.instructionsMode,
 		maxToolCalls: s.cfg.Agent.ResponseToolCallLimit(),

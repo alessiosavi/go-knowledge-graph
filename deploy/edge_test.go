@@ -465,6 +465,8 @@ func scopedExclusions(text string) bool {
 	}
 	for _, field := range answerFreeTextFields {
 		allowed["/v1/agent/answer"][field] = true
+		allowed["/v1/agent/ask"][field] = true
+		allowed["/v1/agent/ask/stream"][field] = true
 		if field != "json.question" {
 			allowed["/v1/agent/responses"][field] = true
 		}
@@ -507,9 +509,10 @@ func TestEdgeAgentExclusionTargets(t *testing.T) {
 		"attack-sqli", "attack-rce", "attack-xss", "attack-lfi", "attack-rfi",
 		"attack-injection-php", "attack-injection-generic", "attack-fixation", "attack-protocol",
 	}
+	askFields := append([]string{"json.instructions"}, answerFreeTextFields...)
 	for path, fields := range map[string][]string{
-		"/v1/agent/ask":        {"json.question", "json.instructions"},
-		"/v1/agent/ask/stream": {"json.question", "json.instructions"},
+		"/v1/agent/ask":        askFields,
+		"/v1/agent/ask/stream": askFields,
 		"/v1/agent/answer":     answerFreeTextFields,
 		"/v1/agent/responses":  append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
 	} {

@@ -751,7 +751,7 @@ func TestResponsesCallerInLog(t *testing.T) {
 	}
 }
 
-func TestProbeAskInstructions(t *testing.T) {
+func TestProbeAskFreeText(t *testing.T) {
 	const corpus = "The edge free-text fixture"
 	const okJSON = `{"answer":"Offline edge check completed.","evidence":[],"steps":0}`
 	const done = "event: done\ndata: " + okJSON + "\n\n"
@@ -775,8 +775,15 @@ func TestProbeAskInstructions(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(calls.Add(1))
-				var body map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["instructions"] != corpus {
+				var body struct {
+					Instructions string
+					Context      struct {
+						History []struct{ Role, Text string }
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Instructions != corpus ||
+					len(body.Context.History) != 6 || body.Context.History[5].Role != "user" ||
+					body.Context.History[5].Text != corpus {
 					t.Errorf("call %d: body %v, error %v", n, body, err)
 				}
 				path, accept, reply := "/v1/agent/ask", "application/json", okJSON
@@ -804,7 +811,7 @@ func TestProbeAskInstructions(t *testing.T) {
 			p := &probe{dir: dir, base: server.URL}
 			failure := func() (failure any) {
 				defer func() { failure = recover() }()
-				p.askInstructions(corpus)
+				p.askFreeText(corpus)
 				return nil
 			}()
 			if tc.wantReason == "" {

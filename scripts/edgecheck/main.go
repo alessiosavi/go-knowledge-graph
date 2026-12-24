@@ -229,8 +229,10 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	p.check("entity read", "GET", "/v1/entities/"+url.PathEscape(id), nil, 200)
 	p.check("traverse", "POST", "/v1/traverse", encode(map[string]any{"entity": id, "depth": 1}), 200)
 	r = p.check("agent enabled", "GET", "/v1/agent/status", nil, 200)
-	expect(object(r.body)["enabled"] == true && object(r.body)["stream"] == true, "offline agent and streaming enabled")
-	p.askInstructions(wafText)
+	status := object(r.body)
+	expect(status["enabled"] == true && status["stream"] == true && status["ask_context"] == true,
+		"offline agent, streaming and ask context enabled")
+	p.askFreeText(wafText)
 	// Versions share a source but have different hashes.
 	a := p.ingest("version one", encode(map[string]any{"text": "Ada works for EdgeLabs. " + marker, "source": "edge-versions"}))
 	b := p.ingest("version two", encode(map[string]any{"text": "Ada works for EdgeLabs. Revised. " + marker, "source": "edge-versions"}))
@@ -246,14 +248,26 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	}
 }
 
-func (p *probe) askInstructions(wafText string) {
-	body := encode(map[string]string{"question": wafText, "instructions": wafText})
+func sixthTurnFixture(wafText string) []map[string]string {
+	history := make([]map[string]string, 6)
+	for i := range history {
+		history[i] = map[string]string{"role": "user", "text": "Find evidence"}
+	}
+	history[5]["text"] = wafText
+	return history
+}
+
+func (p *probe) askFreeText(wafText string) {
+	body := encode(map[string]any{
+		"question": wafText, "instructions": wafText,
+		"context": map[string]any{"history": sixthTurnFixture(wafText)},
+	})
 	for _, target := range []struct{ path, accept string }{
 		{"/v1/agent/ask", "application/json"},
 		{"/v1/agent/ask", "text/event-stream"},
 		{"/v1/agent/ask/stream", "text/event-stream"},
 	} {
-		name := target.path + " " + target.accept + " with instructions"
+		name := target.path + " " + target.accept + " with instructions and history"
 		r := p.request(http.MethodPost, target.path, "auth.curl", body, "-H", "Accept: "+target.accept)
 		expect(r.code == http.StatusOK, fmt.Sprintf("%s (HTTP %d)", name, r.code))
 		contentType, _, _ := strings.Cut(r.headers.Get("Content-Type"), ";")
@@ -399,13 +413,8 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
 	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
 
-	history := make([]map[string]string, 6)
-	for i := range history {
-		history[i] = map[string]string{"role": "user", "text": "Find evidence"}
-	}
-	history[5]["text"] = wafText
 	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
-		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": history},
+		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": sixthTurnFixture(wafText)},
 		"user": "edge-check-visitor",
 	}), "-H", "X-Gkg-Caller: forged", "-H", "X-Gkg-Edge-Assertion: forged")
 	expect(r.code == http.StatusOK, fmt.Sprintf("responses free text reaches gkg (HTTP %d)", r.code))

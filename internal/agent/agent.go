@@ -246,6 +246,7 @@ type AskRequest struct {
 
 	instructions     string
 	instructionsMode instructionsMode
+	context          *AnswerContext
 }
 
 // Ask runs the configured provider with the same deadline as the HTTP surface.

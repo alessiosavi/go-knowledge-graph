@@ -168,15 +168,15 @@ func decodeResponseRequest(w *askHTTPWriter, r *http.Request) (responseHTTPReque
 		w.rejectBody(http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false
 	}
-	if err := rejectResponseNulls(body); err != nil {
+	if err := rejectJSONNulls(body, ""); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return req, false
 	}
 	return req, true
 }
 
-// Every Responses input field and array element is non-nullable.
-func rejectResponseNulls(body []byte) error {
+// Reject null fields and array elements with a pointer relative to the request.
+func rejectJSONNulls(body []byte, prefix jsontext.Pointer) error {
 	if !bytes.Contains(body, []byte("null")) {
 		return nil
 	}
@@ -190,7 +190,7 @@ func rejectResponseNulls(body []byte) error {
 			return err
 		}
 		if token.Kind() == jsontext.KindNull {
-			return fmt.Errorf("%s must not be null", decoder.StackPointer())
+			return fmt.Errorf("%s must not be null", prefix+decoder.StackPointer())
 		}
 	}
 }
