@@ -794,6 +794,11 @@ field lists up to eight of the latest distinct dates in ascending order, each
 with its source key and a `past` boolean. Events that are over are omitted
 from both card lists.
 
+The shared structured agent adds the event instructions and UTC date after a
+tool round returns an `event` field, or from the first answer turn when the
+evidence ledger or products on screen reference a course or event. Once
+added, the instructions apply through the final turn.
+
 For an event that is over or has no date, `get_product` also reports
 `editions_still_to_come`: up to five same-store events with similar titles and
 a date ahead, ordered by the first such date. Each entry has a graph `id`,
@@ -2295,10 +2300,11 @@ the arm and configured agent model. Its genesis is the SHA-256 of the header
 line including the newline. `--family A` is the default. Use `--family S`
 for smoke, probe or warm-up runs.
 
-Use `--today YYYY-MM-DD` to fix the UTC prompt date for the whole evaluation,
-including conversation turns on either route. Without it, each request uses its
-start date. With `--route ask` it needs `GKG_AGENT_ASK_VIEW=true`. The settings hash binds the date policy so a run can resume across
-midnight.
+Use `--today YYYY-MM-DD` to fix the UTC date used for event evidence and
+instructions for the whole evaluation, including conversation turns on either
+route. Without it, each request uses its start date. With `--route ask` it needs
+`GKG_AGENT_ASK_VIEW=true`. The settings hash binds the date policy so a run can
+resume across midnight.
 
 Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`.

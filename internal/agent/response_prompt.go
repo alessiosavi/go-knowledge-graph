@@ -58,7 +58,7 @@ type responsePrompt struct {
 	messages      []chatMessage
 	finalSystem   string
 	replayedTurns []HistoryTurn
-	dateRules     string
+	eventRule     string
 }
 
 type responseDateKey struct{}
@@ -69,10 +69,10 @@ func (s *Server) captureResponseDate(ctx context.Context) context.Context {
 }
 
 const responseReadingRule = "- For each product you mark, write what it is and which of the requested properties you read in its record or in a passage, with the variants, sizes or codes that matter for the question. Do not give a bare list of names. If a requested property is missing or uncertain, say so beside that product.\n"
-const responseEventRule = "- Today is %s (UTC). In search hits and product records, courses and events carry an \"event\" field. Its status is the server's own comparison of the event's dates with today, so it is always right, even when you would expect something else. Give its meaning in the shopper's language and never work it out yourself.\n" +
-	"- In every answer that names a course or event, also when the question is only about its content, write its date and say, in a normal sentence, whether it has taken place or is still to come, exactly as its status says. Never mention the event field or the server in the answer. When neither the record nor a passage gives a date, say that the date is not documented. The date on which a document was received or a record was updated is neither an event date nor today.\n" +
-	"- A course or event that is over: say so and do not offer it as available. The editions_still_to_come of its record are events with nearly the same title that have not taken place yet: open the first one that fits the question and offer it with its date. A record without a date can have this list too. When the list is empty, say that no later edition is listed, and do not search for one. An offer whose date has passed is over too.\n" +
-	"- When you read an event date only in a passage, open the record of that course or event and use its status. If there is no record, compare the year first, then the month, then the day.\n"
+const responseEventRule = "- Today is %s (UTC). Courses and events carry an \"event\" field in search hits and product records. Its status is the server's comparison of their dates with today and is always right: follow it and never work it out yourself. Do not mention the field.\n" +
+	"- When you name a course or event, write its date and say whether it has taken place or is still to come, as its status says. If neither its record nor a passage gives a date, say that the date is not documented; the date a document was received or updated is not an event date.\n" +
+	"- Never offer a course or event that is over. Open the one of editions_still_to_come in its record that fits best and offer it with its date; if that list is empty, say that no later edition is listed.\n" +
+	"- For an event you know only from a passage, open its record and follow its status.\n"
 const responseContradictionRule = " contradict each other, say which says what; never state that they agree or match, or that one confirms the other."
 const responseCiteProductAndPassage = promptCiteProductAndPassage + ". If they" + responseContradictionRule + " If no passage exists, say so" + promptIncompletePassageCheck
 
@@ -136,24 +136,45 @@ func renderResponsePrompts(ctx context.Context, cfg config.Config, in responsePr
 		system = responsePrecedence + system + callerRules
 		final = responsePrecedence + final + callerRules
 	}
-	// Runs carry their date in ctx. Only the evaluation hash and prompt fixtures
-	// render without one, with the zero date as a fixed placeholder.
-	today, _ := ctx.Value(responseDateKey{}).(time.Time)
-	dateRules := fmt.Sprintf(responseEventRule, today.Format(time.DateOnly))
-	suffix := "\n" + responseReadingRule + dateRules
+	suffix := "\n" + responseReadingRule
 	return responsePrompt{
 		messages:      []chatMessage{{Role: "system", Content: system + suffix}, {Role: "user", Content: user}},
 		finalSystem:   final + suffix,
 		replayedTurns: ref.replayedTurns,
-		dateRules:     dateRules,
 	}
 }
 
 func (p *responsePrompt) appendTermRule(rule string) {
 	p.messages = slices.Clone(p.messages)
-	termAndDate := rule + "\n" + p.dateRules
-	p.messages[0].Content = strings.TrimSuffix(p.messages[0].Content, p.dateRules) + termAndDate
-	p.finalSystem = strings.TrimSuffix(p.finalSystem, p.dateRules) + termAndDate
+	p.messages[0].Content += rule
+	p.finalSystem += rule
+}
+
+func (p *responsePrompt) activateEventRule(ctx context.Context, hasEvent bool) bool {
+	if !hasEvent || p.eventRule != "" {
+		return false
+	}
+	today, ok := eventToolDate(ctx)
+	if !ok {
+		return false
+	}
+	p.eventRule = fmt.Sprintf(responseEventRule, today.Format(time.DateOnly))
+	return true
+}
+
+func (p responsePrompt) eventSystem(system string) string {
+	if p.eventRule == "" {
+		return system
+	}
+	return strings.TrimSuffix(system, "\n") + "\n" + p.eventRule
+}
+
+func (p responsePrompt) withEventRule(req chatRequest) chatRequest {
+	if p.eventRule != "" {
+		req.Messages = slices.Clone(req.Messages)
+		req.Messages[0].Content = p.eventSystem(req.Messages[0].Content)
+	}
+	return req
 }
 
 func responseUserContent(input string, ref responsePromptReference) string {
@@ -279,7 +300,7 @@ const answerEvidenceRules = answerProductEvidenceRule + "- When the user message
 `
 
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
-const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents. They filter by document date: for the date of a course or event, search without them and read its date in the record or passage."
+const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents."
 
 func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int, proseDefaults bool) (string, string) {
 	rules := answerEvidenceRules

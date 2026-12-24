@@ -19,6 +19,7 @@ type toolTranscript struct {
 	clipped          bool // The budget clipped a result, even if a few bytes remain.
 	roundStarts      []int
 	opened           []string
+	hasEvent         bool
 }
 
 func (s *Server) appendToolRound(ctx context.Context, req *chatRequest, reply chatReply, transcript *toolTranscript, emit func(streamEvent) error, responses bool) error {
@@ -186,6 +187,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				if call.Truncated {
 					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
 				} else if call.Err == nil && encErr == nil {
+					transcript.hasEvent = transcript.hasEvent || toolResultHasEvent(payload)
 					answer.Seen.record(call.Tool, outcome.result)
 					if record, ok := outcome.result.(productDetailOut); ok && transcript.opened != nil {
 						transcript.opened[call.Call-1] = record.ProductID

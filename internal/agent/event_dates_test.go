@@ -241,9 +241,10 @@ func TestEventCardGateAcrossTurns(t *testing.T) {
 		!slices.Equal(turns[1].Evidence.CitedProducts, []string{lampC, unknownID}) {
 		t.Errorf("stored turn evidence = %+v", turns)
 	}
-	if len(fixture.reads) != 3 || !slices.Equal(fixture.reads[1], []string{"a"}) ||
-		!slices.Equal(fixture.reads[2], []string{"a", "c", "d", "b"}) {
-		t.Errorf("event reads = %v, want one search and one gate read per turn", fixture.reads)
+	if len(fixture.reads) != 4 || !slices.Equal(fixture.reads[1], []string{"a"}) ||
+		!slices.Equal(fixture.reads[2], []string{"d", "a", "b", "c"}) ||
+		!slices.Equal(fixture.reads[3], []string{"a", "c", "d", "b"}) {
+		t.Errorf("event reads = %v, want search, gate, replay and gate", fixture.reads)
 	}
 }
 

@@ -51,8 +51,8 @@
   },
   "responses/no-vocabulary/append": {
     "request_sha256": [
-      "4467e6ae411bf9df2ac7b2a570b5c0cc2fe05c72a4deee1108c58cf31666a3b3",
-      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
+      "52f1a0e1d098f15dac4b7c92a5a0e5f07a975724370a6f00c626dc22dc93b0fb",
+      "bc9414455d80c2652d5c025ac86f98a9700a66737267222422602bad7b5192d1"
     ],
     "http_status": 200,
     "reply": {
@@ -160,9 +160,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5195,
+        "input_tokens": 5455,
         "output_tokens": 20,
-        "total_tokens": 5215,
+        "total_tokens": 5475,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -174,8 +174,8 @@
   },
   "responses/no-vocabulary/replace": {
     "request_sha256": [
-      "ac6b204eb9a3aa81864486161cd5b6f92b07e74f2be0142d48c6f6a9e0bc92ff",
-      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
+      "edc965409ee97fae69cb98b44718aa5e49eacd0cbb1c9b5a1d7cf791913d771f",
+      "8eff7bc1647243ed62f2d7ab9073c1940be84ff73cde7c80f28f0fcac2467c58"
     ],
     "http_status": 200,
     "reply": {
@@ -283,9 +283,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5093,
+        "input_tokens": 5355,
         "output_tokens": 20,
-        "total_tokens": 5113,
+        "total_tokens": 5375,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -297,8 +297,8 @@
   },
   "responses/stored/append": {
     "request_sha256": [
-      "2cf52347fed4f5ef9f0a0a12c5e19283358557ac98a8f193cb1e6b02cf6bcf1c",
-      "23ee0d0cad53312d34176028281168ce4094adaa25ec59cf3ff898d68a58fc50"
+      "97647682087f0b3edb8e88af0c46914c84cf67e1a5786ed039045f417f67c8ec",
+      "ecb23a8eb470bd44391bf106873f829cec67f868137d49685e4622108009b183"
     ],
     "http_status": 200,
     "reply": {
@@ -406,9 +406,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5191,
+        "input_tokens": 5453,
         "output_tokens": 20,
-        "total_tokens": 5211,
+        "total_tokens": 5473,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -420,8 +420,8 @@
   },
   "responses/stored/replace": {
     "request_sha256": [
-      "27787b25ee5205bde39ad9840ea1d0c90f4ac2faeaf7f79751658b93fa5211f5",
-      "1590383428fba8a806928b1e405e038eeae1dd2d2b540d4376db879bdb465ac3"
+      "5c406962f80a12af57c8ca5dee94d13339e9e7dfbe3e369139c96592f1947b8b",
+      "7e5d1c3176b11dfcfa84d61524aeaafa291c7762348dfb0f3435ac410f250408"
     ],
     "http_status": 200,
     "reply": {
@@ -529,9 +529,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5091,
+        "input_tokens": 5353,
         "output_tokens": 20,
-        "total_tokens": 5111,
+        "total_tokens": 5373,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -543,8 +543,8 @@
   },
   "responses/unapplied/append": {
     "request_sha256": [
-      "4467e6ae411bf9df2ac7b2a570b5c0cc2fe05c72a4deee1108c58cf31666a3b3",
-      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
+      "52f1a0e1d098f15dac4b7c92a5a0e5f07a975724370a6f00c626dc22dc93b0fb",
+      "bc9414455d80c2652d5c025ac86f98a9700a66737267222422602bad7b5192d1"
     ],
     "http_status": 200,
     "reply": {
@@ -652,9 +652,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5195,
+        "input_tokens": 5455,
         "output_tokens": 20,
-        "total_tokens": 5215,
+        "total_tokens": 5475,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -666,8 +666,8 @@
   },
   "responses/unapplied/replace": {
     "request_sha256": [
-      "ac6b204eb9a3aa81864486161cd5b6f92b07e74f2be0142d48c6f6a9e0bc92ff",
-      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
+      "edc965409ee97fae69cb98b44718aa5e49eacd0cbb1c9b5a1d7cf791913d771f",
+      "8eff7bc1647243ed62f2d7ab9073c1940be84ff73cde7c80f28f0fcac2467c58"
     ],
     "http_status": 200,
     "reply": {
@@ -775,9 +775,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5093,
+        "input_tokens": 5355,
         "output_tokens": 20,
-        "total_tokens": 5113,
+        "total_tokens": 5375,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true

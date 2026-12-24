@@ -119,6 +119,7 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 		in.input = strings.TrimSpace(in.input)
 	}
 	prompt := buildResponsePrompts(ctx, s.cfg, in)
+	prompt.activateEventRule(ctx, s.hasScreenEvent(ctx, answer))
 	if c != nil && c.parent != nil {
 		var err error
 		prompt, err = s.fitResponseReplay(ctx, answer, req, in, prompt)
@@ -132,7 +133,7 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 	}
 
 	req.Messages = prompt.messages
-	if err := s.responsePreflight(req); err != nil {
+	if err := s.responsePreflight(prompt.withEventRule(req)); err != nil {
 		if !errors.Is(err, errResponseTokenBudget) {
 			return chatRequest{}, responsePrompt{}, err
 		}
@@ -153,6 +154,10 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 			return responsePrompt{}, fmt.Errorf("%w: %w", errAnswerGraphRead, err)
 		}
 		prompt = buildResponsePrompts(ctx, s.cfg, in)
+		prompt.eventRule = base.eventRule
+		if prompt.eventRule == "" {
+			prompt.activateEventRule(ctx, s.hasReplayEvent(ctx, in.reference.products))
+		}
 	}
 	err := errResponseTokenBudget
 	if !c.paged {
@@ -169,7 +174,13 @@ func (s *Server) fitResponseReplay(ctx context.Context, answer *answerLoopState,
 				return responsePrompt{}, err
 			}
 		} else {
+			eventRule := prompt.eventRule
 			prompt = buildResponsePrompts(ctx, s.cfg, in)
+			prompt.eventRule = eventRule
+			// A paged replay first has its complete ledger after compaction.
+			if c.paged && prompt.eventRule == "" {
+				prompt.activateEventRule(ctx, s.hasReplayEvent(ctx, in.reference.products))
+			}
 			if err := s.preflightResponseFinal(req, prompt); err != nil {
 				return responsePrompt{}, fmt.Errorf("%w: %w", errCompactionFailed, err)
 			}
@@ -195,7 +206,7 @@ func (s *Server) preflightResponseFinal(req chatRequest, prompt responsePrompt) 
 
 func (prompt responsePrompt) finalRequest(req chatRequest) chatRequest {
 	req.Messages = slices.Clone(req.Messages)
-	req.Messages[0].Content = prompt.finalSystem
+	req.Messages[0].Content = prompt.eventSystem(prompt.finalSystem)
 	req.Tools, req.ToolChoice = nil, ""
 	return req
 }

@@ -376,6 +376,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}
+		turn = responsesPrompt.withEventRule(turn)
 	}
 
 	steps := 0
@@ -408,6 +409,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 				break
 			}
 			return AskResponse{}, err
+		}
+		if responsesPrompt.activateEventRule(ctx, transcript.hasEvent) {
+			turn = responsesPrompt.withEventRule(turn)
 		}
 		if response != nil && response.executed >= response.maxToolCalls {
 			break

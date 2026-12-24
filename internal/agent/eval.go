@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -202,7 +203,7 @@ type EvalResponsePrompt struct {
 	FinalSystem, FinalUser string
 }
 
-// EvalResponsePrompts binds eval resumes to reference framing and caller policy.
+// EvalResponsePrompts binds eval resumes to reference framing and answer policy.
 func EvalResponsePrompts(cfg config.Config) map[string]EvalResponsePrompt {
 	reference := responsePromptReference{context: &AnswerContext{
 		ProductIDs: []string{"shop.example:fixture"},
@@ -212,7 +213,9 @@ func EvalResponsePrompts(cfg config.Config) map[string]EvalResponsePrompt {
 		input: "What fits?", reference: reference,
 		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
 	}
-	variants := make(map[string]EvalResponsePrompt, 3)
+	variants := map[string]EvalResponsePrompt{
+		"event": {System: fmt.Sprintf(responseEventRule, "0001-01-01")},
+	}
 	for _, variant := range []struct {
 		name         string
 		mode         instructionsMode

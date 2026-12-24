@@ -2912,6 +2912,10 @@ components:
             five same-store events with similar titles, ordered by their first date
             ahead. Each entry has a graph id, title and date. An empty array means
             the lookup found none. If the lookup fails, the field is omitted.
+            The agent adds the event instructions and UTC date after a tool round
+            returns an event field. If the evidence ledger or products on screen
+            reference a course or event, the instructions apply from the first
+            answer turn. Once added, they apply through the final turn.
     AgentResponseRequest:
       type: object
       additionalProperties: false

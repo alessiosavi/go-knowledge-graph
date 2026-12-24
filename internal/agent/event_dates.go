@@ -19,7 +19,7 @@ func isEventProduct(p graph.Product) bool {
 	return eventdate.IsEvent(p.Category, p.Subcategory)
 }
 
-func (s *Server) readToolEvents(ctx context.Context, today time.Time, ids []string) map[string]*eventdate.Result {
+func (s *Server) readEventProducts(ctx context.Context, ids []string) map[string]graph.EventProduct {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -33,12 +33,65 @@ func (s *Server) readToolEvents(ctx context.Context, today time.Time, ids []stri
 		slog.WarnContext(ctx, "agent: event date evidence unavailable", "err", err)
 		return nil
 	}
+	return records
+}
+
+func (s *Server) readToolEvents(ctx context.Context, today time.Time, ids []string) map[string]*eventdate.Result {
+	records := s.readEventProducts(ctx, ids)
+	if len(records) == 0 {
+		return nil
+	}
 	out := make(map[string]*eventdate.Result, len(records))
 	for id, record := range records {
 		event := eventdate.Evaluate(today, record.Title, record.Texts)
 		out[id] = &event
 	}
 	return out
+}
+
+func (s *Server) hasScreenEvent(ctx context.Context, answer *answerLoopState) bool {
+	if s.store == nil || answer.conversation == nil || len(answer.conversation.ProductIDs) == 0 {
+		return false
+	}
+	// Resolve caller IDs, including variants, within the authorized domain
+	// before passing the owning graph IDs to EventProducts.
+	cardCtx, cancel := context.WithTimeout(ctx, productSearchTimeout)
+	defer cancel()
+	cards, err := s.store.ProductCards(cardCtx, requestScope(ctx).Root, answer.conversation.ProductIDs, 0)
+	if err == nil {
+		err = cardCtx.Err()
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "agent: event date evidence unavailable", "err", err)
+		return false
+	}
+	ids := make([]string, 0, len(cards.Cards))
+	for _, card := range cards.Cards {
+		if slices.Contains(answer.stores, card.Store) {
+			ids = append(ids, card.ID)
+		}
+	}
+	slices.Sort(ids)
+	return len(s.readEventProducts(ctx, ids)) > 0
+}
+
+func (s *Server) hasReplayEvent(ctx context.Context, products []responsePromptProduct) bool {
+	ids := make([]string, 0, len(products))
+	for _, product := range products {
+		ids = append(ids, product.graphID)
+	}
+	return len(s.readEventProducts(ctx, ids)) > 0
+}
+
+func toolResultHasEvent(result any) bool {
+	switch record := result.(type) {
+	case searchOut:
+		return slices.ContainsFunc(record.Hits, func(hit searchHitOut) bool { return hit.Event != nil })
+	case productDetailOut:
+		return record.Event != nil
+	default:
+		return false
+	}
 }
 
 func (s *Server) enrichEventHits(ctx context.Context, today time.Time, hits []searchHitOut) {

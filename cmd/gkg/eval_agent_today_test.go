@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +12,28 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
+
+type evalTodayStore struct{ evalResponsesStore }
+
+const evalCourseTitle = "Fixture course on 1 March 2024"
+
+func (evalTodayStore) GetProductWithMentions(_ context.Context, lookup graph.ProductLookup) (graph.ProductDetailWithMentions, graph.ProductMentionRead, error) {
+	if lookup.ID != "course" || lookup.Domain != evalAnswerTestDomain {
+		return graph.ProductDetailWithMentions{}, graph.ProductMentionRead{}, graph.ErrNotFound
+	}
+	product := graph.Product{ID: "course", ProductID: "fixture.invalid:course", Store: "fixture.invalid",
+		Domain: evalAnswerTestDomain, Title: evalCourseTitle, Category: "Training courses"}
+	return graph.ProductDetailWithMentions{ProductDetail: graph.ProductDetail{Product: product}}, graph.ProductMentionRead{}, nil
+}
+
+func (evalTodayStore) EventProducts(_ context.Context, ids []string) (map[string]graph.EventProduct, error) {
+	if len(ids) == 1 && ids[0] == "course" {
+		return map[string]graph.EventProduct{"course": {Title: evalCourseTitle}}, nil
+	}
+	return nil, nil
+}
 
 func TestEvalAgentRejectsInvalidToday(t *testing.T) {
 	for _, value := range []string{"", "today", "2024-2-29", "2025-02-29", "2024-02-29T00:00:00Z"} {
@@ -37,20 +59,26 @@ func TestEvalAgentTodayAcrossRoutes(t *testing.T) {
 	}
 	for _, route := range []string{evalAskRoute, evalResponsesRoute} {
 		t.Run(route, func(t *testing.T) {
-			provider, script := startAgentEvalProvider(t, func(w http.ResponseWriter, _ int, _ agentEvalWireRequest) {
+			provider, script := startAgentEvalProvider(t, func(w http.ResponseWriter, n int, _ agentEvalWireRequest) {
+				if n%2 == 0 {
+					agentEvalReply(w, "", agentEvalTool("read", "get_product", `{"id":"course"}`))
+					return
+				}
 				agentEvalReply(w, "A fixture.")
 			})
 			dir := t.TempDir()
 			f := agentEvalFixture{questions: filepath.Join(dir, "questions.jsonl"), out: filepath.Join(dir, "answers.jsonl"),
 				ledger: filepath.Join(dir, "ledger.jsonl"), manifest: strings.Repeat("a", 64), runID: "fixture", allotment: "10"}
 			f.setLedger(t, "DS", agentEvalTestModel)
-			wantCalls := 1
+			wantCalls := 2
 			if route == evalAskRoute {
-				writeJudgeEvalInput(t, f.questions, agentEvalQuestion("text", false))
+				question := agentEvalQuestion("text", false)
+				question["domain"] = evalAnswerTestDomain
+				writeJudgeEvalInput(t, f.questions, question)
 			} else {
 				writeJudgeEvalInput(t, f.questions, map[string]any{"id": "chain", "domain": evalAnswerTestDomain,
 					"turns": []string{"Find a fixture.", "Continue.", "Continue again."}, "routes": []string{"responses", "ask", "responses"}})
-				wantCalls = 3
+				wantCalls = 6
 			}
 			cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AnswerEnabled: true, AskView: true,
 				Auth: config.AuthStatic, BaseURL: provider.URL, Model: agentEvalTestModel}}
@@ -58,7 +86,7 @@ func TestEvalAgentTodayAcrossRoutes(t *testing.T) {
 				manifest: f.manifest, runID: f.runID, allotment: f.allotment, arm: "DS", family: "A", route: route,
 				snapshotID: "fixture", today: &today}
 			var stderr bytes.Buffer
-			if code := runEvalAgentWithGraph(t.Context(), opt, cfg, &stderr, evalSafetyNoGraph, agent.WithEvalStore(evalSafetyStore{})); code != 0 {
+			if code := runEvalAgentWithGraph(t.Context(), opt, cfg, &stderr, evalSafetyNoGraph, agent.WithEvalStore(evalTodayStore{})); code != 0 {
 				t.Fatalf("exit %d: %s", code, &stderr)
 			}
 			sent := script.sent()
@@ -66,10 +94,14 @@ func TestEvalAgentTodayAcrossRoutes(t *testing.T) {
 				t.Fatalf("provider calls = %d, want %d", len(sent), wantCalls)
 			}
 			for i, req := range sent {
-				if !strings.Contains(req.Messages[0].Content, "- Today is "+day+" (UTC). In search hits and product records, ") {
-					t.Errorf("request %d lost the fixed date", i+1)
+				system := req.Messages[0].Content
+				if i%2 == 0 && strings.Contains(system, "- Today is ") {
+					t.Errorf("request %d contains a date before opening the course", i+1)
 				}
-				if i > 0 && !strings.Contains(req.Messages[1].Content, "Conversation so far") {
+				if i%2 == 1 && !strings.Contains(system, "- Today is "+day+" (UTC).") {
+					t.Errorf("request %d lost the fixed date after opening the course", i+1)
+				}
+				if i >= 2 && !strings.Contains(req.Messages[1].Content, "Conversation so far") {
 					t.Errorf("request %d lost conversation history", i+1)
 				}
 			}
