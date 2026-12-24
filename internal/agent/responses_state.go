@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
@@ -180,11 +179,6 @@ func (s *Server) responseRecord(req responseHTTPRequest, result answerResult, c 
 	if result.context != nil {
 		record.Turn.History = result.context.History
 		record.Turn.ContextProductIDs = result.context.ProductIDs
-		if len(result.pastProducts) != 0 {
-			record.Turn.ContextProductIDs = slices.DeleteFunc(slices.Clone(record.Turn.ContextProductIDs), func(id string) bool {
-				return slices.Contains(result.pastProducts, id) || slices.Contains(result.pastProducts, result.resolved[id])
-			})
-		}
 	}
 	for _, card := range result.answer.Products {
 		record.Turn.Cards = append(record.Turn.Cards, card.ProductID)

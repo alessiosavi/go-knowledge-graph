@@ -747,7 +747,6 @@ Enable `GKG_AGENT_ENABLED=true` and `GKG_AGENT_ANSWER_ENABLED=true` to use
 `POST /v1/agent/responses`. The structured answer flag defaults to false.
 `GET /v1/agent/status` reports `answer: true` when both flags are on.
 The endpoint returns `501` when either flag is off.
-Structured answers use the UTC date at the start of the request and treat past events as over.
 
 ```sh
 curl -s http://localhost:8080/v1/agent/responses -H 'Content-Type: application/json' \
@@ -784,11 +783,16 @@ verdict. `alternatives` contains cards for products the model marks with
 normally empty. Both lists use the same card shape with released feature
 evidence. Each list keeps its first-citation order and the lists share the
 effective product limit, with `products` taking priority. A product cited
-in both roles appears in `products` only. `[[!past: product_id]]` cites a
-product whose event is over. When it appears anywhere in the answer, that
-product is omitted from both card lists and uses none of the card limit.
-The marker is removed from the rendered text, and the product is omitted
-from the stored turn's product references.
+in both roles appears in `products` only.
+
+For courses and events, `search` hits and `get_product` records in tool evidence
+include an `event` field. The server compares dates in the title and record
+texts with the UTC date at the start of the request. Today counts as
+`upcoming`, and dates more than 10 years earlier are ignored. The status is
+`past`, `upcoming`, `partly_past` for mixed dates, or `unknown` when no
+readable date remains. The field includes up to eight of the latest distinct
+dates in ascending order, with their source keys and individual statuses.
+Events with status `past` are omitted from both card lists.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding

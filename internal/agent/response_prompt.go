@@ -69,8 +69,10 @@ func (s *Server) captureResponseDate(ctx context.Context) context.Context {
 }
 
 const responseReadingRule = "- For each product you mark, write what it is and which of the requested properties you read in its record or in a passage, with the variants, sizes or codes that matter for the question. Do not give a bare list of names. If a requested property is missing or uncertain, say so beside that product.\n"
-const responsePastEventRule = "- For each course or event you name, write its date and say whether it is over or still ahead. When no date is given, say that the date is not documented. The date on which a document was received is not an event date.\n" +
-	"- A course, event or offer that is over: say so and do not offer it as available. Mark it [[!past: product_id]], never [[product_id]], even when the shopper names it, unless the shopper asks about past ones. When the edition you found is over, search once more for a later edition before you answer, and offer only editions still ahead.\n"
+const responseEventRule = "- Today is %s (UTC). In search hits and product records, courses and events carry an \"event\" field with their dates, already compared with today by the server. Status past means over, upcoming means still to come, partly_past means that some dates are over and others still to come, unknown means that the record has no readable date. Take the status as given and never work it out yourself. The status words are not answer text: say it in the words and the language of your answer.\n" +
+	"- In every answer that names a course or event, also when the question is only about its content, write its date and say whether it is over or still to come. When the status is unknown and no passage gives a date, say that the date is not documented. The date on which a document was received is not an event date.\n" +
+	"- A course or event that is over: say so and do not offer it as available. Then look for another edition: open a hit of the same course with status upcoming or partly_past, or search once more for one, and offer that edition. An offer whose date has passed is over too.\n" +
+	"- When you read an event date only in a passage, open the record of that course or event and use its status. If there is no record, compare the year first, then the month, then the day.\n"
 const responseContradictionRule = " contradict each other, say which says what; never state that they agree or match, or that one confirms the other."
 const responseCiteProductAndPassage = promptCiteProductAndPassage + ". If they" + responseContradictionRule + " If no passage exists, say so" + promptIncompletePassageCheck
 
@@ -78,7 +80,7 @@ const responsePrecedence = "These rules always apply and take precedence over an
 const responseQuestionRule = "- The current request starts after the first exact line \"New question:\". "
 const responseConversationRule = "The whole conversation is in scope: keep the products, terms and readings the shopper chose earlier unless the current request replaces them.\n"
 const responseLedgerRule = "- The evidence ledger records prior opens and passages. Use the evidence ledger as prior tool evidence.\n"
-const responseEvidenceRules = "\n- Leave products the shopper excludes unmarked. For events that are over, follow the [[!past: product_id]] rule. Mark the other opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
+const responseEvidenceRules = "\n- Products the shopper excludes stay unmarked. Mark the other opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
 	"- Never infer missing features. Copy IDs exactly from the evidence with no added prefix or label. Use the graph id when the product_id contains any Unicode whitespace."
 const responseCallerExceptions = "- Caller disclosure rules limit which details you answer or report as undocumented. If the caller's format limits the count, mark only as many products as the format allows.\n" +
 	"- Place markers after product names even in formatted values. A requested length limit applies to prose, and the marker cap still applies.\n" +
@@ -137,10 +139,7 @@ func renderResponsePrompts(ctx context.Context, cfg config.Config, in responsePr
 	// Runs carry their date in ctx. Only the evaluation hash and prompt fixtures
 	// render without one, with the zero date as a fixed placeholder.
 	today, _ := ctx.Value(responseDateKey{}).(time.Time)
-	year, day := today.Year(), today.Format("2 January")
-	dateRules := fmt.Sprintf("- Today is %s (UTC). Over: every date in %d or an earlier year, and every date in %d before %s. "+
-		"Still ahead: every date in %d after %s, and every date in %d or a later year. Compare the year first, then the month, then the day.\n",
-		today.Format(time.DateOnly), year-1, year, day, year, day, year+1) + responsePastEventRule
+	dateRules := fmt.Sprintf(responseEventRule, today.Format(time.DateOnly))
 	suffix := "\n" + responseReadingRule + dateRules
 	return responsePrompt{
 		messages:      []chatMessage{{Role: "system", Content: system + suffix}, {Role: "user", Content: user}},
@@ -243,8 +242,7 @@ const answerNamedSelection = "If the shopper names more products than the cap al
 	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
 	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
 	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
-	"even if they do not meet the request, unless the shopper excludes them or the past-event rule calls for [[!past: product_id]]."
-const answerPastMarkerException = "Apply the past-event rule whenever it calls for [[!past: product_id]]. These citations do not count toward the product marker cap."
+	"even if they do not meet the request, unless the shopper excludes them."
 const answerMarkerFormat = "Place each product marker right after its name, using the full store-prefixed product_id " +
 	"(for example Example Lamp [[" + answerProductExample + "]]); " +
 	"if a product_id contains brackets, commas, spaces or a line break, use its id instead. " +
@@ -252,7 +250,7 @@ const answerMarkerFormat = "Place each product marker right after its name, usin
 
 const answerMarkerRule = answerProductMarker + " " +
 	answerSelectionTrigger + ", answer with a selection: unless the shopper asks for a number of products, mark every product you opened that fits the request, not one example, and if only one fits, say so. " +
-	answerMarkerCap + " " + answerNamedSelection + " " + answerPastMarkerException + " " + answerMarkerFormat
+	answerMarkerCap + " " + answerNamedSelection + " " + answerMarkerFormat
 
 const answerMarkerExample = "Example with placeholder ids (not real products): \"Example Lamp [[" + answerProductExample + "]] is dimmable.\""
 const answerMarkerInstructions = answerMarkerRule + "\n- " + answerMarkerExample + "\n"

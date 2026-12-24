@@ -20,7 +20,6 @@ type markResult struct {
 	Spans                          [][2]int
 	json                           bool
 	passages                       []passageMarker
-	pastProducts                   []string
 }
 
 type passageMarker struct {
@@ -33,20 +32,18 @@ func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int) markResul
 	if seen == nil {
 		seen = newSeenIndex()
 	}
-	productKinds := make(map[string]answermarks.Kind)
-	cite := func(citation answermarks.Citation, kind answermarks.Kind) {
+	productIsMatch := make(map[string]bool)
+	cite := func(citation answermarks.Citation, alternative bool) {
 		switch product := citation.ProductID; {
 		case product != "":
-			if previous, cited := productKinds[product]; cited && previous >= kind {
+			isMatch, cited := productIsMatch[product]
+			if cited && (alternative || isMatch) {
 				return
 			}
-			productKinds[product] = kind
-			switch kind {
-			case answermarks.Past:
-				result.pastProducts = append(result.pastProducts, product)
-			case answermarks.Alternative:
+			productIsMatch[product] = !alternative
+			if alternative {
 				result.Alternatives = append(result.Alternatives, product)
-			case answermarks.Match:
+			} else {
 				result.Products = append(result.Products, product)
 			}
 		case citation.ChunkID != "":
@@ -91,19 +88,16 @@ func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int) markResul
 			return ok
 		},
 	}
-	result.Spans, result.json = answermarks.ScanResponseMarkers(text, resolver, func(start int, citation answermarks.Citation, kind answermarks.Kind) {
+	result.Spans, result.json = answermarks.ScanResponseMarkers(text, resolver, func(start int, citation answermarks.Citation, alternative bool) {
 		if citation.ChunkID != "" {
 			result.passages = append(result.passages, passageMarker{start: start, chunkID: citation.ChunkID})
 		}
-		cite(citation, kind)
+		cite(citation, alternative)
 	})
 
-	// Past citations take precedence over matches, and matches over alternatives.
-	result.Products = slices.DeleteFunc(result.Products, func(id string) bool {
-		return productKinds[id] == answermarks.Past
-	})
+	// A match anywhere takes precedence before either card list is capped.
 	result.Alternatives = slices.DeleteFunc(result.Alternatives, func(id string) bool {
-		return productKinds[id] != answermarks.Alternative
+		return productIsMatch[id]
 	})
 	result.capProducts(maxProducts)
 	return result

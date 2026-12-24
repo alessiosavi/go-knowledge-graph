@@ -36,7 +36,7 @@ func termRule(d vocabulary.Decision, o Outcome) string {
 			rule += " The shopper asked for another product type. Show this meaning's products and offer the asked type as a follow-up."
 		}
 	}
-	return rule + " Follow the past-event rule when showing products."
+	return rule
 }
 
 func termSourceIDs(reading vocabulary.Reading) string {

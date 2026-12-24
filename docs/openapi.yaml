@@ -2899,7 +2899,15 @@ components:
         arguments:
           description: Raw JSON tool arguments, of any JSON type; invalid JSON is represented as a string. May be null or omitted.
         result:
-          description: Raw JSON tool result or tool error, of any JSON type; may be null or omitted.
+          description: |
+            Raw JSON tool result or tool error, of any JSON type. May be null or omitted.
+            In structured runs, search and get_product evidence for courses and events
+            includes an event field. The server compares dates in the title and record
+            texts with the UTC request date. Today counts as upcoming. Dates more than
+            10 years earlier are ignored. Status is past, upcoming, partly_past for
+            mixed dates, or unknown if no readable date remains. The dates array lists
+            up to eight latest distinct dates in ascending order, with the source key
+            and status for each date.
     AgentResponseRequest:
       type: object
       additionalProperties: false
@@ -2978,6 +2986,7 @@ components:
         products:
           type: array
           maxItems: 10
+          description: Product cards. Events with status past are omitted.
           items:
             $ref: "#/components/schemas/AgentResponseProduct"
         warnings:
@@ -2994,11 +3003,7 @@ components:
             marker, so the list is normally empty. The two lists share a
             card limit, with products taking priority.
             A product cited in both roles appears in products only.
-            `[[!past: product_id]]` cites a product whose event is over. It
-            suppresses that product in both card lists, even if another
-            marker cites it, and does not count toward the card limit. The
-            marker is removed from rendered text and the product is omitted
-            from the stored turn's product references.
+            Events with status past are omitted.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         comparison:

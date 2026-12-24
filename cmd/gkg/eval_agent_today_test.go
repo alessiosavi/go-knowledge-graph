@@ -66,7 +66,7 @@ func TestEvalAgentTodayAcrossRoutes(t *testing.T) {
 				t.Fatalf("provider calls = %d, want %d", len(sent), wantCalls)
 			}
 			for i, req := range sent {
-				if !strings.Contains(req.Messages[0].Content, "- Today is "+day+" (UTC). Over: ") {
+				if !strings.Contains(req.Messages[0].Content, "- Today is "+day+" (UTC). In search hits and product records, ") {
 					t.Errorf("request %d lost the fixed date", i+1)
 				}
 				if i > 0 && !strings.Contains(req.Messages[1].Content, "Conversation so far") {

@@ -12,7 +12,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/alessiosavi/go-knowledge-graph/internal/answermarks"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/yuin/goldmark/v2/util"
@@ -80,15 +79,10 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 	if err != nil {
 		return AskResponse{}, err
 	}
-	resp := answerResponse(view.render(run), view.evidence, run.Steps)
-	if o := evalObservation(ctx); o != nil && resp.Answer == NoAnswerText {
-		reason := outcomeNoAnswer
-		if run.Outcome == outcomeFinalTurnFailed {
-			reason = run.Outcome
-		}
-		o.Unanswered = string(reason)
+	if o := evalObservation(ctx); o != nil && (run.Outcome == outcomeNoAnswer || run.Outcome == outcomeFinalTurnFailed) {
+		o.Unanswered = string(run.Outcome)
 	}
-	return resp, nil
+	return answerResponse(view.render(run), view.evidence, run.Steps), nil
 }
 
 // modelToolResult removes display metadata before serializing or sizing a tool
@@ -250,8 +244,8 @@ var (
 	// One token: a graph or chunk ID or a prefix of one, a product ID (host:id),
 	// each with or without a label before it, or a lowercase "label:value".
 	askIDToken = regexp.MustCompile(`^(?:(?i:(?:[\w-]+:)*(?:[[:xdigit:]]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+:))\S*|[a-z][a-z0-9-]*:[^\s/]\S*)$`)
-	// A marker may start with a sign followed by an ID label.
-	askMarkerSign = regexp.MustCompile(`(?i)^(?:` + answermarks.AlternativePrefix + `|` + answermarks.PastPrefix + `|\?)\s*`)
+	// The signs and labels a marker may start with: "!alt:", "?", "product id:".
+	askMarkerSign = regexp.MustCompile(`(?i)^(?:!alt:|\?)\s*`)
 	askNamedID    = regexp.MustCompile(`(?i)^(?:product|chunk|passage|graph|document)[ _]id\s*:`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
 	askFieldToken = regexp.MustCompile(`^[a-z_-]*$`)

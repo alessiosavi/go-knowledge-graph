@@ -49,6 +49,7 @@ type answerRun struct {
 	Tools       []string
 	maxProducts int
 	term        *termTurn
+	date        *time.Time
 }
 
 type answerModeKey struct{}
@@ -92,6 +93,8 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req answerRequest, sto
 		view:         view,
 	}
 	ctx = s.captureResponseDate(ensureAnswerScope(ctx, req.Domain))
+	today := ctx.Value(responseDateKey{}).(time.Time)
+	state.date = &today
 	var events askEvents
 	if view != nil {
 		events = view.events
@@ -139,13 +142,12 @@ func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply,
 }
 
 type answerResult struct {
-	answer       answerData
-	requested    []string
-	resolved     map[string]string
-	scope        []string
-	context      *AnswerContext
-	seen         *seenIndex
-	pastProducts []string
+	answer    answerData
+	requested []string
+	resolved  map[string]string
+	scope     []string
+	context   *AnswerContext
+	seen      *seenIndex
 }
 
 func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *responseHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
@@ -205,7 +207,6 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 	result.requested = responseRequestedProducts(state, req.Context)
 	capture := state != nil && state.save
 	marks := run.resolveMarks()
-	result.pastProducts = marks.pastProducts
 
 	var cards graph.ProductCards
 	var docs map[string]graph.ChunkDocument
@@ -235,6 +236,12 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 		}
 		if run.term != nil {
 			run.term.restrictPassageDocuments(docs)
+		}
+	}
+	if run.date != nil {
+		err := s.withholdPastEventCards(ctx, *run.date, &marks, cards)
+		if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+			return answerResult{}, failure
 		}
 	}
 	answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)

@@ -15,20 +15,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 )
 
-const (
-	AlternativePrefix = "!alt:"
-	PastPrefix        = "!past:"
-)
-
-// Kind distinguishes citations for matched, alternative and past products.
-type Kind uint8
-
-// A product with multiple citations keeps the kind with the highest precedence.
-const (
-	Alternative Kind = iota
-	Match
-	Past
-)
+const alternativePrefix = "!alt:"
 
 // Citation identifies a product or chunk. An empty citation is unresolved.
 type Citation struct {
@@ -58,14 +45,14 @@ var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // ScanResponse visits Responses citations and returns the marker spans and
 // whether the original reply is JSON.
-func ScanResponse(text string, resolver Resolver, cite func(Citation, Kind)) (spans [][2]int, isJSON bool) {
-	return ScanResponseMarkers(text, resolver, func(_ int, citation Citation, kind Kind) {
-		cite(citation, kind)
+func ScanResponse(text string, resolver Resolver, cite func(Citation, bool)) (spans [][2]int, isJSON bool) {
+	return ScanResponseMarkers(text, resolver, func(_ int, citation Citation, alternative bool) {
+		cite(citation, alternative)
 	})
 }
 
 // ScanResponseMarkers also passes the byte offset of each citation's marker.
-func ScanResponseMarkers(text string, resolver Resolver, cite func(int, Citation, Kind)) (spans [][2]int, isJSON bool) {
+func ScanResponseMarkers(text string, resolver Resolver, cite func(int, Citation, bool)) (spans [][2]int, isJSON bool) {
 	isJSON = json.Valid([]byte(text))
 	if isJSON {
 		// Keep byte offsets while limiting markers to string values. A bracket
@@ -85,7 +72,7 @@ func ScanResponseMarkers(text string, resolver Resolver, cite func(int, Citation
 
 // An unterminated group stops at the next group opener or the first token that
 // cannot be resolved. Responses can recover prefixed IDs in closed groups.
-func scan(text string, resolver Resolver, cite func(int, Citation, Kind)) (spans [][2]int) {
+func scan(text string, resolver Resolver, cite func(int, Citation, bool)) (spans [][2]int) {
 	var candidates []string
 
 	for offset := 0; offset < len(text); {
@@ -105,12 +92,9 @@ func scan(text string, resolver Resolver, cite func(int, Citation, Kind)) (spans
 			pos = start + 2
 
 			trimmed := strings.TrimLeftFunc(content[pos:], unicode.IsSpace)
-			kind := Match
-			switch {
-			case len(trimmed) >= len(AlternativePrefix) && strings.EqualFold(trimmed[:len(AlternativePrefix)], AlternativePrefix):
-				kind, pos = Alternative, len(content)-len(trimmed)+len(AlternativePrefix)
-			case len(trimmed) >= len(PastPrefix) && strings.EqualFold(trimmed[:len(PastPrefix)], PastPrefix):
-				kind, pos = Past, len(content)-len(trimmed)+len(PastPrefix)
+			alternative := len(trimmed) >= len(alternativePrefix) && strings.EqualFold(trimmed[:len(alternativePrefix)], alternativePrefix)
+			if alternative {
+				pos = len(content) - len(trimmed) + len(alternativePrefix)
 			}
 
 			if closingPossible {
@@ -130,11 +114,11 @@ func scan(text string, resolver Resolver, cite func(int, Citation, Kind)) (spans
 							continue
 						}
 						for _, citation := range citations {
-							cite(offset+start, citation, kind)
+							cite(offset+start, citation, alternative)
 						}
 					} else {
 						for token := range tokens {
-							cite(offset+start, resolver.resolve(token), kind)
+							cite(offset+start, resolver.resolve(token), alternative)
 						}
 					}
 					spans = append(spans, [2]int{offset + start, offset + pos})
@@ -159,7 +143,7 @@ func scan(text string, resolver Resolver, cite func(int, Citation, Kind)) (spans
 				if id == "" {
 					break
 				}
-				cite(offset+start, resolver.Exact(id), kind)
+				cite(offset+start, resolver.Exact(id), alternative)
 				resolved = true
 				pos += len(id)
 			}

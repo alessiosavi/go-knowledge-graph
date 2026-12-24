@@ -447,45 +447,6 @@ func TestResolveAlternativeMarks(t *testing.T) {
 	}
 }
 
-func TestResolvePastMarks(t *testing.T) {
-	const past = "[[!past: " + lampA + "]]"
-	const match = "[[" + lampA + "]]"
-	const alternative = "[[!alt: " + lampA + "]]"
-	const current = "[[" + lampB + "]]"
-	const graphA = "00000000000000000000000000000001"
-	seen := newSeenIndex()
-	seen.addProduct(graphA, lampA)
-	seen.addProduct("", lampB)
-	for _, tc := range []struct {
-		name, text, summary string
-		products            []string
-		dropped             int
-	}{
-		{"past alone", "Over " + past + ".", "Over.", nil, 0},
-		{"past then match", "Over " + past + match + ".", "Over.", nil, 0},
-		{"match then past", "Over " + match + past + ".", "Over.", nil, 0},
-		{"past then alternative", "Over " + past + alternative + ".", "Over.", nil, 0},
-		{"alternative then past", "Over " + alternative + past + ".", "Over.", nil, 0},
-		{"limit", "Over " + match + past + ". Ahead " + current + ".", "Over. Ahead.", []string{lampB}, 0},
-		{"JSON", `{"answer":"Over ` + past + `."}`, `{"answer":"Over ."}`, nil, 0},
-		{"unterminated", "Over [[!past: " + lampA + ". More prose.", "Over. More prose.", nil, 0},
-		{"glued", "Over [[!past:" + lampA + "]].", "Over.", nil, 0},
-		{"uppercase and leading whitespace", "Over [[\t !PAST: " + graphA + "]].", "Over.", nil, 0},
-		{"spaced label and graph alias", "Over [[!past: product id: " + graphA + "]]" + match + ".", "Over.", nil, 0},
-		{"unknown ID", "Over [[!past: shop.example:missing]].", "Over.", nil, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			marks := resolveAnswerMarks(tc.text, seen, 1)
-			if !slices.Equal(marks.Products, tc.products) || len(marks.Alternatives) != 0 || marks.NotReturned != tc.dropped {
-				t.Errorf("marks = %+v, want products %v, no alternatives and %d unresolved", marks, tc.products, tc.dropped)
-			}
-			if got := marks.summary(tc.text); got != tc.summary {
-				t.Errorf("summary = %q, want %q", got, tc.summary)
-			}
-		})
-	}
-}
-
 func TestResolveMatchTakesPrecedence(t *testing.T) {
 	seen := newSeenIndex()
 	seen.addProduct("00000000000000000000000000000001", "shop.example:1")
