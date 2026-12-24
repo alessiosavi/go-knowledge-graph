@@ -19,6 +19,7 @@ type markResult struct {
 	NotReturned                    int
 	Spans                          [][2]int
 	json                           bool
+	responses                      bool
 	passages                       []passageMarker
 }
 
@@ -28,7 +29,7 @@ type passageMarker struct {
 }
 
 func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses bool) markResult {
-	var result markResult
+	result := markResult{responses: responses}
 	if seen == nil {
 		seen = newSeenIndex()
 	}
@@ -119,7 +120,54 @@ func (m markResult) summary(text string) string {
 		out, _ := cutSummarySpans(text, m.Spans)
 		return out
 	}
+	if m.responses {
+		// Cleaning must not turn a reply into an empty one.
+		if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.TrimSpace(cleaned) != "" {
+			return cleaned
+		}
+	}
 	return cleanSummary(text, m.Spans)
+}
+
+// replaceLeftoverLabels handles citation groups the resolver could not match.
+// Readable labels replace their group; the other groups join the spans to
+// remove. Text without such groups is returned as it is.
+func replaceLeftoverLabels(text string, spans [][2]int) (string, [][2]int) {
+	if !strings.Contains(text, "[[") {
+		return text, spans
+	}
+	literal := make([]byte, len(text))
+	markPlainMarkdown(text, literal, nil, true)
+	edits := unresolvedAskMarkers(text, literal, spans)
+	if len(edits) == 0 {
+		return text, spans
+	}
+	for i, edit := range edits {
+		// A group between two spaces takes one of them along.
+		if edit.label == "" && edit.start > 0 && text[edit.start-1] == ' ' && edit.end < len(text) && text[edit.end] == ' ' {
+			edits[i].end++
+		}
+	}
+	for _, span := range spans {
+		edits = append(edits, askMarkerEdit{start: span[0], end: span[1]})
+	}
+	slices.SortFunc(edits, func(a, b askMarkerEdit) int { return cmp.Compare(a.start, b.start) })
+	var out strings.Builder
+	remove := make([][2]int, 0, len(edits))
+	last := 0
+	for _, edit := range edits {
+		out.WriteString(text[last:edit.start])
+		start := out.Len()
+		if edit.label != "" {
+			out.WriteString(edit.label)
+		} else {
+			out.WriteString(text[edit.start:edit.end])
+			remove = append(remove, [2]int{start, out.Len()})
+		}
+		last = edit.end
+	}
+	out.WriteString(text[last:])
+	return out.String(), remove
 }
 
 func cleanSummary(text string, spans [][2]int) string {

@@ -891,9 +891,10 @@ product count can reduce the number of cards. In named comparisons, the agent
 reports when the budget prevented a product lookup and leaves that product
 unmarked. The model places each product marker immediately after the product
 name in prose or in a value. The API removes markers from `output_text` and
-returns cards for eligible marked products. A requested length limit applies
-only to the prose. The budget-final turn uses the evidence gathered so far and
-has no tools.
+returns cards for eligible marked products. When a marker in prose matches
+nothing, a readable name inside it stays and internal tokens go. A requested
+length limit applies only to the prose. The budget-final turn uses the evidence
+gathered so far and has no tools.
 
 `products` always contains an array of slim cards with `product_id` and
 `title`. When caller-supplied `context.product_ids` resolve to a returned
