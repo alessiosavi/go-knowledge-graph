@@ -147,7 +147,7 @@ type answerResult struct {
 	seen      *seenIndex
 }
 
-func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *agentHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
+func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *responseHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	ctx, stores, turnContext, failure := s.prepareAnswer(ctx, req.Domain, input, response.conversation)
@@ -162,7 +162,7 @@ func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *ag
 	return s.finishAnswer(ctx, req, run, response, start)
 }
 
-func (s *Server) prepareAnswer(ctx context.Context, domain string, input *agentHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, *answerFailure) {
+func (s *Server) prepareAnswer(ctx context.Context, domain string, input *responseHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, *answerFailure) {
 	if s.store == nil {
 		return ctx, nil, nil, classifyAnswerReadFailure(ctx, errors.New("graph store is unavailable"))
 	}

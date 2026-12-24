@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -208,6 +209,77 @@ func TestProbeRejectRemovedAgentRoutes(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != "POST /v1/agent/answer" || got[1] != "POST /v1/agent/ask/stream" {
 		t.Fatalf("refusal checks = %v", got)
+	}
+}
+
+func TestProbeResponsesContextProductIDs(t *testing.T) {
+	const path = "/v1/agent/responses"
+	const document = "/v1/documents/fixture"
+	const domain = "d-12345678"
+	const askID = "ask_0123456789abcdef01234567"
+	const result = `{"id":"` + askID + `","contract":"gkg-answer/2","status":"completed","conversation_id":"fixture","output_text":"` + offlineStubSummary + `"}`
+	steps := []struct {
+		method, target string
+		code           int
+		body           string
+	}{
+		{http.MethodPost, "/v1/ingest", http.StatusAccepted, `{"document_id":"fixture"}`},
+		{http.MethodGet, document + "/status", http.StatusOK, `{"status":"done"}`},
+		{http.MethodGet, document, http.StatusOK, `{"domain":"` + domain + `"}`},
+		{http.MethodPost, path, http.StatusUnauthorized, ""},
+		{http.MethodGet, path, http.StatusNotFound, ""},
+		{http.MethodPost, path, http.StatusRequestEntityTooLarge, ""},
+		{http.MethodPost, path, http.StatusBadRequest, `{"error":"invalid_context"}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodGet, path + "/" + askID, http.StatusOK, result},
+		{http.MethodGet, path + "/" + askID + "?include=usage", http.StatusOK, `{"usage":{}}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodDelete, path + "/" + askID, http.StatusNoContent, ""},
+		{http.MethodGet, path + "/" + askID, http.StatusNotFound, `{"error":"response_not_found"}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodDelete, path + "?user=edge-check-visitor", http.StatusNoContent, ""},
+		{http.MethodGet, path + "/" + askID, http.StatusNotFound, `{"error":"response_not_found"}`},
+		{http.MethodPost, path, http.StatusGatewayTimeout, `{"error":"agent_timeout"}`},
+		{http.MethodDelete, document, http.StatusOK, ""},
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		if i >= len(steps) || steps[i].method != r.Method || steps[i].target != r.URL.RequestURI() {
+			t.Errorf("unexpected request %d: %s %s", i+1, r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step := steps[i]
+		if step.code == http.StatusBadRequest {
+			var req struct {
+				Domain  string `json:"domain"`
+				Input   string `json:"input"`
+				Context struct {
+					ProductIDs []string `json:"product_ids"`
+				} `json:"context"`
+			}
+			wantIDs := []string{"shop.example:1125", "shop.example:1111"}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Domain != domain || req.Input == "" ||
+				!slices.Equal(req.Context.ProductIDs, wantIDs) {
+				t.Errorf("context probe request = %+v (%v), want product IDs %v for %s", req, err, wantIDs, domain)
+			}
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.Header().Set("X-Gkg-Ask-Id", askID)
+		w.WriteHeader(step.code)
+		if step.body != "" {
+			fmt.Fprint(w, step.body)
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+	p := &probe{dir: dir, base: server.URL}
+	p.responses("Fixture text", answerTimeoutMargin)
+	if got := int(calls.Load()); got != len(steps) {
+		t.Errorf("probe sent %d requests, want %d", got, len(steps))
 	}
 }
 

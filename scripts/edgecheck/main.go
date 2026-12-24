@@ -348,6 +348,17 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
 	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
 
+	// The fixture domain has no store binding. The JSON error proves the request reached gkg.
+	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"input": "Find evidence", "domain": domain,
+		"context": map[string]any{"product_ids": []string{"shop.example:1125", "shop.example:1111"}},
+	}))
+	var rejection struct {
+		Error string `json:"error"`
+	}
+	expect(r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection.Error == "invalid_context",
+		fmt.Sprintf("responses-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
+
 	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
 		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": sixthTurnFixture(wafText)},
 		"user": "edge-check-visitor",

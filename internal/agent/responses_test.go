@@ -120,6 +120,35 @@ func TestResponsesStrictDecoding(t *testing.T) {
 	checkResponse(t, postResponse(s, " \t\r\n"+responseBody(`,"instructions":"null"`)+"\r\n\t "))
 }
 
+func TestAgentContextTypeErrors(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	s.cfg.Agent.AskView = true
+	for _, tc := range []struct{ name, context, pointer, wireType string }{
+		{"context", `"earlier"`, "/context", "agent.responseHTTPContext"},
+		{"history", `{"history":"earlier"}`, "/context/history", "agent.responseHTTPHistory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantDetail := `Go ` + tc.wireType + ` within "` + tc.pointer + `"`
+			ask := `{"question":"Find lamps","domain":"catalog","context":` + tc.context + `}`
+			for _, result := range []struct {
+				name string
+				w    *httptest.ResponseRecorder
+			}{
+				{"responses", postResponse(s, responseBody(`,"context":`+tc.context))},
+				{"ask", postAsk(t, s.AskHandler(), ask)},
+			} {
+				t.Run(result.name, func(t *testing.T) {
+					var body errorBody
+					if err := json.Unmarshal(result.w.Body.Bytes(), &body); err != nil || result.w.Code != http.StatusBadRequest ||
+						body.Error != "invalid_request" || !strings.HasSuffix(body.Detail, wantDetail) {
+						t.Errorf("HTTP %d %s, want HTTP 400 invalid_request with detail ending in %q", result.w.Code, result.w.Body, wantDetail)
+					}
+				})
+			}
+		})
+	}
+}
+
 func responseWithNullStringsAtBodyCap() string {
 	body := responseBody(`,"instructions":"literal \"null\" and \u006eull"`)
 	return body + strings.Repeat(" ", responseBodyCap-len(body))
@@ -454,6 +483,33 @@ func TestResponsesGoldens(t *testing.T) {
 			checkResponseFields(t, cards[0], wantCard)
 			checkResponseGolden(t, name, out)
 		})
+	}
+}
+
+func TestResponseCardDetailsFromRecord(t *testing.T) {
+	store := answerJourneyStore()
+	card := store.cards.Cards[lampA]
+	card.Brand, card.Category, card.Subcategory = "Fixture", "Lighting", "Desk lamps"
+	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
+	store.cards.Cards[lampA] = card
+	s, _ := newAnswerHTTPServer(t, store, 2,
+		toolCallReply("find", "search", lampSearch), contentReply("Try Lamp A [["+lampA+"]]."))
+	out := checkResponse(t, postResponse(s, responseBody(`,"include":["products.details"]`)))
+	var products []struct {
+		ProductID   string `json:"product_id"`
+		Brand       string `json:"brand"`
+		Category    string `json:"category"`
+		Subcategory string `json:"subcategory"`
+		ProductType string `json:"product_type"`
+		Link        string `json:"link"`
+	}
+	if err := json.Unmarshal(out["products"], &products); err != nil || len(products) != 1 {
+		t.Fatalf("products = %s (%v), want one product card", out["products"], err)
+	}
+	got := products[0]
+	if got.ProductID != lampA || got.Brand != card.Brand || got.Category != card.Category || got.Subcategory != card.Subcategory ||
+		got.ProductType != *card.ProductType || got.Link != card.Link {
+		t.Errorf("card details = %s, want the record for %s", out["products"], lampA)
 	}
 }
 

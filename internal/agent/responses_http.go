@@ -26,18 +26,18 @@ import (
 )
 
 type responseHTTPRequest struct {
-	Input              string              `json:"input"`
-	Domain             string              `json:"domain"`
-	Instructions       string              `json:"instructions"`
-	InstructionsMode   *instructionsMode   `json:"instructions_mode"`
-	Context            *agentHTTPContext   `json:"context"`
-	Include            []string            `json:"include"`
-	Store              json.RawMessage     `json:"store"`
-	PreviousResponseID json.RawMessage     `json:"previous_response_id"`
-	User               json.RawMessage     `json:"user"`
-	MaxProducts        json.RawMessage     `json:"max_products"`
-	MaxToolCalls       json.RawMessage     `json:"max_tool_calls"`
-	Generation         *responseGeneration `json:"generation"`
+	Input              string               `json:"input"`
+	Domain             string               `json:"domain"`
+	Instructions       string               `json:"instructions"`
+	InstructionsMode   *instructionsMode    `json:"instructions_mode"`
+	Context            *responseHTTPContext `json:"context"`
+	Include            []string             `json:"include"`
+	Store              json.RawMessage      `json:"store"`
+	PreviousResponseID json.RawMessage      `json:"previous_response_id"`
+	User               json.RawMessage      `json:"user"`
+	MaxProducts        json.RawMessage      `json:"max_products"`
+	MaxToolCalls       json.RawMessage      `json:"max_tool_calls"`
+	Generation         *responseGeneration  `json:"generation"`
 
 	previousID string
 	userKey    string
@@ -46,12 +46,14 @@ type responseHTTPRequest struct {
 // responseGeneration uses the strict decoder without the v1 unmarshaling methods.
 type responseGeneration GenerationSettings
 
-type agentHTTPContext struct {
-	ProductIDs []string `json:"product_ids"`
-	History    []struct {
-		Role string  `json:"role"`
-		Text *string `json:"text"` // An explicitly empty string is a valid turn.
-	} `json:"history"`
+type responseHTTPContext struct {
+	ProductIDs []string            `json:"product_ids"`
+	History    responseHTTPHistory `json:"history"`
+}
+
+type responseHTTPHistory []struct {
+	Role string  `json:"role"`
+	Text *string `json:"text"` // An explicitly empty string is a valid turn.
 }
 
 var responseUserKey = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -254,7 +256,7 @@ func readResponseBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 }
 
 // logHistory hashes the decoded caller-supplied turns in their original order.
-func (c *agentHTTPContext) logHistory(log *obs.AgentAskLog, replayed int) {
+func (c *responseHTTPContext) logHistory(log *obs.AgentAskLog, replayed int) {
 	if !log.Enabled() {
 		return
 	}
@@ -267,7 +269,7 @@ func (c *agentHTTPContext) logHistory(log *obs.AgentAskLog, replayed int) {
 	log.History(len(c.History), replayed, hex.EncodeToString(digest[:]))
 }
 
-func (c *agentHTTPContext) validate(stores []string) (*AnswerContext, error) {
+func (c *responseHTTPContext) validate(stores []string) (*AnswerContext, error) {
 	if c == nil {
 		return nil, nil
 	}
