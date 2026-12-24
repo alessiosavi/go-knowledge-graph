@@ -375,6 +375,76 @@ func TestAgentSearchMeaningParentCancellation(t *testing.T) {
 	})
 }
 
+func TestAnswerMixedSearchMeaningWaitWithoutDensePassages(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		embedDelay  time.Duration
+		widening    bool
+		wantElapsed time.Duration
+		wantError   string
+	}{
+		{name: "400 ms embedding", embedDelay: 400 * time.Millisecond, wantElapsed: 400 * time.Millisecond},
+		{name: "embedding never replies", wantElapsed: 500 * time.Millisecond, wantError: "timeout"},
+		{name: "widening times out", embedDelay: time.Millisecond, widening: true, wantElapsed: 301 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := mixedSearchFixture(1, 25)
+				st.texts = func(ctx context.Context, _ []float64, _ string, _ int, _ []string) (graph.ProductTextSearchResult, error) {
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != 300*time.Millisecond {
+						t.Errorf("meaning budget = %s, want 300ms", time.Until(deadline))
+					}
+					if tc.widening {
+						<-ctx.Done()
+					}
+					return graph.ProductTextSearchResult{
+						Hits: []graph.ProductTextHit{meaningSearchHit("meaning-match", "Adjustable angle")}, Partial: tc.widening,
+					}, nil
+				}
+				emb := &meaningSearchEmbedder{embed: func(ctx context.Context, q string) ([]float64, error) {
+					if tc.embedDelay == 0 {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					select {
+					case <-time.After(tc.embedDelay):
+						return graphtest.ProductTextEmbedder{}.EmbedQuery(ctx, q)
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}}
+				s := &Server{store: st, emb: emb, cfg: config.Config{
+					Limits: config.LimitsConfig{ReadTimeoutMS: 1000}, ProductText: config.ProductTextConfig{Search: true},
+				}}
+				ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+				start := time.Now()
+				out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","limit":20}`)
+				if elapsed := time.Since(start); elapsed != tc.wantElapsed {
+					t.Errorf("elapsed = %s, want %s", elapsed, tc.wantElapsed)
+				}
+				synctest.Wait()
+				hits := make(map[string]string)
+				for _, hit := range out.Hits {
+					hits[hit.ID] = hit.Match
+				}
+				_, passageFound := hits["passage-00"]
+				if !passageFound || hits["product-00"] != "title" || out.ProductsError != "" {
+					t.Errorf("want passage and title hits, got %+v", out)
+				}
+				if wantMeaning := tc.wantError == ""; (hits["meaning-match"] == "meaning") != wantMeaning || st.textSearchCalled.Load() != wantMeaning {
+					t.Errorf("meaning hit = %q, index queried = %t, want meaning = %t", hits["meaning-match"], st.textSearchCalled.Load(), wantMeaning)
+				}
+				if out.MeaningError != tc.wantError || out.MeaningPartial != tc.widening {
+					t.Errorf("meaning_error = %q, meaning_partial = %t, want %q and %t", out.MeaningError, out.MeaningPartial, tc.wantError, tc.widening)
+				}
+				if n := emb.calls.Load(); n != 1 {
+					t.Errorf("EmbedQuery calls = %d, want 1", n)
+				}
+			})
+		})
+	}
+}
+
 func TestAgentSearchMeaningErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

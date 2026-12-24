@@ -90,6 +90,13 @@ func (f *QueryEmbedding) EmbedQuery(ctx context.Context, _ string) ([]float64, e
 	return f.Wait(ctx)
 }
 
+// WaitWithinVectorBudget uses the entity leg's share of the read deadline.
+func (f *QueryEmbedding) WaitWithinVectorBudget(ctx context.Context) ([]float64, error) {
+	waitCtx, cancel := vectorBudget(ctx, 0)
+	defer cancel()
+	return f.Wait(waitCtx)
+}
+
 // Wait allows each leg to stop waiting without canceling the other waiters.
 func (f *QueryEmbedding) Wait(ctx context.Context) ([]float64, error) {
 	if err := ctx.Err(); err != nil {

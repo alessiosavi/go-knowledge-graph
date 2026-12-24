@@ -6,13 +6,149 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
+
+func TestProductTextSearchWideningFailure(t *testing.T) {
+	otherErr := errors.New("widening failed")
+	for _, tc := range []struct {
+		name       string
+		failRound  int
+		roundError error
+		wantError  error
+	}{
+		{"local deadline during widening", 2, context.DeadlineExceeded, nil},
+		{"server deadline during widening", 2, ErrQueryTimeout, nil},
+		{"first round deadline", 1, context.DeadlineExceeded, context.DeadlineExceeded},
+		{"other widening failure", 2, otherErr, otherErr},
+		{"request cancelled during widening", 2, context.Canceled, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				ctx, stop := context.WithTimeout(ctx, 10*time.Millisecond)
+				defer stop()
+				tx := &productTextSearchTestTx{t: t, runRound: func(ctx context.Context, round int) error {
+					if round != tc.failRound {
+						return nil
+					}
+					switch tc.roundError {
+					case context.DeadlineExceeded:
+						<-ctx.Done()
+						return ctx.Err()
+					case ErrQueryTimeout:
+						return &neo4j.Neo4jError{Code: "Memgraph.TransientError.MemgraphError.Transaction", Msg: "transaction timeout"}
+					case context.Canceled:
+						cancel()
+						return ctx.Err()
+					default:
+						return tc.roundError
+					}
+				}}
+				session := productTextSearchTestSession{
+					chunkVectorReadSession: chunkVectorReadSession{read: func(query string) []*neo4j.Record {
+						if query != "SHOW VECTOR INDEX INFO" {
+							t.Fatalf("unexpected query %s", query)
+						}
+						return []*neo4j.Record{{
+							Keys:   []string{"index_name", "label", "property", "dimension", "metric", "scalar_kind", "size"},
+							Values: []any{textVecIndexName, ":TextVec", "embedding", textVecDimension, "cos", "f32", firstProductTextCandidates + 1},
+						}}
+					}},
+					tx: tx,
+				}
+				store := &Store{driver: r3ApprovalDriver{session: session}}
+				out, err := store.SearchProductTexts(ctx, t3Vector(1, 0), "fixture", 10, nil)
+				if !errors.Is(err, tc.wantError) {
+					t.Errorf("error = %v, want %v", err, tc.wantError)
+				}
+				var ids []string
+				for _, hit := range out.Hits {
+					ids = append(ids, hit.ID)
+				}
+				wantPartial := tc.wantError == nil
+				var wantIDs []string
+				if wantPartial {
+					wantIDs = []string{"first", "second", "third"}
+				}
+				if !slices.Equal(ids, wantIDs) || out.Partial != wantPartial || out.Exhausted || out.CandidatesTruncated {
+					t.Errorf("hits = %v, partial = %t, exhausted = %t, truncated = %t, want hits = %v and partial = %t", ids, out.Partial, out.Exhausted, out.CandidatesTruncated, wantIDs, wantPartial)
+				}
+				if tx.rounds != tc.failRound || tx.commits != 0 {
+					t.Errorf("rounds = %d, commits = %d, want %d rounds and no commit", tx.rounds, tx.commits, tc.failRound)
+				}
+			})
+		})
+	}
+}
+
+type productTextSearchTestSession struct {
+	chunkVectorReadSession
+	tx neo4j.ExplicitTransaction
+}
+
+func (s productTextSearchTestSession) BeginTransaction(context.Context, ...func(*neo4j.TransactionConfig)) (neo4j.ExplicitTransaction, error) {
+	return s.tx, nil
+}
+
+type productTextSearchTestTx struct {
+	neo4j.ExplicitTransaction
+	t               *testing.T
+	runRound        func(context.Context, int) error
+	rounds, commits int
+}
+
+func (tx *productTextSearchTestTx) Run(ctx context.Context, query string, params map[string]any) (neo4j.Result, error) {
+	switch {
+	case strings.Contains(query, "MATCH (m:GkgMeta {id:'product_release'})"):
+		return chunkPageResult{records: []*neo4j.Record{{Keys: []string{"id"}, Values: []any{"fixture-release"}}}}, nil
+	case strings.Contains(query, "MATCH (r:ProductRelease {id:$id})"):
+		const manifest = `{"store_domains":{"shop.example":"fixture"}}`
+		return chunkPageResult{records: []*neo4j.Record{{
+			Keys: []string{"manifest", "digest"}, Values: []any{manifest, productDigest([]byte(manifest))},
+		}}}, nil
+	case query == productTextStoresQuery:
+		return chunkPageResult{records: []*neo4j.Record{{
+			Keys: []string{"store", "version"}, Values: []any{"shop.example", productTextVersion},
+		}}}, nil
+	case query == searchProductTextsQuery:
+		wantK := firstProductTextCandidates
+		if tx.rounds > 0 {
+			wantK *= 4
+		}
+		if params["k"] != wantK {
+			tx.t.Fatalf("k = %v, want %d", params["k"], wantK)
+		}
+		tx.rounds++
+		if err := tx.runRound(ctx, tx.rounds); err != nil {
+			return nil, err
+		}
+		var rows []*neo4j.Record
+		for _, id := range []string{"first", "second", "third"} {
+			rows = append(rows, &neo4j.Record{Keys: []string{"product"}, Values: []any{map[string]any{"id": id}}})
+		}
+		return chunkPageResult{records: rows}, nil
+	default:
+		tx.t.Fatalf("unexpected transaction query %s", query)
+		return nil, nil
+	}
+}
+
+func (tx *productTextSearchTestTx) Commit(context.Context) error {
+	tx.commits++
+	return errors.New("timed-out transaction cannot commit")
+}
+
+func (*productTextSearchTestTx) Close(context.Context) error { return nil }
 
 func newTextReadFixture(t *testing.T, store, domain string) pushFixture {
 	t.Helper()

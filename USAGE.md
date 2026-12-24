@@ -2109,11 +2109,13 @@ scope returns not found.
 
 Chunk and mixed search can fuse BM25 and cosine rankings over stored passage
 embeddings. Entity-only and product-only lookups keep their dedicated search
-paths. Mixed search puts an exact entity name first, then alternates passages
-and entities by rank within each kind. The agent reserves the best fused
-passage when it has room for evidence alongside product hits. An exact entity
-takes priority in a one-hit search. Without an exact entity, a one-hit agent
-search prefers the passage when dense retrieval contributes.
+paths. Outside answer mode, mixed search with dense hits puts an exact entity
+name first, then alternates passages and entities by rank within each kind.
+The agent reserves the best fused passage when it has room for evidence
+alongside product hits. A one-hit agent search gives priority to an exact
+entity name. When dense retrieval finds a passage and there is no exact
+entity match, the passage takes the slot. In answer mode, mixed search lists
+products and passages, with a passage in a one-hit search.
 
 Set `GKG_CHUNK_VECTORS` on the gkg process, or `chunk_vectors.mode` in YAML.
 

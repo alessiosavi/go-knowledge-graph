@@ -54,28 +54,37 @@ func (s *Server) searchProductHits(ctx context.Context, hits []searchHitOut, que
 	return hits, ""
 }
 
-func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbedding, out *searchOut, domain string, limit int) {
+func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbedding, out *searchOut, domain string, limit int, regularKind string) {
+	var vec []float64
+	var err error
+	if regularKind == "chunk" {
+		// Answer-mode mixed search omits the entity leg's embedding wait.
+		vec, err = future.WaitWithinVectorBudget(ctx)
+		if err != nil {
+			out.MeaningError = productMeaningError(ctx, err)
+			return
+		}
+	}
+	if regularKind != "product" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
+		defer cancel()
+	}
 	remaining := limit - len(out.Hits)
 	excluded := make([]string, 0, len(out.Hits))
 	for _, hit := range out.Hits {
 		excluded = append(excluded, hit.ID)
 	}
-	err := s.store.CheckProductTextIndex(ctx)
+	err = s.store.CheckProductTextIndex(ctx)
+	if err == nil && regularKind != "chunk" {
+		vec, err = future.Wait(ctx)
+	}
 	var result graph.ProductTextSearchResult
 	if err == nil {
-		var vec []float64
-		vec, err = future.Wait(ctx)
-		if err == nil {
-			result, err = search.ReadProductMeaning(ctx, s.store, vec, domain, remaining, excluded)
-		}
+		result, err = search.ReadProductMeaning(ctx, s.store, vec, domain, remaining, excluded)
 	}
-	switch {
-	case graph.IsQueryTimeout(ctx, err):
-		out.MeaningError = "timeout"
-		return
-	case err != nil:
-		slog.WarnContext(ctx, "agent: product meaning search unavailable", "err", err)
-		out.MeaningError = "unavailable"
+	if err != nil {
+		out.MeaningError = productMeaningError(ctx, err)
 		return
 	}
 	out.MeaningPartial = result.Partial
@@ -94,6 +103,14 @@ func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbe
 			ExcerptCut: &excerptCut, TextTruncated: &matched.TextTruncated,
 		})
 	}
+}
+
+func productMeaningError(ctx context.Context, err error) string {
+	if graph.IsQueryTimeout(ctx, err) {
+		return "timeout"
+	}
+	slog.WarnContext(ctx, "agent: product meaning search unavailable", "err", err)
+	return "unavailable"
 }
 
 func truncateSearchRunes(text string, limit int) string {

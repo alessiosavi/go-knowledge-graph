@@ -308,9 +308,7 @@ func entityCandidates(ctx context.Context, st Store, recs []graph.EntitySearchRo
 
 	legs := [][]string{textLeg}
 	if future != nil {
-		embedCtx, cancel := vectorBudget(ctx, 0)
-		vec, err := future.Wait(embedCtx)
-		cancel()
+		vec, err := future.WaitWithinVectorBudget(ctx)
 		if err == nil && len(vec) != 0 {
 			readCtx, cancel := vectorReadContext(ctx)
 			kept := entityVectorRanks(readCtx, st, vec, limit, opt.scope, rows)

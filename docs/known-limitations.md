@@ -433,9 +433,10 @@ reported total counts the available associations when either status is set.
   compatibility with Memgraph 3.14. That version skips a text-index property
   declared after one with a higher internal ID (IDs follow the first use of
   a property name). Memgraph 3.15 indexes `domain_tok` without this ordering.
-- `kind: auto` merges entity and chunk hits by fused score; with a small
-  `limit`, entities (up to two fusion legs) can crowd chunks out — ask for
-  the kind explicitly when that matters.
+- Outside answer mode, `kind: auto` merges entity and passage hits. Dense
+  passage hits put exact entity names first, then alternate passages and
+  entities by rank within each kind. With a small `limit`, entity matches can
+  crowd passages out. In answer mode, mixed search lists products and passages.
 - Traversal surfaces one edge per (head, rel, tail, chunk); the same triple
   appearing in several chunks is intentionally several evidence rows.
 

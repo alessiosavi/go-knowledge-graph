@@ -536,12 +536,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 			if searchMeaning && len(out.Hits) < productLimit {
 				out.MeaningError = availability
 				if future != nil {
-					if kind == "auto" {
-						var cancel context.CancelFunc
-						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
-						defer cancel()
-					}
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit, regularKind)
 				}
 			}
 		}
