@@ -115,8 +115,10 @@ type hitDTO struct {
 	Snippet    string  `json:"snippet"`
 	DocumentID string  `json:"document_id,omitempty"`
 
-	DocumentDate       *time.Time `json:"document_date,omitempty"`
-	DocumentDateSource *string    `json:"document_date_source,omitempty"`
+	DocumentDate       *time.Time                `json:"document_date,omitempty"`
+	DocumentDateSource *string                   `json:"document_date_source,omitempty"`
+	SameText           []search.PassageReference `json:"same_text,omitempty"`
+	SameTextTotal      int                       `json:"same_text_total,omitempty"`
 }
 
 type searchResponse struct {
@@ -741,6 +743,7 @@ func toHitDTOs(hits []search.Hit) []hitDTO {
 		out = append(out, hitDTO{
 			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: h.Score, Snippet: h.Snippet, DocumentID: h.DocID, Domain: h.Domain,
 			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
+			SameText: h.SameText, SameTextTotal: h.SameTextTotal,
 		})
 	}
 	return out

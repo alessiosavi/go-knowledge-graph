@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -427,7 +428,7 @@ func TestCompactSearchProductShortensEscapedTitle(t *testing.T) {
 	}
 	hit := searchHitOut{Kind: "product", ID: "best", Title: "<&\u2028界"}
 	got, size, err := compactSearchProduct(hit, budget)
-	if err != nil || got != want || size != budget {
+	if err != nil || !reflect.DeepEqual(got, want) || size != budget {
 		t.Fatalf("hit=%+v size=%d err=%v, want %+v at %d bytes", got, size, err, want, budget)
 	}
 }

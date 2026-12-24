@@ -383,6 +383,14 @@ options:
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
 
+  Passages with the same text share one search result across REST, MCP, the
+  web UI and the agent. Search removes HTML comments and collapses whitespace
+  for comparison, preserving case, digits and punctuation. The best ranked
+  passage keeps its place. With repeats, search can return fewer hits than
+  requested. A hit can list up to 20 other passages in `same_text` and gives
+  the candidate count for those copies in `same_text_total`. Open a listed
+  passage by ID with `get_chunks` to see its document, pages and products.
+
   In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
   `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
   such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify

@@ -210,8 +210,10 @@ type searchHit struct {
 	Snippet    string  `json:"snippet"`
 	DocumentID string  `json:"document_id,omitempty"`
 
-	DocumentDate       *time.Time `json:"document_date,omitempty"`
-	DocumentDateSource *string    `json:"document_date_source,omitempty"`
+	DocumentDate       *time.Time                `json:"document_date,omitempty"`
+	DocumentDateSource *string                   `json:"document_date_source,omitempty"`
+	SameText           []search.PassageReference `json:"same_text,omitempty"`
+	SameTextTotal      int                       `json:"same_text_total,omitempty"`
 }
 
 type searchOut struct {
@@ -341,7 +343,7 @@ func registerTools(s *Server) {
 	}, s.handleStatus)
 	addReadTool(s, &mcpgo.Tool{
 		Name:        "search",
-		Description: "Full-text search over entity names and chunk text, with scores and snippets; entity hits fuse embeddings when the embedder is enabled. Since/until filter chunk hits by document date. Start with limit 10.",
+		Description: "Full-text search over entity names and chunk text, with scores and snippets; entity hits fuse embeddings when the embedder is enabled. Since/until filter chunk hits by document date. Start with limit 10. " + search.SameTextDescription,
 	}, s.handleSearch)
 	addReadTool(s, &mcpgo.Tool{
 		Name:        "get_entity",
@@ -535,6 +537,7 @@ func (s *Server) handleSearch(ctx context.Context, _ *mcpgo.CallToolRequest, arg
 		out = append(out, searchHit{
 			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: h.Score, Snippet: h.Snippet, DocumentID: h.DocID, Domain: h.Domain,
 			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
+			SameText: h.SameText, SameTextTotal: h.SameTextTotal,
 		})
 	}
 	return nil, searchOut{Hits: out}, nil

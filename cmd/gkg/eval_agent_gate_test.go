@@ -226,6 +226,14 @@ func TestEvalAgentSettingsHashBindsAnswerInputs(t *testing.T) {
 	dense := opt
 	dense.legs = map[string]bool{"chunk_dense": true}
 	check(cfg, dense, questions)
+	ungrouped := opt
+	ungrouped.legs = map[string]bool{"chunk_dense": false, "chunk_same_text": false}
+	check(cfg, ungrouped, questions)
+	grouped := opt
+	grouped.legs = map[string]bool{"chunk_dense": false, "chunk_same_text": true}
+	if explicit, err := boundEvalAgentSettings(cfg, grouped, questions, nil); err != nil || explicit != base {
+		t.Fatalf("explicit grouping must match the default settings: %q, %v", explicit, err)
+	}
 	check(cfg, opt, []evalAgentQuestion{{id: "row", answer: []byte(`{"input":"What changed?"}`)}})
 }
 

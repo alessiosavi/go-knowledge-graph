@@ -248,6 +248,13 @@ func TestGateCompareManifest(t *testing.T) {
 		return r
 	}
 	base, treat := run("base"), run("treat")
+	if !base.LegOverrides["chunk_same_text"] {
+		t.Fatal("default grouping is missing from the report")
+	}
+	opt.LegOverrides = map[string]bool{"chunk_same_text": false}
+	if enabled, recorded := run("ungrouped").LegOverrides["chunk_same_text"]; !recorded || enabled {
+		t.Fatal("disabled grouping is missing from the report")
+	}
 	opt.LegOverrides = map[string]bool{"chunk_dense": true}
 	withOverride := run("override")
 	if !reflect.DeepEqual(base.Questions, withOverride.Questions) || !withOverride.LegOverrides["chunk_dense"] {

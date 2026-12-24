@@ -60,7 +60,10 @@ func (s *seenIndex) Product(token string) (productID string, ok bool) {
 
 func (s *seenIndex) Texts(productID string) []answerCardText { return s.texts[productID] }
 
-func (s *seenIndex) Chunk(token string) bool { return len(s.excerpts[token]) != 0 }
+func (s *seenIndex) Chunk(token string) bool {
+	_, seen := s.excerpts[token]
+	return seen
+}
 
 func (s *seenIndex) Excerpts(chunkID string) []Excerpt { return s.excerpts[chunkID] }
 
@@ -121,7 +124,18 @@ func (s *seenIndex) addExcerpt(id string, excerpt Excerpt) {
 
 func (s *seenIndex) recordExcerpt(id, docID string, excerpt Excerpt) {
 	s.addExcerpt(id, excerpt)
-	if s.observedChunks != nil && id != "" {
+	s.recordChunk(id, docID)
+}
+
+// A search reference is citable even before its own text has been opened.
+func (s *seenIndex) recordChunk(id, docID string) {
+	if id == "" {
+		return
+	}
+	if !s.Chunk(id) {
+		s.excerpts[id] = nil
+	}
+	if s.observedChunks != nil {
 		s.observedChunks[id] = docID
 	}
 }
@@ -162,6 +176,9 @@ func (s *seenIndex) record(tool string, result any) {
 			case "chunk":
 				if hit.Snippet != nil {
 					s.recordExcerpt(hit.ID, hit.DocumentID, Excerpt{Tool: tool, Text: *hit.Snippet})
+				}
+				for _, ref := range hit.SameText {
+					s.recordChunk(ref.ID, ref.DocID)
 				}
 			}
 		}

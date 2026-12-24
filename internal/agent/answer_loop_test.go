@@ -283,7 +283,7 @@ func testAnswerSearchFitted(t *testing.T, kind string) {
 	for i := range 100 {
 		id := fmt.Sprintf("hit-%03d", i)
 		st.entities = append(st.entities, graph.EntitySearchRow{ID: id, Name: title, Domain: answerTestDomain})
-		st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: id, Title: title, Text: "Lamp passage.", Domain: answerTestDomain})
+		st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: id, Title: title, Text: "Lamp passage " + id + ".", Domain: answerTestDomain})
 	}
 	args := fmt.Sprintf(`{"query":"lamp","kind":%q,"limit":100}`, kind)
 	s, stub := newAnswerTestServer(t, st, 2, toolCallReply("search", "search", args), contentReply("Lamp"))

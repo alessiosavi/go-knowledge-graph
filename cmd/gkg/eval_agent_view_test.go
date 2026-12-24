@@ -33,7 +33,7 @@ func TestEvalAgentAskViewSettings(t *testing.T) {
 		return value
 	}
 	off := hash()
-	if off != "0810f863348d0f2b24d6327f30b96ef6e8bba537bb8394a05fbc5cfb714783f6" {
+	if off != "d068feb67ed9f11ed7e5a18349678bd3aa41f5b44b7229f05c1d4b563929d3c3" {
 		t.Errorf("legacy ask settings hash = %s", off)
 	}
 	cfg.Agent.AskView = true

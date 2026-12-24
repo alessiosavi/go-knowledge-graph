@@ -1005,9 +1005,10 @@ paths:
       summary: Search entities, chunks or both
       description: >-
         Entities and chunks are searched through the Memgraph text indexes; when the embedder is enabled, entity hits fuse the text leg with entity-embedding vector hits (text recall is never dropped).
-        Chunks are text-only in v0. Domain text filtering runs inside Tantivy before its hit cap and before ORDER BY/LIMIT; the scoped vector leg over-fetches 5x and post-filters, so it may return fewer hits.
+        Chunks fuse lexical and dense ranks when dense passage search is enabled and eligible. Domain text filtering runs inside Tantivy before its hit cap and before ORDER BY/LIMIT; the scoped vector leg over-fetches 5x and post-filters, so it may return fewer hits.
         Name lookup in agent/MCP get_entity uses EntityKey folding (possessives and edge punctuation) at schema v4, and legacy case folding below v4. Unscoped ambiguous names return one candidate per domain.
         The date window applies to chunk hits within Tantivy's first approximately 1,000 matches. Entity hits ignore it. Malformed or inverted bounds return 400 invalid_request.
+        Passages with equal text after removing HTML comments and collapsing whitespace share one result. The best ranked passage represents the group, with references to other passages in scope. Repeated passages may leave fewer hits than requested.
       requestBody:
         required: true
         content:
@@ -2573,6 +2574,20 @@ components:
           description: chunk hits only — the owning document id
         document_date: { type: string, format: date-time, description: Effective date of the chunk's document in UTC. }
         document_date_source: { type: string, enum: [caller, ingest], description: Origin of the effective date. }
+        same_text:
+          type: array
+          description: Other candidate passages in this text group, in rank order. Open them by ID with get_chunks.
+          maxItems: 20
+          items:
+            type: object
+            required: [id, document_id]
+            properties:
+              id: { type: string, description: ID of the other passage. }
+              document_id: { type: string, description: ID of its owning document. }
+        same_text_total:
+          type: integer
+          minimum: 1
+          description: Number of other passages with this text among the search candidates.
     DocumentContent:
       type: object
       required: [document, html, chunks]

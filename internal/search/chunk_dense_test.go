@@ -80,7 +80,7 @@ func TestChunkDenseSharedFutureAndEvidenceSlot(t *testing.T) {
 	st := &denseSearchStore{ready: true, failAfter: 1}
 	e := &denseQueryEmbedder{}
 	hits, err := search.Query(t.Context(), st, e, "test entity", "auto", 2,
-		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true}),
+		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true, "chunk_same_text": false}),
 		search.ReservePassage(nil))
 	if err != nil || len(hits) != 2 || hits[0].ID != "text-hit" || hits[1].Kind != "chunk" {
 		t.Fatalf("hits = %+v, error = %v", hits, err)
@@ -93,7 +93,7 @@ func TestChunkDenseSharedFutureAndEvidenceSlot(t *testing.T) {
 func TestChunkDenseKeepsHitsWhenLaterRoundTimesOut(t *testing.T) {
 	st := &denseSearchStore{ready: true, failAfter: 1}
 	hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "paraphrase", "chunk", 2,
-		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true}))
+		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true, "chunk_same_text": false}))
 	if err != nil || len(hits) != 2 || hits[1].ID != "semantic" || !slices.Equal(st.rounds, []int{10, 20}) {
 		t.Fatalf("hits = %+v, rounds = %v, error = %v", hits, st.rounds, err)
 	}
@@ -109,7 +109,7 @@ func TestChunkDenseOverfetchesForWindowAndScope(t *testing.T) {
 	defer cancel()
 	hits, err := search.Query(ctx, st, &denseQueryEmbedder{}, "paraphrase", "chunk", 3,
 		search.InScope(graph.Scope{Root: "parent", Domains: []string{"parent", "child"}}), search.InDateWindow(w),
-		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true}))
+		search.WithEvalLegOverrides(map[string]bool{"chunk_dense": true, "chunk_same_text": false}))
 	if err != nil || len(hits) != 3 || hits[2].ID != "dated-child" || !slices.Equal(st.rounds[:2], []int{15, 30}) {
 		t.Fatalf("hits = %+v, rounds = %v, error = %v", hits, st.rounds, err)
 	}

@@ -40,7 +40,7 @@ func eligibleChunkDense(ctx context.Context, st Store, space, kind string, opt o
 	return dense
 }
 
-func chunkDenseRanks(ctx context.Context, st chunkDenseStore, future *QueryEmbedding, limit int, opt options, byID map[string]graph.ChunkSearchRow) []string {
+func chunkDenseRanks(ctx context.Context, st chunkDenseStore, future *QueryEmbedding, limit, requested int, opt options, byID map[string]graph.ChunkSearchRow) []string {
 	embedCtx, cancelEmbed := vectorBudget(ctx, queryProviderTimeout)
 	vec, err := future.Wait(embedCtx)
 	cancelEmbed()
@@ -85,7 +85,7 @@ func chunkDenseRanks(ctx context.Context, st chunkDenseStore, future *QueryEmbed
 		byID[hit.ID] = hit.ChunkSearchRow
 	}
 	opt.recordLeg("chunk_dense", len(ids))
-	if len(ids) < limit {
+	if len(ids) < requested {
 		if observer, ok := st.(interface{ ObserveChunkDenseUnderfill() }); ok {
 			observer.ObserveChunkDenseUnderfill()
 		}

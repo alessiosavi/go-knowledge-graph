@@ -166,6 +166,19 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 			if encErr != nil {
 				raw = json.RawMessage(`{"error":"unencodable tool result"}`)
 			}
+			limit := toolResultCap
+			if transcript.limitToolResults {
+				remaining := s.contextBudgetBytes() - transcript.bytes
+				// Leave room for paired replies later in this turn, including refusals.
+				pending := len(outcomes) - call.Call
+				limit = min(limit, max(min(remaining, len(emptyToolResult)), remaining-pending*len(emptyToolResult)))
+			}
+			if searchResult, ok := payload.(searchOut); ok && encErr == nil && len(raw) > limit {
+				if dropSearchReferences(searchResult.Hits, len(raw)-limit) > 0 {
+					outcome.result = searchResult
+					raw, _ = json.Marshal(searchResult) // Only reference counts changed after encoding.
+				}
+			}
 			call.ResultBytes = len(raw)
 			call.Truncated = len(raw) > toolResultCap
 			if answer != nil {
@@ -198,15 +211,9 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 			}
 			result := transcriptResult(raw)
-			if transcript.limitToolResults {
-				remaining := s.contextBudgetBytes() - transcript.bytes
-				// Leave room for paired replies later in this turn, including refusals.
-				pending := len(outcomes) - call.Call
-				limit := max(min(remaining, len(emptyToolResult)), remaining-pending*len(emptyToolResult))
-				if len(result) > limit {
-					result = capTranscriptResult(raw, limit)
-					call.Truncated, transcript.clipped = true, true
-				}
+			if len(result) > limit {
+				result = capTranscriptResult(raw, limit)
+				call.Truncated, transcript.clipped = true, true
 			}
 			transcript.bytes += len(result)
 			visible[call.Call-1] = result

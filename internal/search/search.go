@@ -31,6 +31,13 @@ type Store interface {
 	EntitySearchRowsByID(ctx context.Context, ids []string) ([]graph.EntitySearchRow, error)
 }
 
+// PassageReference identifies another passage in the same text group.
+type PassageReference struct {
+	ID    string `json:"id"`
+	DocID string `json:"document_id"`
+	Title string `json:"-"`
+}
+
 // Hit is one search result.
 type Hit struct {
 	Domain  string
@@ -43,6 +50,9 @@ type Hit struct {
 
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
+
+	SameText      []PassageReference `json:"same_text,omitempty"`
+	SameTextTotal int                `json:"same_text_total,omitempty"`
 
 	mentions int
 }
@@ -97,7 +107,7 @@ func ObserveLegs(observe func(string, int)) Option {
 	return func(o *options) { o.observeLeg = observe }
 }
 
-// WithEvalLegOverrides carries eval-only read settings for optional search legs.
+// WithEvalLegOverrides carries eval-only settings for search.
 func WithEvalLegOverrides(overrides map[string]bool) Option {
 	overrides = maps.Clone(overrides)
 	return func(o *options) { o.legOverrides = overrides }
@@ -152,9 +162,15 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 
 	// Complete required reads before optional probes compete for connections.
 	var chunkRows []graph.ChunkSearchRow
+	depth := limit
+	group, set := opt.legOverrides[ChunkSameTextLeg]
+	group = group || !set
 	if kind != "entity" {
+		if group {
+			depth = max(limit, 50, 2*min(limit, 100))
+		}
 		var err error
-		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
+		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, depth, opt.window)
 		if err != nil {
 			opt.recordLeg("chunk_bm25", 0)
 			return nil, fmt.Errorf("search: chunk text leg: %w", err)
@@ -198,7 +214,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
+	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, depth, group, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -367,7 +383,7 @@ func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, 
 	return kept
 }
 
-func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDenseStore, future *QueryEmbedding, q string, limit int, opt options) ([]Hit, bool) {
+func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDenseStore, future *QueryEmbedding, q string, limit, depth int, group bool, opt options) ([]Hit, bool) {
 	byID := make(map[string]graph.ChunkSearchRow, len(recs))
 	lexical := make([]string, 0, len(recs))
 	for _, row := range recs {
@@ -376,19 +392,27 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 	}
 	var semantic []string
 	if dense != nil {
-		semantic = chunkDenseRanks(ctx, dense, future, limit, opt, byID)
+		semantic = chunkDenseRanks(ctx, dense, future, depth, limit, opt, byID)
 	}
 	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
-	words := snippetQuery(q)
 	for id, score := range fused {
 		r := byID[id]
 		hits = append(hits, Hit{
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
-			Snippet: Snippet(r.Text, words), DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
+			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
 	}
-	return topHits(hits, limit), len(semantic) > 0
+	hits = topHits(hits, len(hits))
+	if group {
+		hits = groupSameText(hits, byID)
+	}
+	hits = hits[:min(limit, len(hits))]
+	words := snippetQuery(q)
+	for i := range hits {
+		hits[i].Snippet = Snippet(byID[hits[i].ID].Text, words)
+	}
+	return hits, len(semantic) > 0
 }
 
 // snippetQuery returns the query's search words, longest first, so the

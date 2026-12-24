@@ -164,7 +164,7 @@ func TestSearchDateWindowClosureREST(t *testing.T) {
 			check := func(bounds, id, date string) {
 				t.Helper()
 				hits := search(bounds)
-				if len(hits) != 1 || hits[0].DocumentID != id || hits[0].DocumentDate == nil ||
+				if len(hits) != 1 || hits[0].DocumentID != id || hits[0].SameTextTotal != 0 || hits[0].DocumentDate == nil ||
 					hits[0].DocumentDate.Format(time.DateOnly) != date {
 					t.Fatalf("hits for %q = %+v, want one from %s on %s", bounds, hits, id, date)
 				}
@@ -172,8 +172,9 @@ func TestSearchDateWindowClosureREST(t *testing.T) {
 			unwindowed := func() []hitDTO {
 				t.Helper()
 				hits := search("")
-				if len(hits) != 2 || hits[0].DocumentID == hits[1].DocumentID ||
-					!slices.Contains(ids[:], hits[0].DocumentID) || !slices.Contains(ids[:], hits[1].DocumentID) {
+				if len(hits) != 1 || hits[0].SameTextTotal != 1 || len(hits[0].SameText) != 1 ||
+					hits[0].DocumentID == hits[0].SameText[0].DocID ||
+					!slices.Contains(ids[:], hits[0].DocumentID) || !slices.Contains(ids[:], hits[0].SameText[0].DocID) {
 					t.Fatalf("unwindowed hits = %+v, want both documents", hits)
 				}
 				return hits
@@ -191,7 +192,7 @@ func TestSearchDateWindowClosureREST(t *testing.T) {
 			check(until, ids[order[1]], dates[0])
 			check(since, ids[order[0]], dates[1])
 			if after := unwindowed(); !slices.EqualFunc(after, baseline, func(a, b hitDTO) bool {
-				return a.ID == b.ID && a.Score == b.Score
+				return a.ID == b.ID && a.Score == b.Score && slices.Equal(a.SameText, b.SameText)
 			}) {
 				t.Fatalf("redating changed unwindowed ranking from %v to %v", baseline, after)
 			}

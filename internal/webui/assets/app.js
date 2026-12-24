@@ -291,6 +291,11 @@
           openDocument(hit.document_id).catch(() => {});
         });
         item.append(el("div", "snippet", "doc " + hit.document_id));
+        const copies = sameTextLinks(hit);
+        if (copies) {
+          copies.addEventListener("click", (ev) => ev.stopPropagation());
+          item.append(copies);
+        }
       } else {
         item.append(el("div", "snippet", "doc " + (hit.id || "")));
       }
@@ -726,6 +731,21 @@
     return link;
   }
 
+  function sameTextLinks(hit) {
+    if (!hit.same_text_total) return null;
+    const details = el("details", "snippet");
+    const total = hit.same_text_total;
+    details.append(el("summary", "", total + (total === 1 ? " passage with the same text" : " passages with the same text")));
+    const refs = hit.same_text || [];
+    for (const ref of refs) {
+      details.append(documentLink(ref.document_id, ref.id), document.createTextNode(" "));
+    }
+    if (refs.length < total) {
+      details.append(el("div", "muted", (total - refs.length) + " more omitted"));
+    }
+    return details;
+  }
+
   // Evidence shows names and counts, with links where a named result can be opened.
   function evidenceDetails(item) {
     const result =
@@ -748,6 +768,8 @@
           line.append(entityLink(h.id, title || "Unnamed entity"));
         } else if (h.kind === "chunk" && h.document_id) {
           line.append(documentLink(h.document_id, title || "Untitled document"));
+          const copies = sameTextLinks(h);
+          if (copies) line.append(copies);
         } else if (title) {
           line.textContent = title;
         } else continue;
