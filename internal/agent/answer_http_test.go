@@ -745,7 +745,7 @@ func TestAnswerDeadlineDuringHydration504(t *testing.T) {
 	t.Run("deadline clock elapsed", func(t *testing.T) {
 		ctx := elapsedAnswerContext{t.Context()}
 		rr := httptest.NewRecorder()
-		writeAnswerReadError(rr, ctx, errors.New("graph fails after the deadline"))
+		writeAnswerFailure(rr, classifyAnswerReadFailure(ctx, errors.New("graph fails after the deadline")))
 		expectAnswerHTTP(t, rr, 504, "agent_timeout", "")
 	})
 	for _, read := range []string{"cards", "documents"} {

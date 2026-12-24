@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"errors"
-	"net/http"
+	"math"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
 // AnswerRequest is an in-process question scoped to one domain.
@@ -120,11 +123,6 @@ func answerToolAllowed(name string) bool {
 
 var errAnswerToolUnavailable = errors.New("tool not available in answer mode")
 
-func staticAuthFailure(err error) bool {
-	var provider *providerError
-	return errors.As(err, &provider) && (provider.status == http.StatusUnauthorized || provider.status == http.StatusForbidden)
-}
-
 func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply, evidence []EvidenceItem, steps int) AskResponse {
 	outcome := outcomeAnswered
 	switch {
@@ -141,4 +139,162 @@ func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply,
 	answer.Steps = steps
 	answer.Outcome = outcome
 	return AskResponse{Steps: steps}
+}
+
+type answerResult struct {
+	answer    AnswerResponse
+	requested []string
+	resolved  map[string]string
+	scope     []string
+	context   *AnswerContext
+	seen      *seenIndex
+}
+
+func (s *Server) executeAnswer(ctx context.Context, req AnswerRequest, input *answerHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	var state *responseConversation
+	if response != nil {
+		state = response.conversation
+	}
+	ctx, stores, turnContext, failure := s.prepareAnswer(ctx, req.Domain, input, state)
+	if failure != nil {
+		return answerResult{}, failure
+	}
+	req.Context = turnContext
+	run, failure := s.runPreparedAnswer(ctx, req, stores, response)
+	if failure != nil {
+		return answerResult{}, failure
+	}
+	return s.finishAnswer(ctx, req, run, response, start)
+}
+
+func (s *Server) prepareAnswer(ctx context.Context, domain string, input *answerHTTPContext, state *responseConversation) (context.Context, []string, *AnswerContext, *answerFailure) {
+	if s.store == nil {
+		return ctx, nil, nil, classifyAnswerReadFailure(ctx, errors.New("graph store is unavailable"))
+	}
+	exists, stores, err := s.store.DomainStores(ctx, domain)
+	if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+		return ctx, nil, nil, failure
+	}
+	if !exists {
+		if state != nil && state.parent != nil {
+			return ctx, nil, nil, classifyConversationFailure(ctx, conversation.ErrNotFound)
+		}
+		return ctx, nil, nil, badAnswerRequest("invalid_request", "unknown_domain", errAskRejected)
+	}
+	turnContext, err := input.validate(stores)
+	if err != nil {
+		return ctx, nil, nil, badAnswerRequest("invalid_context", err.Error(), err)
+	}
+	if turnContext != nil {
+		obs.AgentAsk(ctx).ContextProducts(turnContext.ProductIDs)
+	}
+	scope, err := s.resolveRequestScope(ctx, domain)
+	if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+		return ctx, nil, nil, failure
+	}
+	if state != nil && state.parent != nil {
+		if !responseScopeContains(scope, state.parent.AuthorizationScope) {
+			return ctx, nil, nil, classifyConversationFailure(ctx, conversation.ErrNotFound)
+		}
+		if state.requestedUser != "" && state.requestedUser != state.user {
+			return ctx, nil, nil, badAnswerRequest("invalid_request", "user must match the conversation", errAskRejected)
+		}
+	}
+	return withScope(ctx, scope), stores, turnContext, nil
+}
+
+func (s *Server) runPreparedAnswer(ctx context.Context, req AnswerRequest, stores []string, response *responseRunState) (answerRun, *answerFailure) {
+	run, err := s.runStructuredAnswer(ctx, req, stores, response)
+	if failure := s.classifyAnswerRunFailure(ctx, err); failure != nil {
+		return answerRun{}, failure
+	}
+	return run, nil
+}
+
+func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answerRun, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
+	result := answerResult{scope: requestScope(ctx).Domains, context: req.Context, seen: run.Seen}
+	resolve := resolveMarks
+	var capture bool
+	if response != nil {
+		state := response.conversation
+		result.requested = responseRequestedProducts(state, req.Context)
+		resolve = resolveResponseMarks
+		capture = state != nil && state.save
+	}
+	maxProducts := run.maxProducts
+	if run.term != nil {
+		run.Seen = run.term.projectionSeen(run.Seen)
+		maxProducts = math.MaxInt
+	}
+	marks := resolve(run.Text, run.Seen, maxProducts)
+	if run.term != nil {
+		run.term.prepareMarks(&marks)
+	}
+
+	var cards graph.ProductCards
+	var docs map[string]graph.ChunkDocument
+	var err error
+	switch {
+	case run.term != nil && run.term.outcome == TermRetrievalFailed:
+		// The domain binding has already been authorized for this request.
+		cards.AsOf.Stores = []graph.StoreWatermark{{Store: run.term.store}}
+	case run.term != nil && run.term.outcome == vocabulary.Ask:
+		cards, docs = run.term.askCards, run.term.askDocs
+	default:
+		productIDs := slices.Concat(marks.Products, marks.Alternatives)
+		if len(marks.Products) != 0 || capture {
+			productIDs = append(productIDs, result.requested...)
+		}
+		cards, err = s.hydrateMarkedCards(ctx, req.Domain, productIDs, run, &marks)
+		if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+			return answerResult{}, failure
+		}
+		scope := requestScope(ctx)
+		if run.term != nil {
+			scope = graph.Exact(req.Domain)
+		}
+		docs, err = s.store.ChunkDocuments(ctx, scope, marks.Chunks)
+		if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+			return answerResult{}, failure
+		}
+		if run.term != nil {
+			run.term.restrictPassageDocuments(docs)
+		}
+	}
+	answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)
+	if failure := classifyAnswerTimeout(ctx, nil); failure != nil {
+		return answerResult{}, failure
+	}
+	if slices.Contains(answer.Warnings, string(outcomeNoAnswer)) {
+		obs.AgentAsk(ctx).Answer(run.Text, string(outcomeNoAnswer))
+	}
+	answer.Trace.MS = time.Since(start).Milliseconds()
+	result.answer, result.resolved = answer, cards.Resolved
+	return result, nil
+}
+
+type cardEligibilityStore interface {
+	ProductCardsWithFeatureValues(context.Context, string, []string, int) (graph.ProductCards, map[string][]string, error)
+}
+
+func (s *Server) hydrateMarkedCards(ctx context.Context, domain string, ids []string, run answerRun, marks *markResult) (graph.ProductCards, error) {
+	if run.term == nil || run.term.outcome != vocabulary.Resolved || len(marks.Products)+len(marks.Alternatives) == 0 {
+		return s.store.ProductCards(ctx, domain, ids, maxAnswerFeatures)
+	}
+	store, ok := s.store.(cardEligibilityStore)
+	if !ok {
+		return graph.ProductCards{}, errors.New("agent store does not support term card eligibility")
+	}
+	cards, values, err := store.ProductCardsWithFeatureValues(ctx, domain, ids, maxAnswerFeatures)
+	if err != nil {
+		return graph.ProductCards{}, err
+	}
+	marks.filterProducts(func(id string) bool {
+		card, found := cards.Cards[id]
+		return found && card.Store == run.term.store && run.term.reading.Eligible(termProductRecord(card.Product, values[id]))
+	})
+	marks.capProducts(run.maxProducts)
+	return cards, nil
 }
