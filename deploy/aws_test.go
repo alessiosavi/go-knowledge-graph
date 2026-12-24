@@ -2,8 +2,10 @@ package deploy_test
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -234,7 +237,7 @@ func awsStub() {
 			case "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64":
 				emit(`{"Parameter":{"Value":"ami-example"}}`)
 			case "/gkg/env":
-				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n")
+				emit("MEMGRAPH_PASSWORD=" + awsMarker + "\nGKG_API_KEY=" + awsMarker + "\n" + os.Getenv("STUB_BOX_LOG_SETTINGS"))
 			case "/gkg/htpasswd":
 				emit("deploy:" + awsMarker + "\n")
 			case "/gkg/domain-seed", "/gkg/stoplist":
@@ -647,6 +650,14 @@ func awsStub() {
 		}
 		emit("Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 100 0 " + available + " 0% /\n")
 	case "mkdir", "mktemp", "mv":
+		// The production box uses GNU mv; model its no-target-directory
+		// rename with the same filesystem semantics on macOS and Linux.
+		if name == "mv" && len(a) == 4 && a[0] == "-fT" && a[1] == "--" {
+			if err := os.Rename(a[2], a[3]); err != nil {
+				die("file rename failed")
+			}
+			break
+		}
 		// Virtualize only the fixed host backup directory. Everything else is
 		// still an ordinary operation within the harness's temporary directory.
 		mapped := append([]string(nil), a...)
@@ -658,16 +669,44 @@ func awsStub() {
 		if err := c.Run(); err != nil {
 			die("backup filesystem operation failed")
 		}
+	case "flock":
+		if !slices.Equal(a, []string{"9"}) {
+			unexpected()
+		}
+		if err := syscall.Flock(9, syscall.LOCK_EX); err != nil {
+			die("fixture directory lock failed")
+		}
 	case "sleep":
 	case "fallocate":
 		os.WriteFile(a[len(a)-1], nil, 0600)
 	case "systemctl":
+		if mode == "journal-restart-fail" && slices.Equal(a, []string{"restart", "systemd-journald.service"}) {
+			if _, e := os.Stat(filepath.Join(dir, "journal-restart-failed")); os.IsNotExist(e) {
+				os.WriteFile(filepath.Join(dir, "journal-restart-failed"), nil, 0600)
+				die("injected journal restart failure")
+			}
+		}
 		if mode == "unit-fail" && has("daemon-reload") {
 			if _, e := os.Stat(filepath.Join(dir, "unit-failed")); e != nil {
 				os.WriteFile(filepath.Join(dir, "unit-failed"), nil, 0600)
 				die("injected unit install failure")
 			}
 		}
+	case "journalctl":
+		if slices.Equal(a, []string{"--flush"}) {
+			if mode == "journal-flush-fail" {
+				if _, e := os.Stat(filepath.Join(dir, "journal-flush-failed")); os.IsNotExist(e) {
+					os.WriteFile(filepath.Join(dir, "journal-flush-failed"), nil, 0600)
+					die("injected journal flush failure")
+				}
+			}
+			break
+		}
+		if !slices.Equal(a, []string{"--quiet", "--no-pager", "--utc", "-o", "short-iso", "CONTAINER_TAG=gkg"}) {
+			unexpected()
+		}
+		emit("2026-01-02T03:04:05+0000 fixture-host gkg[12]: synthetic journal payload\n" +
+			"2026-01-03T03:04:05+0000 fixture-host gkg[34]: another synthetic payload\n")
 	case "rpm":
 		if len(a) != 2 || a[0] != "-q" {
 			unexpected()
@@ -735,7 +774,7 @@ func newAWS(t *testing.T) *awsHarness {
 	h.bin = filepath.Join(h.dir, "bin")
 	os.MkdirAll(filepath.Join(h.root, "deploy/aws/box"), 0700)
 	os.MkdirAll(h.bin, 0700)
-	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
+	for _, n := range []string{"bash", "awk", "cat", "chmod", "cksum", "cmp", "cp", "dirname", "date", "grep", "head", "jq", "mkdir", "mktemp", "mv", "rm", "sed", "sort", "tr", "wc"} {
 		path, err := exec.LookPath(n)
 		if err != nil {
 			t.Fatalf("required local utility %s missing", n)
@@ -774,13 +813,13 @@ func newAWS(t *testing.T) *awsHarness {
 		t.Fatal(e)
 	}
 	stub := "#!/bin/bash\nprintf '%s|%s|%s\\n' \"${0##*/}\" \"${1:-}\" \"$(umask)\" >>\"$STUB_DIR/masks\"\nexport GKG_AWS_STUB=1\nexec \"$AWS_TEST_BINARY\" -- \"$0\" \"$@\"\n"
-	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
+	for _, n := range []string{"aws", "docker", "dig", "curl", "make", "openssl", "git", "sleep", "dnf", "systemctl", "journalctl", "install", "swapon", "mkswap", "fallocate", "sha256sum", "reboot", "go", "rpm", "tar", "groupadd", "modprobe", "sysctl", "systemd-run", "chown", "df"} {
 		os.WriteFile(filepath.Join(h.bin, n), []byte(stub), 0700)
 	}
 	config := "AWS_PROFILE=example\nAWS_REGION=eu-west-1\nEXPECTED_ACCOUNT=123456789012\nVPC_ID=vpc-0example\nSUBNET_ID=subnet-example\nNAME=gkg\nHOSTNAME=gkg.example.com\nHOSTED_ZONE_ID=ZEXAMPLE\nINSTANCE_TYPE=t3a.xlarge\nDISK_GB=100\nREPO_URL=https://github.com/example/gkg.git\n"
 	h.write("box.config", config)
 	h.write("netrc", "machine gkg.example.com login deploy password "+awsMarker+"\n")
-	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
+	h.env = []string{"PATH=" + h.bin, "HOME=" + h.dir, "AWS_CONFIG_FILE=" + filepath.Join(h.dir, "aws-config"), "AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(h.dir, "aws-credentials"), "DOCKER_HOST=unix:///nonexistent/docker.sock", "AWS_TEST_BINARY=" + binary, "STUB_DIR=" + h.dir, "BOX_ENV_FILE=" + filepath.Join(h.dir, "box.config"), "BOX_IDS_FILE=" + filepath.Join(h.dir, "ids"), "BOX_SECRETS_FILE=" + filepath.Join(h.dir, "secrets.env"), "BOX_HTPASSWD=" + filepath.Join(h.dir, "htpasswd"), "BOX_NETRC=" + filepath.Join(h.dir, "netrc"), "SOURCE_ENV=" + filepath.Join(h.dir, "source.env"), "GKG_ROOT=" + h.root, "LOGGING_MODE_FILE=" + filepath.Join(h.root, "logging.mode"), "GKG_ENV_FILE=" + filepath.Join(h.dir, "runtime.env"), "GKG_SYSTEMD_DIR=" + filepath.Join(h.dir, "units"), "GKG_DOCKER_DIR=" + filepath.Join(h.dir, "docker-config"), "GKG_PLUGIN_DIR=" + filepath.Join(h.dir, "plugins"), "GKG_SWAP_FILE=" + filepath.Join(h.dir, "swap"), "GKG_DOCKER_BIN_DIR=" + filepath.Join(h.dir, "docker-bin"), "GKG_MODULES_DIR=" + filepath.Join(h.dir, "modules"), "GKG_SYSCTL_DIR=" + filepath.Join(h.dir, "sysctl"), "GKG_SSM_PREFIX=/gkg", "TMPDIR=" + h.dir, "BOX_CHECK_TIMEOUT=5", "REPO_URL=https://github.com/example/gkg.git"}
 	return h
 }
 func (h *awsHarness) write(name, s string) {
@@ -794,7 +833,36 @@ func (h *awsHarness) read(name string) string {
 	return string(b)
 }
 func (h *awsHarness) mode(s string) { h.env = append(h.env, "STUB_MODE="+s) }
+func (h *awsHarness) stubFilesystemCommand(name string) {
+	h.t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// A wrapper preserves argv[0] for multicall coreutils.
+	wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
+	if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
+		h.t.Fatal(err)
+	}
+	command := filepath.Join(h.bin, name)
+	if err := os.Remove(command); err != nil {
+		h.t.Fatal(err)
+	}
+	stub, err := os.ReadFile(filepath.Join(h.bin, "aws"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(command, stub, 0700); err != nil {
+		h.t.Fatal(err)
+	}
+}
 func (h *awsHarness) run(script string, args ...string) (string, int) {
+	h.t.Helper()
+	var output bytes.Buffer
+	code := h.runWithOutput(&output, &output, script, args...)
+	return output.String(), code
+}
+func (h *awsHarness) runWithOutput(stdout, stderr *bytes.Buffer, script string, args ...string) int {
 	h.t.Helper()
 	if _, err := os.Stat(filepath.Join(h.root, "deploy/aws", script)); err != nil {
 		h.t.Fatalf("%s missing", script)
@@ -802,9 +870,9 @@ func (h *awsHarness) run(script string, args ...string) (string, int) {
 	c := exec.Command("/bin/bash", append([]string{filepath.Join(h.root, "deploy/aws", script)}, args...)...)
 	c.Dir = h.root
 	c.Env = h.env
-	b, e := c.CombinedOutput()
+	c.Stdout, c.Stderr = stdout, stderr
 	code := 0
-	if e != nil {
+	if e := c.Run(); e != nil {
 		if ee, ok := e.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		} else {
@@ -814,10 +882,10 @@ func (h *awsHarness) run(script string, args ...string) (string, int) {
 	if h.read("unexpected") != "" {
 		h.t.Fatalf("unexpected subprocess: %s", h.read("unexpected"))
 	}
-	if strings.Contains(string(b), awsMarker) || strings.Contains(h.read("calls"), awsMarker) || strings.Contains(h.read("payload"), awsMarker) {
+	if bytes.Contains(stdout.Bytes(), []byte(awsMarker)) || bytes.Contains(stderr.Bytes(), []byte(awsMarker)) || strings.Contains(h.read("calls"), awsMarker) || strings.Contains(h.read("payload"), awsMarker) {
 		h.t.Fatal("secret exposed in output, argv or SSM payload")
 	}
-	return string(b), code
+	return code
 }
 func (h *awsHarness) ok(script string, args ...string) string {
 	h.t.Helper()
@@ -2484,7 +2552,7 @@ func TestAWSTeardownOptionalParameters(t *testing.T) {
 }
 
 func TestAWSSnapshot(t *testing.T) {
-	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-disk-full"} {
+	for _, mode := range []string{"", "snapshot-mg-fail", "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete", "snapshot-disk-full", "snapshot-pruned"} {
 		t.Run(mode, func(t *testing.T) {
 			h := newAWS(t)
 			h.mode(mode)
@@ -2499,48 +2567,81 @@ func TestAWSSnapshot(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				os.Symlink(path, filepath.Join(containerBin, name))
+				target := filepath.Join(containerBin, name)
+				if name == "tar" && mode == "snapshot-pruned" {
+					// Simulate retention after validation and before tar opens the file.
+					wrapper := fmt.Sprintf("#!/bin/sh\nrm \"$STUB_DIR/snapshots/requested\" || exit 1\nexec %q \"$@\"\n", path)
+					if err := os.WriteFile(target, []byte(wrapper), 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Symlink(path, target); err != nil {
+					t.Fatal(err)
+				}
 			}
 			console := `#!/bin/sh
 [ "$1" = --username ] && [ "$2" = "$MEMGRAPH_USER" ] && [ "$3" = --password ] && [ "$4" = "$MEMGRAPH_PASSWORD" ] || exit 71
 [ "$(cat)" = 'CREATE SNAPSHOT;' ] || exit 72
 [ "$STUB_MODE" != snapshot-mg-fail ] || { echo "$MEMGRAPH_PASSWORD" >&2; exit 42; }
+dir=$STUB_DIR/snapshots
 [ "$STUB_MODE" != snapshot-no-new ] || exit 0
-printf 'first' > "$STUB_DIR/snapshots/new_a"
-printf '%01024d' 0 > "$STUB_DIR/snapshots/new_b"
-touch -t 202601010001 "$STUB_DIR/snapshots/new_a"
-touch -t 202601010002 "$STUB_DIR/snapshots/new_b"
-echo 'Snapshot created'
+printf '%01024d' 0 > "$dir/requested"
+printf 'scheduled' > "$dir/scheduled"
+printf 'partial' > "$dir/pending.tmp"
+touch -t 202601010001 "$dir/requested"
+touch -t 202601010002 "$dir/scheduled"
+touch -t 202601010003 "$dir/pending.tmp"
+case "$STUB_MODE" in
+  snapshot-no-path) printf '"path"\n'; exit 0 ;;
+  snapshot-missing) snapshot=missing ;;
+  snapshot-incomplete) snapshot=pending.tmp ;;
+  *) snapshot=requested ;;
+esac
+if [ "${5:-}" = --output-format=csv ]; then
+  printf '"path"\n"""%s/%s"""\n' "$dir" "$snapshot"
+else
+  echo 'Snapshot created'
+fi
 `
 			os.WriteFile(filepath.Join(containerBin, "mgconsole"), []byte(console), 0700)
 			for _, name := range []string{"mkdir", "mktemp", "mv"} {
-				path, err := exec.LookPath(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// A wrapper, not a renamed symlink: multi-call coreutils
-				// (uutils on CI) refuse to run under a foreign argv[0].
-				wrapper := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", path)
-				if err := os.WriteFile(filepath.Join(h.dir, "real-"+name), []byte(wrapper), 0700); err != nil {
-					t.Fatal(err)
-				}
-				os.Remove(filepath.Join(h.bin, name))
-				stub, _ := os.ReadFile(filepath.Join(h.bin, "aws"))
-				os.WriteFile(filepath.Join(h.bin, name), stub, 0700)
+				h.stubFilesystemCommand(name)
 			}
-			out, code := h.run("box/snapshot.sh")
+			var stdout, stderr bytes.Buffer
+			code := h.runWithOutput(&stdout, &stderr, "box/snapshot.sh")
+			if mode == "snapshot-pruned" {
+				if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "snapshot archive failed") {
+					t.Fatalf("pruned snapshot: exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+				}
+				if _, err := os.Stat(filepath.Join(h.dir, "snapshots/requested")); !os.IsNotExist(err) {
+					t.Fatalf("expected the requested snapshot to be pruned, stat error: %v", err)
+				}
+				entries, err := os.ReadDir(filepath.Join(h.dir, "backups"))
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("expected an empty backup directory after pruning: entries=%v, err=%v", entries, err)
+				}
+				return
+			}
 			if (code == 0) != (mode == "") {
-				t.Fatalf("snapshot mode=%s exit=%d: %s", mode, code, out)
+				t.Fatalf("snapshot mode=%s exit=%d, stdout=%q, stderr=%q", mode, code, stdout.String(), stderr.String())
 			}
 			archives, _ := filepath.Glob(filepath.Join(h.dir, "backups/*.tar"))
 			if mode != "" {
 				if len(archives) != 0 {
 					t.Fatal("failed snapshot published an archive")
 				}
+				switch mode {
+				case "snapshot-no-new", "snapshot-no-path", "snapshot-missing", "snapshot-incomplete":
+					if !strings.Contains(stderr.String(), "no completed snapshot found") {
+						t.Fatalf("missing snapshot diagnostic: %s", stderr.String())
+					}
+				}
 				return
 			}
-			if len(archives) != 1 || h.count("/var/backups/gkg") == 0 || !strings.Contains(out, "/var/backups/gkg/") {
+			if len(archives) != 1 || h.count("/var/backups/gkg") == 0 {
 				t.Fatal("snapshot archive must be outside the repo under /var/backups/gkg")
+			}
+			if out, want := stdout.String(), "/var/backups/gkg/"+filepath.Base(archives[0])+"\n"; out != want {
+				t.Fatalf("snapshot output = %q, want %q", out, want)
 			}
 			if !regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z\.tar$`).MatchString(filepath.Base(archives[0])) {
 				t.Fatal("backup filename must be a UTC timestamp")
@@ -2554,9 +2655,13 @@ echo 'Snapshot created'
 				t.Fatal(err)
 			}
 			defer f.Close()
-			header, err := tar.NewReader(f).Next()
-			if err != nil || filepath.Base(header.Name) != "new_b" || header.Size != 1024 {
-				t.Fatal("archive did not select the newest snapshot created by this run")
+			reader := tar.NewReader(f)
+			header, err := reader.Next()
+			if err != nil || header.Name != "requested" || header.Size != 1024 {
+				t.Fatalf("archive did not contain the snapshot returned by CREATE SNAPSHOT: header=%+v err=%v", header, err)
+			}
+			if header, err := reader.Next(); err != io.EOF {
+				t.Fatalf("expected EOF after the requested snapshot: header=%+v err=%v", header, err)
 			}
 			if h.count(`--username "$MEMGRAPH_USER"`) != 1 || h.count(`--password "$MEMGRAPH_PASSWORD"`) != 1 {
 				t.Fatal("credentials must expand inside the container shell")

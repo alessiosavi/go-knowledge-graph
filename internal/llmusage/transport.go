@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -17,6 +18,11 @@ type idKey struct{}
 // WithID tags an item or ask for the duration of its provider requests.
 func WithID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, idKey{}, id)
+}
+
+func requestID(ctx context.Context) string {
+	id, _ := ctx.Value(idKey{}).(string)
+	return id
 }
 
 // Usage is the provider-reported token usage of a metered request.
@@ -59,6 +65,7 @@ type Transport struct {
 	ledger    *Ledger
 	host      string
 	callIDKey CallIDKey
+	stopOn429 bool
 	mu        sync.Mutex
 	logs      map[string]*callLog
 }
@@ -80,6 +87,9 @@ func NewTransport(ledger *Ledger, host string, callIDKey CallIDKey) (*Transport,
 	return &Transport{base: base.Clone(), ledger: ledger, host: host, callIDKey: callIDKey, logs: make(map[string]*callLog)}, nil
 }
 
+// StopOnRateLimit enables the shared evaluation stop before the transport is used.
+func (t *Transport) StopOnRateLimit() { t.stopOn429 = true }
+
 // CloseIdleConnections releases the underlying transport's idle connections.
 func (t *Transport) CloseIdleConnections() { t.base.CloseIdleConnections() }
 
@@ -100,7 +110,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(req)
 	}
 	started := time.Now()
-	id, _ := req.Context().Value(idKey{}).(string)
+	id := requestID(req.Context())
 	body, readErr := readRequest(req.Body)
 	meta := requestMetadata(body)
 	call := Call{Host: t.host, Stream: meta.Stream, Tools: len(meta.Tools) != 0, ResponseFormat: meta.ResponseFormat.Type}
@@ -126,7 +136,13 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		record(nil)
 		return nil, readErr
 	}
-	reserve, err := t.ledger.reserve(id, int64(len(body)))
+	if t.stopOn429 {
+		if err := meta.checkOutputLimit(t.ledger.header.OutputCeiling); err != nil {
+			record(nil)
+			return nil, stopLedger(err)
+		}
+	}
+	reserve, err := t.ledger.reserve(req.Context(), id, int64(len(body)))
 	if err != nil {
 		record(nil)
 		return nil, err
@@ -138,24 +154,36 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// can still replay via GetBody on the original request.
 		send.GetBody = nil
 	}
+	if err := admitDispatch(req.Context()); err != nil {
+		record(nil)
+		return nil, err
+	}
 	resp, err := t.base.RoundTrip(send)
 	if err != nil {
 		record(nil)
-		return nil, errors.Join(err, t.ledger.settle(reserve, nil))
+		return nil, errors.Join(err, t.ledger.settle(req.Context(), reserve, nil))
 	}
 	call.Status = resp.StatusCode
+	var observeLimit func(string)
+	if t.stopOn429 {
+		observeLimit = func(code string) { latchRateLimit(req, resp, "llm", code) }
+		if resp.StatusCode == http.StatusTooManyRequests {
+			observeLimit("")
+		}
+	}
 	mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
 	isSSE := strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") ||
 		(meta.Stream && resp.StatusCode >= 200 && resp.StatusCode < 300 && !strings.EqualFold(strings.TrimSpace(mediaType), "application/json"))
 	resp.Body = &observedBody{
-		body: resp.Body,
-		sse:  isSSE,
+		body:         resp.Body,
+		sse:          isSSE,
+		observeLimit: observeLimit,
 		finish: func(observation responseObservation) error {
 			call.Usage = observation.usage.measured
 			call.ToolCalls = observation.toolCalls
 			call.SignatureIn = len(observation.signatures) != 0
 			record(observation.signatures)
-			return t.ledger.settle(reserve, call.Usage)
+			return t.ledger.settle(req.Context(), reserve, call.Usage)
 		},
 	}
 	return resp, nil
@@ -203,9 +231,11 @@ func signaturesMatch(previous, echoed []json.RawMessage) bool {
 }
 
 type requestMeta struct {
-	Stream         bool              `json:"stream"`
-	Tools          []json.RawMessage `json:"tools"`
-	ResponseFormat struct {
+	MaxTokens           json.RawMessage   `json:"max_tokens"`
+	MaxCompletionTokens json.RawMessage   `json:"max_completion_tokens"`
+	Stream              bool              `json:"stream"`
+	Tools               []json.RawMessage `json:"tools"`
+	ResponseFormat      struct {
 		Type string `json:"type"`
 	} `json:"response_format"`
 	Messages []struct {
@@ -218,6 +248,22 @@ func requestMetadata(raw []byte) requestMeta {
 	var m requestMeta
 	_ = json.Unmarshal(raw, &m)
 	return m
+}
+
+func (m requestMeta) checkOutputLimit(ceiling int64) error {
+	if len(m.MaxTokens) == 0 && len(m.MaxCompletionTokens) == 0 {
+		return fmt.Errorf("eval paid request output limit: set max_tokens or max_completion_tokens at or below output_ceiling_tokens (%d)", ceiling)
+	}
+	for name, raw := range map[string]json.RawMessage{"max_tokens": m.MaxTokens, "max_completion_tokens": m.MaxCompletionTokens} {
+		if len(raw) == 0 {
+			continue
+		}
+		var limit int64
+		if err := json.Unmarshal(raw, &limit); err != nil || limit <= 0 || limit > ceiling {
+			return fmt.Errorf("eval paid request output limit: %s must be a positive integer at or below output_ceiling_tokens (%d)", name, ceiling)
+		}
+	}
+	return nil
 }
 
 func (m requestMeta) signatures() []json.RawMessage {

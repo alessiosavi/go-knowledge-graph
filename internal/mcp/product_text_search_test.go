@@ -26,7 +26,7 @@ func TestFindProductsQueryToolArguments(t *testing.T) {
 			t.Errorf("%s: %+v %s %v", field, result, wire, err)
 		}
 	}
-	for _, limit := range []any{0, -1, 1.5, json.Number("1e1"), "10"} {
+	for _, limit := range []any{0, -1, 1.5, "10"} {
 		result := callTool(t, session, "find_products", map[string]any{"query": "ceramic", "limit": limit})
 		wire, err := json.Marshal(result.Content)
 		if err != nil || !result.IsError || !strings.Contains(string(wire), "limit") {
@@ -48,6 +48,43 @@ func TestFindProductsQueryToolArguments(t *testing.T) {
 		if err != nil || !result.IsError || !strings.Contains(string(wire), "50") {
 			t.Errorf("expected feature limit for %v: %+v %s %v", query, result, wire, err)
 		}
+	}
+}
+
+func TestFindProductsIntegerLimit(t *testing.T) {
+	session := connectInMemory(t, config.Config{}, &graph.Store{}, nil)
+	for _, tc := range []struct {
+		mode      string
+		args      map[string]any
+		wantError string
+	}{
+		{mode: "query", args: map[string]any{"query": "ceramic"}},
+		{
+			mode: "feature",
+			// Cursor validation follows limit validation and needs no database.
+			args:      map[string]any{"feature": "length", "value": "20 mm", "cursor": "invalid"},
+			wantError: "malformed cursor",
+		},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			tc.args["limit"] = json.Number("1e1")
+			result := callTool(t, session, "find_products", tc.args)
+			if got := toolErrorText(result); !result.IsError || !strings.Contains(got, "cannot unmarshal number 1e1") || !strings.Contains(got, "limit") {
+				t.Errorf("limit 1e1: want a limit decoding error, got %q", got)
+			}
+
+			tc.args["limit"] = 10
+			result = callTool(t, session, "find_products", tc.args)
+			if tc.wantError != "" {
+				if got := toolErrorText(result); !result.IsError || !strings.Contains(got, tc.wantError) {
+					t.Fatalf("limit 10: want %q after limit validation, got %q", tc.wantError, got)
+				}
+				return
+			}
+			if got := structured[search.ProductQueryResult](t, result); got.MeaningStatus != "disabled" {
+				t.Fatalf("limit 10: want disabled query response, got %+v", got)
+			}
+		})
 	}
 }
 

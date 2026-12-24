@@ -51,6 +51,15 @@ func TestEdgeAllowlist(t *testing.T) {
 	for _, route := range routes {
 		got[route[1]] = route[2]
 	}
+	t.Run("removed agent routes", func(t *testing.T) {
+		for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
+			for pattern, location := range got {
+				if regexp.MustCompile(pattern).MatchString("POST:" + path) {
+					t.Errorf("%s dispatches to %s, want the default refusal", path, location)
+				}
+			}
+		}
+	})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal("method/path allowlist differs from public contract")
 	}
@@ -145,10 +154,9 @@ func TestEdgePolicy(t *testing.T) {
 			t.Errorf("edge policy missing %s", directive)
 		}
 	}
-	mcpLocation := regexp.MustCompile(`(?s)location @edge_mcp \{(.*?)
-    \}`).FindString(template)
+	mcp := regexp.MustCompile(`(?s)location @edge_mcp \{(.*?)\n    \}`).FindString(template)
 	for _, directive := range []string{"proxy_buffering off;", "X-Accel-Buffering no always;", "X-Frame-Options DENY always;"} {
-		if !strings.Contains(mcpLocation, directive) {
+		if !strings.Contains(mcp, directive) {
 			t.Errorf("MCP location missing %s", directive)
 		}
 	}
@@ -156,7 +164,7 @@ func TestEdgePolicy(t *testing.T) {
 		t.Error("all proxies must inherit one server-level bearer replacement")
 	}
 	if strings.Count(template, "proxy_buffering off;") != 1 || strings.Count(template, "X-Accel-Buffering no always;") != 1 {
-		t.Error("only MCP uses unconditional buffering overrides")
+		t.Error("MCP must be the only named location with buffering disabled in the template")
 	}
 	if strings.Contains(template, "modsecurity on;") {
 		t.Error("image already enables ModSecurity at http scope")
@@ -433,7 +441,8 @@ func TestEdgeExclusionScopeGuard(t *testing.T) {
 	}
 }
 
-var responseHistoryTextFields = []string{
+var answerFreeTextFields = []string{
+	"json.question",
 	"json.context.history.array_0.text",
 	"json.context.history.array_1.text",
 	"json.context.history.array_2.text",
@@ -457,8 +466,11 @@ func scopedExclusions(text string) bool {
 		"/mcp":                {"json.params.arguments.text": true, "json.params.arguments.query": true},
 		"/v1/agent/responses": {"json.input": true, "json.instructions": true},
 	}
-	for _, field := range responseHistoryTextFields {
-		allowed["/v1/agent/responses"][field] = true
+	for _, field := range answerFreeTextFields {
+		allowed["/v1/agent/ask"][field] = true
+		if field != "json.question" {
+			allowed["/v1/agent/responses"][field] = true
+		}
 	}
 	for _, match := range block.FindAllStringSubmatch(text, -1) {
 		for _, removal := range strings.Split(match[2], ",") {
@@ -498,9 +510,10 @@ func TestEdgeAgentExclusionTargets(t *testing.T) {
 		"attack-sqli", "attack-rce", "attack-xss", "attack-lfi", "attack-rfi",
 		"attack-injection-php", "attack-injection-generic", "attack-fixation", "attack-protocol",
 	}
+	askFields := append([]string{"json.instructions"}, answerFreeTextFields...)
 	for path, fields := range map[string][]string{
-		"/v1/agent/ask":       {"json.question", "json.instructions"},
-		"/v1/agent/responses": append([]string{"json.input", "json.instructions"}, responseHistoryTextFields...),
+		"/v1/agent/ask":       askFields,
+		"/v1/agent/responses": append([]string{"json.input", "json.instructions"}, answerFreeTextFields[1:]...),
 	} {
 		want := map[string]bool{}
 		for _, tag := range tags {
@@ -760,7 +773,7 @@ done`, "sh", validator, renderer)
 		t.Fatalf("entrypoint: %v\n%s", err, out)
 	}
 	if strings.Count(string(out), "proxy_read_timeout 130s;") != 1 || strings.Contains(string(out), "${EDGE_ASK_TIMEOUT_S}") {
-		t.Fatalf("derived timeout missing from agent location:\n%s", out)
+		t.Fatalf("derived timeout missing from ask location:\n%s", out)
 	}
 	if strings.Count(string(out), "proxy_read_timeout 1987s;") != 1 || strings.Contains(string(out), "${EDGE_INGEST_TIMEOUT_S}") {
 		t.Fatalf("derived ingest timeout missing from the ingest location:\n%s", out)

@@ -390,7 +390,7 @@ RETURN node.id AS id ORDER BY node.id`, limit), map[string]any{"query": expressi
 			if got := search(`data.text:"QMQBETA"`, 1); len(got) != 1 {
 				t.Fatalf("explicit limit 1 returned %d hits", len(got))
 			}
-			t.Log("Memgraph 3.14 token boundary: 39 searchable, 40 and 41 dropped")
+			t.Log("Memgraph text index token boundary: 39 bytes searchable, 40 and 41 bytes dropped")
 		})
 	}
 }

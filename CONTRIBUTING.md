@@ -26,7 +26,7 @@ in CI, maintainers verify it by hand during review.
   Memgraph works; point the tests at it):
 
 ```sh
-docker run --rm -d --name gkg-dev -p 7688:7687 memgraph/memgraph:3.14.0
+docker run --rm -d --name gkg-dev -p 7688:7687 memgraph/memgraph:3.15.0@sha256:ef5353310857d9f3b7d706b5648dc52dd11d9bd8f0864304ba6ce9e533166ac7
 export GKG_TEST_MEMGRAPH_URI=bolt://localhost:7688
 ```
 

@@ -4,6 +4,7 @@ package llmusage
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ var (
 	// ErrLedger indicates a refused ledger or an accounting I/O failure.
 	ErrLedger  = errors.New("eval ledger")
 	ledgerStop atomic.Pointer[error]
+	dispatchMu sync.Mutex
 )
 
 // Run identifies a single allotment in a provider's shared ledger.
@@ -114,6 +116,11 @@ func (d decimal) text() string {
 // Open checks the existing ledger and starts or resumes the requested run.
 // The caller must Close the returned handle.
 func Open(run Run) (*Ledger, error) {
+	return OpenContext(context.Background(), run)
+}
+
+// OpenContext opens a run without waiting past cancellation for the ledger lock.
+func OpenContext(ctx context.Context, run Run) (*Ledger, error) {
 	allot := new(decimal)
 	if run.Path == "" || !isDigest(run.Genesis) || run.RunID == "" || run.Model == "" ||
 		(run.Provider != "DS" && run.Provider != "GM") || !validFamily(run.Family) || !validManifest(run.Manifest) ||
@@ -125,7 +132,10 @@ func Open(run Run) (*Ledger, error) {
 		return nil, fmt.Errorf("%w: %w", ErrLedger, err)
 	}
 	l := &Ledger{file: f, run: run, allot: allot}
-	err = l.withLock(func() error {
+	err = l.withLock(ctx, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		state, header, err := l.replay()
 		if err != nil {
 			return err
@@ -161,14 +171,29 @@ func Open(run Run) (*Ledger, error) {
 
 // Check can be installed as an attempt gate. Once a run exhausts its budget,
 // all metered sends in the process are disabled.
-func (l *Ledger) Check() error {
+func (l *Ledger) Check() error { return checkLedger() }
+
+func checkLedger() error {
 	if stopped := ledgerStop.Load(); stopped != nil {
 		return *stopped
 	}
 	return nil
 }
 
+// admitDispatch is the dispatch point: a reservation admitted here is in
+// flight. A later stop lets those requests finish and settle.
+func admitDispatch(ctx context.Context) error {
+	dispatchMu.Lock()
+	defer dispatchMu.Unlock()
+	if err := checkLedger(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func stopLedger(err error) error {
+	dispatchMu.Lock()
+	defer dispatchMu.Unlock()
 	ledgerStop.CompareAndSwap(nil, &err)
 	return err
 }
@@ -178,7 +203,15 @@ func (l *Ledger) Close() error { return l.file.Close() }
 
 // Complete appends the close row, releasing the run's unused allotment.
 func (l *Ledger) Complete() error {
-	return l.withLock(func() error {
+	return l.CompleteContext(context.Background())
+}
+
+// CompleteContext closes a run without waiting past cancellation for the ledger lock.
+func (l *Ledger) CompleteContext(ctx context.Context) error {
+	return l.withLock(ctx, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		state, _, err := l.replay()
 		if err != nil {
 			return err
@@ -194,12 +227,15 @@ func (l *Ledger) Complete() error {
 	})
 }
 
-func (l *Ledger) reserve(id string, bodyBytes int64) (reservation, error) {
+func (l *Ledger) reserve(ctx context.Context, id string, bodyBytes int64) (reservation, error) {
 	if err := l.Check(); err != nil {
 		return reservation{}, err
 	}
 	r := reservation{ID: id}
-	err := l.withLock(func() error {
+	err := l.withLock(ctx, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := l.Check(); err != nil {
 			return err
 		}
@@ -229,20 +265,20 @@ func (l *Ledger) reserve(id string, bodyBytes int64) (reservation, error) {
 		return l.append(row)
 	})
 	if err != nil {
-		return reservation{}, stopLedger(err)
+		return reservation{}, stopLedgerUnlessCanceled(ctx, err)
 	}
 	return r, nil
 }
 
-func (l *Ledger) settle(r reservation, usage *Usage) error {
+func (l *Ledger) settle(ctx context.Context, r reservation, usage *Usage) error {
 	row := l.newRow("settle")
 	row.ID, row.Attempt, row.Reserved = r.ID, r.Attempt, r.Cost
 	row.Settled = json.RawMessage("null")
 	if in, out, ok := usage.tokens(); ok {
 		row.Settled = json.RawMessage(l.header.cost(in, out).text())
 	}
-	if err := l.withLock(func() error { return l.append(row) }); err != nil {
-		return stopLedger(err)
+	if err := l.withLock(ctx, func() error { return l.append(row) }); err != nil {
+		return stopLedgerUnlessCanceled(ctx, err)
 	}
 	return nil
 }
@@ -289,20 +325,52 @@ func appendLedgerLine(file ledgerAppendFile, line []byte) error {
 	return err
 }
 
-func (l *Ledger) withLock(fn func() error) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if err := lockFile(l.file); err != nil {
-		return fmt.Errorf("%w: lock: %w", ErrLedger, err)
+func stopLedgerUnlessCanceled(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
 	}
-	err := fn()
-	if unlockErr := unlockFile(l.file); unlockErr != nil {
-		err = errors.Join(err, unlockErr)
-	}
+	return stopLedger(err)
+}
+
+func (l *Ledger) withLock(ctx context.Context, fn func() error) error {
+	err := withLedgerLock(ctx, &l.mu, l.file, fn)
 	if err != nil && !errors.Is(err, ErrLedgerStop) && !errors.Is(err, ErrLedger) {
 		err = fmt.Errorf("%w: %w", ErrLedger, err)
 	}
 	return err
+}
+
+func withLedgerLock(ctx context.Context, mu *sync.Mutex, file *os.File, fn func() error) error {
+	var retry *time.Ticker
+	for {
+		// Even after cancellation, an available lock can settle a send
+		// without waiting. Contention always respects the context.
+		if mu.TryLock() {
+			locked, err := tryLockFile(file)
+			if locked {
+				err = fn()
+				if unlockErr := unlockFile(file); unlockErr != nil {
+					err = errors.Join(err, unlockErr)
+				}
+			}
+			mu.Unlock()
+			if locked || err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if retry == nil {
+			retry = time.NewTicker(5 * time.Millisecond)
+			defer retry.Stop()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retry.C:
+		}
+	}
 }
 
 func (l *Ledger) replay() (ledgerState, ledgerHeader, error) {

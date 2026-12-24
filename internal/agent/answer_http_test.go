@@ -265,7 +265,7 @@ func TestAnswerHTTPCardTextsFromModelVisibleTools(t *testing.T) {
 }
 
 func TestAnswerHTTPAlternatives(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	foreign := answerCard("foreign.example:1", "foreign")
 	foreign.Store = "foreign.example"
 	moved := foreign
@@ -282,10 +282,10 @@ func TestAnswerHTTPAlternatives(t *testing.T) {
 			scriptedCall{"detail", "get_product", `{"id":"a"}`},
 		),
 		contentReply("Compare Lamp B [["+lampB+"]] and Lamp C [["+lampC+"]]. Lamp D is excluded. "+
-			"Try Lamp A [[!alt:"+lampA+"]] [["+journeyChunkA+"]]. Another option is a lamp [[!ALT: "+foreign.ProductID+"]]."),
+			"Try Lamp A [[!alt:"+lampA+"]] [["+responseChunkA+"]]. Another option is a lamp [[!ALT: "+foreign.ProductID+"]]."),
 	)
 	got := performAnswerJourney(t, s, `{"input":"Compare Lamp B and Lamp C, excluding Lamp D. What else is close?","domain":"catalog"}`)
-	assertAnswerHydration(t, store, []string{lampB, lampC, lampA, foreign.ProductID}, []string{journeyChunkA})
+	assertAnswerHydration(t, store, []string{lampB, lampC, lampA, foreign.ProductID}, []string{responseChunkA})
 	if got.OutputText != "Compare Lamp B  and Lamp C. Lamp D is excluded. Try Lamp A. Another option is a lamp." {
 		t.Errorf("summary = %q", got.OutputText)
 	}
@@ -293,14 +293,14 @@ func TestAnswerHTTPAlternatives(t *testing.T) {
 		t.Errorf("dropped = %+v", got.Dropped)
 	}
 	if len(got.Alternatives) != 1 || got.Alternatives[0].ProductID != lampA ||
-		!slices.Equal(got.Alternatives[0].PassageIDs, []string{journeyChunkA}) {
+		!slices.Equal(got.Alternatives[0].PassageIDs, []string{responseChunkA}) {
 		t.Errorf("alternatives = %+v", got.Alternatives)
 	}
 	if len(got.Passages) != 1 || len(got.Passages[0].Links) != 1 ||
 		got.Passages[0].Links[0].ProductID != lampA || got.Passages[0].Links[0].Kind != "mention" {
 		t.Errorf("passages = %+v", got.Passages)
 	}
-	if len(got.Products) != 2 || got.Products[0].ID != "b" || got.Products[1].ID != "c" ||
+	if !slices.Equal(answerCardGraphIDs(got.Products), []string{"b", "c"}) ||
 		got.Comparison == nil || !slices.Equal((*got.Comparison).ProductIDs, []string{lampB, lampC}) ||
 		len((*got.Comparison).Rows) != 0 {
 		t.Errorf("products = %+v, comparison = %+v", got.Products, got.Comparison)
@@ -418,7 +418,7 @@ func TestAnswerHTTPRejectsInvalidMaxProducts(t *testing.T) {
 				return false, nil, nil
 			}}
 			s, _ := newAnswerHTTPServer(t, store, 2)
-			body := strings.TrimSuffix(fullResponseInput, "}") + `,"max_products":` + value + "}"
+			body := strings.TrimSuffix(validResponseInput, "}") + `,"max_products":` + value + "}"
 			detail := "max_products must be an integer between 1 and 10"
 			if value == "null" {
 				detail = "/max_products must not be null"
@@ -429,7 +429,7 @@ func TestAnswerHTTPRejectsInvalidMaxProducts(t *testing.T) {
 }
 
 func TestAnswerReview2ReadsEntireBoundedJSONBody(t *testing.T) {
-	padding := strings.Repeat(" ", (1<<20)-len(fullResponseInput))
+	padding := strings.Repeat(" ", (1<<20)-len(validResponseInput))
 	for _, tc := range []struct {
 		name, suffix string
 		chunked      bool
@@ -445,7 +445,7 @@ func TestAnswerReview2ReadsEntireBoundedJSONBody(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2, contentReply("A lamp"))
-			r := httptest.NewRequest(http.MethodPost, responseTestPath, strings.NewReader(fullResponseInput+tc.suffix))
+			r := httptest.NewRequest(http.MethodPost, "/v1/agent/responses", strings.NewReader(validResponseInput+tc.suffix))
 			r.Header.Set("Content-Type", "application/json")
 			if tc.chunked {
 				r.ContentLength = -1
@@ -469,12 +469,21 @@ func (b unreadAnswerBody) Read([]byte) (int, error) {
 
 func TestAnswerReview2_4RejectsOversizedContentLengthBeforeReading(t *testing.T) {
 	s, _ := newAnswerHTTPServer(t, &answerHTTPStore{}, 2)
-	r := httptest.NewRequest(http.MethodPost, responseTestPath, unreadAnswerBody{t: t})
+	r := httptest.NewRequest(http.MethodPost, "/v1/agent/responses", unreadAnswerBody{t: t})
 	r.Header.Set("Content-Type", "application/json")
 	r.ContentLength = responseBodyCap + 1
 	rr := httptest.NewRecorder()
 	s.ResponsesHandler().ServeHTTP(rr, r)
 	expectAnswerHTTP(t, rr, http.StatusRequestEntityTooLarge, "body_too_large", "")
+}
+
+func TestAnswerDisabled501(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := config.Config{}
+		cfg.Agent.Enabled = enabled
+		s := NewServer(cfg, nil, nil)
+		expectAnswerHTTP(t, postResponse(s, "broken json"), 501, "agent_disabled", "")
+	}
 }
 
 func TestAnswerDomainValidation(t *testing.T) {
@@ -621,7 +630,7 @@ func TestAnswerDisabledCombos(t *testing.T) {
 	for _, flags := range [][2]bool{{false, true}, {true, false}} {
 		cfg := config.Config{}
 		cfg.Agent.Enabled, cfg.Agent.AnswerEnabled = flags[0], flags[1]
-		expectAnswerHTTP(t, postResponse(NewServer(cfg, nil, nil), fullResponseInput), 501, "agent_disabled", "")
+		expectAnswerHTTP(t, postResponse(NewServer(cfg, nil, nil), validResponseInput), 501, "agent_disabled", "")
 	}
 }
 
@@ -698,7 +707,7 @@ func TestAnswerDeadlineDuringHydration504(t *testing.T) {
 	t.Run("deadline clock elapsed", func(t *testing.T) {
 		ctx := elapsedAnswerContext{t.Context()}
 		rr := httptest.NewRecorder()
-		writeAnswerReadError(rr, ctx, errors.New("graph fails after the deadline"))
+		writeAnswerFailure(rr, classifyAnswerReadFailure(ctx, errors.New("graph fails after the deadline")))
 		expectAnswerHTTP(t, rr, 504, "agent_timeout", "")
 	})
 	for _, read := range []string{"cards", "documents"} {

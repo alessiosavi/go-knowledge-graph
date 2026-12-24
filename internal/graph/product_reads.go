@@ -102,9 +102,11 @@ type ProductTextFields struct {
 
 // Project the store's domain for page lookup. A missing or unbound store
 // yields a null page_domain.
-const getProductQuery = `
+const getProductMatch = `
 WITH $id AS lookup_id, $store AS lookup_store, $product AS lookup_product_id` + resolveProductID + `
-WHERE p IS NOT NULL AND ` + productLookupSourceMatches + ` AND ($seed_domain = '' OR p.domain = $seed_domain)
+WHERE p IS NOT NULL AND ` + productLookupSourceMatches + ` AND ($seed_domain = '' OR p.domain = $seed_domain)`
+
+const getProductProjection = `
 WITH p, matched_variant.variant_id AS selected_variant,
      EXISTS { MATCH (p)-[:HAS_VARIANT]->(:ProductVariant) } AS has_variants
 OPTIONAL MATCH (s:ProductStore {store:p.store})
@@ -114,6 +116,9 @@ WHERE e.release_id = m.value
 RETURN properties(p) AS product, CASE WHEN s.domain IS NOT NULL THEN s.domain ELSE null END AS page_domain,
        properties(f) AS feature, properties(e) AS edge, selected_variant, has_variants
 ORDER BY f.id, e.source_key`
+
+const getProductQuery = getProductMatch + getProductProjection
+const getScopedProductQuery = getProductMatch + ` AND p.store = $seed_store` + getProductProjection
 
 func resolveProductLookup(lookup ProductLookup) (id, store, productID string, err error) {
 	id, store, productID = lookup.ID, lookup.Store, lookup.ProductID
@@ -150,28 +155,9 @@ func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDe
 	var domain string
 	pages := newProductPageSelection(productPageLimit)
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
-		rows, err := txRows(ctx, tx, getProductQuery, map[string]any{
-			"id": id, "store": store, "product": productID, "seed_domain": lookup.SeedDomain,
-		})
+		out, domain, err = txReadProduct(ctx, tx, id, store, productID, lookup, "")
 		if err != nil {
 			return err
-		}
-		out, err = readProductDetail(rows)
-		if err != nil {
-			return err
-		}
-		if getBool(rows[0], "has_variants") {
-			out.Variants, err = txReadProductVariants(ctx, tx, out.ID)
-			if err != nil {
-				return err
-			}
-		}
-		domain = getString(rows[0], "page_domain")
-		if lookup.WithTexts {
-			out.ProductTextFields, err = txReadProductTexts(ctx, tx, out, lookup.TextKeys)
-			if err != nil {
-				return err
-			}
 		}
 		return txResolveDirectProductPages(ctx, tx, out.ID, domain, out.Link, lookup.Domain, &pages)
 	})
@@ -185,6 +171,33 @@ func (s *Store) GetProduct(ctx context.Context, lookup ProductLookup) (ProductDe
 	}
 	out.PagesMissing = len(out.Pages) == 0 && out.PagesPartial == ""
 	return out, nil
+}
+
+func txReadProduct(ctx context.Context, tx neo4j.ManagedTransaction, id, store, productID string, lookup ProductLookup, seedStore string) (ProductDetail, string, error) {
+	query := getProductQuery
+	params := map[string]any{"id": id, "store": store, "product": productID, "seed_domain": lookup.SeedDomain}
+	if seedStore != "" {
+		query = getScopedProductQuery
+		params["seed_store"] = seedStore
+	}
+	rows, err := txRows(ctx, tx, query, params)
+	if err != nil {
+		return ProductDetail{}, "", err
+	}
+	out, err := readProductDetail(rows)
+	if err != nil {
+		return ProductDetail{}, "", err
+	}
+	if getBool(rows[0], "has_variants") {
+		out.Variants, err = txReadProductVariants(ctx, tx, out.ID)
+		if err != nil {
+			return ProductDetail{}, "", err
+		}
+	}
+	if lookup.WithTexts {
+		out.ProductTextFields, err = txReadProductTexts(ctx, tx, out, lookup.TextKeys)
+	}
+	return out, getString(rows[0], "page_domain"), err
 }
 
 func txReadProductVariants(ctx context.Context, tx neo4j.ManagedTransaction, owner string) ([]ProductVariant, error) {

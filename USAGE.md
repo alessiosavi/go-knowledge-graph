@@ -382,6 +382,16 @@ options:
 - **gkg REST**: `POST /v1/search` (entity + chunk hits), `GET /v1/entities/{id-or-key}`
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
+
+  In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
+  `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
+  such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify
+  their matches after upgrading.
+  See the [Memgraph text search docs](https://memgraph.com/docs/querying/text-search).
+  Single-term phrase prefixes such as `data.name:"quillon"*` also cause errors.
+  Named-field phrase prefix and slop modifiers and large `cardinality`
+  aggregations may return different results. See the [Memgraph 3.15 release notes](https://memgraph.com/docs/release-notes).
+
   By default, entity and traversal reads show typed facts that meet the assert
   floor or that the judge confirmed. Set `include_low_confidence` or check
   **Include low-confidence facts** in the viewer to show all typed facts.
@@ -465,7 +475,8 @@ Prefer `ask` for natural-language questions. Pass `question` and optionally
 timeout. Request `include_evidence: true` to add evidence within a 32 KiB
 budget for `structuredContent`. Clients that previously parsed JSON from
 `content[0].text` must read `structuredContent`. Use `content[0].text` for the
-projected Markdown.
+projected Markdown. With `GKG_AGENT_ASK_VIEW=true`, MCP `ask` uses the same
+agent run as `POST /v1/agent/ask`.
 `truncated: true` means evidence was shortened or omitted. An answer that
 exhausts the budget is returned in full with no evidence.
 Use `search`, `get_entity`, `get_chunks`, and `traverse` for targeted lookups.
@@ -540,8 +551,11 @@ differences** to find specs that vary across products and open **Sources**
 to read cited excerpts. Switch to **Data** to inspect, copy, or download the
 response as JSON.
 Tick **Use in follow-up** on up to ten cards to send them with the next question.
-The panel also sends recent turns from this conversation. **New conversation**
-clears the selections and history, as does changing the domain or mode.
+The panel also sends recent turns. When the server reports `ask_context: true`,
+**Answer (text)** and **Structured answer** share those turns and keep your
+selections when you switch modes. **New conversation**, changing the domain,
+and reloading the page clear the conversation. On older servers, switching
+modes also clears it.
 
 Open **Answer settings** in either mode to enter a **System prompt**
 (up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Text mode also
@@ -611,6 +625,24 @@ projection removes recognized internal citation IDs and markers from prose.
 Caller-requested formats such as JSON or code are best effort. Use
 `POST /v1/agent/responses` for structured output.
 
+Set `GKG_AGENT_ASK_VIEW=true` to use the structured run for HTTP text
+answers and both event-stream routes. The first cited passage from each
+document adds its source as `[Title]`. Titles are omitted in JSON, in code,
+in single-word replies, and when the title is unknown. Tool results follow
+the structured run's size limits. A provider that rejects tool calls
+produces HTTP 502 for JSON or an `error` event after streaming starts.
+Text asks are stateless. When `GET /v1/agent/status` reports `"ask_context": true`,
+send the same `context` object to JSON and streaming asks as to
+`POST /v1/agent/responses`. For example,
+`{"question":"Does it come in blue?","context":{"history":[{"role":"user","text":"I need a desk lamp."}]}}`.
+History accepts six earlier user or assistant turns, up to 1,000 characters
+each and 4 KiB total. Up to ten product IDs can be supplied with a domain
+whose stores match the IDs. History can be supplied without a domain.
+`context: null` is equivalent to omission. With the setting off, non-null
+context returns HTTP 400 (`invalid_request`). Invalid context fields also
+return `invalid_request`. Invalid limits, roles, or product scope return
+`invalid_context`. Both errors are JSON responses before SSE starts.
+
 JSON and streaming asks accept optional `instructions` and
 `instructions_mode` (`append` by default, or `replace`). The instruction limit
 is 32 KiB of UTF-8 or one quarter of the server's context budget, whichever is
@@ -627,7 +659,8 @@ curl -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 **Streaming** extends the same answer with live progress. Send
 `Accept: text/event-stream` to `POST /v1/agent/ask`. JSON is the default
 and wins equal Accept weights. If neither format is acceptable, the server
-returns HTTP 406.
+returns HTTP 406. The former `POST /v1/agent/ask/stream` and
+`POST /v1/agent/answer` routes were removed in favor of negotiated Ask and Responses.
 After preflight, the server flushes an opening SSE comment and then a
 `status` event with `{"label":"Working"}`. It sends `tool` events
 when a read-only call is about to run. On success a single `delta`
@@ -651,9 +684,8 @@ curl -N -s localhost:8080/v1/agent/ask -H 'Content-Type: application/json' \
 ```
 
 `GET /v1/agent/status` reports the capability as
-`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]}}`
-when streaming is enabled and structured answers are disabled. An empty
-`reasoning_efforts` list disables that control.
+`{"enabled":true,"answer":false,"stream":true,"generation":{"top_k":false,"reasoning_efforts":["none","high","max"]},"vocabulary":{"state":"off","domains":[]}}`.
+An empty `reasoning_efforts` list disables that control.
 With `GKG_AGENT_STREAM=false`, SSE requests still receive the same SSE events
 and the panel requests JSON. After a failed stream, submit the question again
 if you want to retry.
@@ -797,9 +829,8 @@ turns and graph reads. An expired deadline returns `504 agent_timeout`.
 ### Agent Responses
 
 `POST /v1/agent/responses` requires `GKG_AGENT_ENABLED=true` and
-`GKG_AGENT_ANSWER_ENABLED=true`. Send a bearer token to gkg directly or use
-Basic authentication through the edge. The backend returns `X-Gkg-Ask-Id`
-on its replies.
+`GKG_AGENT_ANSWER_ENABLED=true`. Use the same bearer or edge Basic login as
+for structured answers. The backend returns `X-Gkg-Ask-Id` on its replies.
 The edge forwards the authenticated login and attests it with
 `GKG_EDGE_ASSERTION_KEY`. Set the same secret on the edge and gkg, separate
 from `GKG_API_KEY`. `make-box-env.sh` generates and preserves it per box.
@@ -843,6 +874,10 @@ to six `history` turns with `role` (`user` or `assistant`) and `text` (up to
 `max_tool_calls` can lower the total executed-tool cap
 (`GKG_AGENT_MAX_TOOL_CALLS`, default 64). The per-turn cap still applies.
 
+The Responses prompt adds reference rules when caller context or stored
+conversation data is present and caller-instruction rules when `instructions`
+is nonempty.
+
 `instructions` takes up to 32 KiB of UTF-8. With `instructions_mode: "append"`
 (the default), gkg adds caller instructions after its prose defaults. With
 `"replace"`, the caller instructions take the place of those defaults, which
@@ -861,9 +896,10 @@ product count can reduce the number of cards. In named comparisons, the agent
 reports when the budget prevented a product lookup and leaves that product
 unmarked. The model places each product marker immediately after the product
 name in prose or in a value. The API removes markers from `output_text` and
-returns cards for eligible marked products. A requested length limit applies
-only to the prose. The budget-final turn uses the evidence gathered so far and
-has no tools.
+returns cards for eligible marked products. When a marker in prose matches
+nothing, a readable name inside it stays and internal tokens go. A requested
+length limit applies only to the prose. The budget-final turn uses the evidence
+gathered so far and has no tools.
 
 `products` always contains an array of slim cards with `product_id` and
 `title`. When caller-supplied `context.product_ids` resolve to a returned
@@ -874,9 +910,8 @@ is always an array. `status` is `completed`, `incomplete` (truncated), or
 The response ID matches `X-Gkg-Ask-Id` and `created_at` is Unix seconds.
 
 Use `"include":["products.details","passages"]` to select extra fields.
-Selected lists can be empty arrays. `comparison` is `null` when there are
-fewer than two products. See the field definitions in the
-[OpenAPI specification](docs/openapi.yaml).
+Selected fields with v1 equivalents use the same format as the structured
+answer route, including empty arrays and explicit nulls.
 
 | Include | Adds |
 | --- | --- |
@@ -884,7 +919,7 @@ fewer than two products. See the field definitions in the
 | `products.features` | `features`, `features_omitted` to each product |
 | `products.texts` | `texts`, `texts_omitted` to each product |
 | `products.passage_ids` | `passage_ids` to each product |
-| `alternatives` | Full cards for products marked as alternatives, in first-citation order |
+| `alternatives` | Full v1 alternative cards |
 | `comparison`, `passages`, `sources` | The corresponding comparison, cited passages, or sources |
 | `as_of`, `dropped`, `trace`, `complete` | The corresponding watermarks, dropped counts, trace, or boolean |
 | `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `steps` (tool-requesting turns), `tool_calls` (executed), `estimated` |
@@ -940,6 +975,11 @@ output limit on answer and final turns. A window of 0 uses the compaction
 ceiling alone. The YAML keys are `agent.compact_tokens` and
 `agent.context_window_tokens`.
 
+A small input ceiling leaves less room for retrieval. In the catalogue test
+with replace instructions, the first request (prompt, catalogue rows and tool
+definitions) is 17,288 bytes, or about 5,763 tokens at the cold estimate. After
+opening one product, the request is 18,024 bytes, or about 6,008 tokens.
+
 If a model turn would exceed the ceiling, the agent stops tool execution and
 tries a final answer with the conversation and the tool rounds that fit.
 When replay prevents even the tools-less final request from fitting, or exceeds
@@ -977,12 +1017,9 @@ Creates that start after the fence proceed normally. Text already emitted
 under `GKG_AGENT_LOG` follows log rotation independently of response storage.
 
 Unknown fields, query parameters, or invalid limits return
-`400 invalid_request`. Invalid context returns `400 invalid_context`.
-Unknown include names return `400 invalid_include`. Missing or invalid
-credentials return `401`. A body over 1 MiB returns `413`. If either agent
-flag is off, the endpoint returns `501 agent_disabled`. Agent, provider,
-hydration or storage failures return `502`. A timeout or cancellation
-returns `504 agent_timeout`.
+`400 invalid_request`, invalid context returns `400 invalid_context`, and
+unknown include names return `400 invalid_include`. Other errors follow the
+structured answer route (`401`, `413`, `501`, `502`, `504`).
 
 #### Conversation backups and restore
 
@@ -1002,6 +1039,38 @@ database at `GKG_AGENT_STATE_PATH`.
 
 Disk snapshots and exports can retain conversations deleted after capture.
 See [the deployment runbook](docs/deploy-aws.md#conversation-state-backup-and-restore).
+
+### Check a staged vocabulary
+
+Run this read-only check before approving a vocabulary file for deployment.
+It uses the configured graph and catalogue search for a domain with exactly one
+bound store.
+
+```bash
+gkg vocabulary check --file /path/to/staged-vocabulary.json --domain DOMAIN
+gkg vocabulary check --file /path/to/staged-vocabulary.json --domain DOMAIN \
+  --replacement-document DOCUMENT_ID --replacement-document ANOTHER_ID
+```
+
+The report prints the SHA-256 of the exact staged bytes, the startup preparation
+status and any disabled terms, and each reading's passage excerpts, record
+verification results, and catalogue hits with their eligibility results. Approve
+the reported digest for deployment only after the check succeeds. If you edit the
+file, check the new bytes before approving them.
+
+For each stale or missing passage, the check lists candidate chunks from ready
+documents with the same source identity in the requested domain. If the original
+document was hard-deleted or the source changed, supply one or more
+`--replacement-document` IDs to use those ready documents instead. Each
+candidate includes its chunk ID, an excerpt of up to 600 characters, and the
+SHA-256 of its full stored text. Update the staged references after reviewing the
+candidates, then rerun the check. Replace any passage marked `size=too_large`
+before approving the digest. The command exits nonzero if a passage exceeds the
+runtime size limit, a term is disabled, an explicit replacement is unavailable
+in the domain, or a read fails.
+
+The cost line reports query-embedding calls and zero chat calls. USD is not
+estimated because the repository has no published query-embedding rate.
 
 ### Judge and agent provider configuration
 
@@ -1028,6 +1097,7 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.max_tokens`, `agent.max_tokens` | `GKG_JUDGE_MAX_TOKENS`, `GKG_AGENT_MAX_TOKENS` | Omitted by default. The agent limit applies to each provider turn. |
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
+| `agent.ask_view` | `GKG_AGENT_ASK_VIEW` | Uses the structured run for HTTP text answers. Defaults to `false`. |
 | `agent.answer_named_products` | `GKG_AGENT_ANSWER_NAMED_PRODUCTS` | Adds title-prefix catalogue candidates to structured answers. Defaults to `false`. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a
@@ -1877,9 +1947,11 @@ Names go only to `--out`. Stdout contains aggregates.
 
 ### Agent request logs
 
-Ask and Responses return `X-Gkg-Ask-Id` when the request reaches the agent
-handler, including errors. Responses also returns the header on bearer
-rejections and uses the same ID in the success payload's `id` field. For SSE, the ID is available in the response
+Ask (`POST /v1/agent/ask`) in JSON or SSE mode and Responses
+(`POST /v1/agent/responses`) return `X-Gkg-Ask-Id` when the request reaches
+the agent handler, including errors. The Responses endpoint
+also returns the header on bearer rejections and uses the same ID in the
+success payload's `id` field. For SSE, the ID is available in the response
 headers before the first event. The server's `http` access record includes
 the same `ask_id` and, for Responses, the attested `caller` or `direct`.
 MCP `ask` generates an ID for its agent logs.
@@ -1889,8 +1961,8 @@ The agent emits structured INFO records with `ask_id`, `route` (`ask`,
 
 | `msg` | Additional fields |
 |---|---|
-| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When `/responses` substitutes a budget notice for an oversized result, the log records that notice. |
-| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `error`, `timeout`, `canceled`, or `client_write_error` when SSE delivery fails to write or flush). |
+| `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When the structured run substitutes a budget notice for an oversized result, the log records that notice. |
+| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `completed`, `error`, `timeout`, `canceled`, or `client_write_error` when a response write or SSE flush fails). HTTP fields are `kind` (`create`, `get`, or `delete`), `http_status` (the committed status, including 200 for errors sent after SSE starts), `failure_class` (the classified failure code or empty), and `delivery` (`json` or `sse`). For MCP, the string fields in this HTTP group are empty and `http_status` is 0. `supplied_history_turns` and `replayed_turns` count caller-supplied and replayed turns, respectively. `history_sha256` hashes the decoded caller-supplied history, when present. `context_product_ids` lists accepted context product IDs. `cards` and `alternatives` list projected product IDs. `dropped_markers` counts dropped markers and `warnings` lists projection warnings. `usage` contains `prompt`, `completion`, and `total` token counts and an `estimated` flag. |
 
 `response_cap` marks calls refused after the Responses request reaches its
 total tool-call limit. They count in the logs and are omitted from the
@@ -1927,6 +1999,72 @@ requests have execution and transcript budgets, and full arguments are
 logged even for refused calls. Argument sizes and JSON escaping can
 increase the bytes per ask beyond these fixtures. To reproduce the sizing,
 run `memcap 4G -- go test ./internal/obs -run '^TestAgentAskLogFixtureSizes$' -count=1 -v`.
+
+#### Persistent ask logs on systemd hosts
+
+On a host running a revision with mode-file support and Docker Compose
+2.24.4 or newer, set up persistent journald once. The two arguments set
+the host journal disk limit and the number of messages allowed in a
+30-second burst. Publish the mode after the setup command succeeds.
+
+```sh
+sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
+  printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
+  sudo make -C /opt/gkg up
+```
+
+On AWS, a redeploy also applies the new mode. Compose recreates `gkg` and sends
+its logs to the host journal with `CONTAINER_TAG=gkg`. If journal setup is
+incomplete, startup continues and warns that logs go to the volatile journal
+until you run `deploy/aws/box/journald.sh` successfully.
+
+The mode file accepts the single word `journald` or `json-file`.
+An absent file selects Docker's file rotation. To return to file rotation,
+write `json-file` to the mode file. Apply a mode change with `make up` or a
+redeploy. `make restart` retains the existing container's logging driver.
+
+The host drop-in configures persistent storage with a 30-day ceiling.
+Disk pressure can shorten the retention window. Rerun the setup command
+with new arguments to change the host limits. It prints the oldest retained `gkg`
+timestamp when entries exist. The journal retains the text included by the
+selected agent log mode, and deleting a conversation leaves those entries in
+the journal until retention removes them.
+
+#### J2 Look up an ask
+
+On the box, set `since` and `until` to a window accepted by `journalctl`, and
+set `ask_id` to the `X-Gkg-Ask-Id` header value. Set `ask_id` to an empty
+string to list summaries in the window. Run with journal read access and
+`jq` installed, using Bash.
+
+```sh
+set -o pipefail
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -R --arg ask_id "$ask_id" '
+    fromjson? // empty | objects
+    | select(.msg == "agent ask" and ($ask_id == "" or .ask_id == $ask_id))'
+```
+
+#### J3 Count outcomes, warnings, and zero-card answers
+
+Run in Bash on each box with the same `since` and `until` window. The day comes from
+each summary's logged timestamp. Counts use create summaries, and zero-card
+answers include answered and truncated outcomes with an empty card list.
+
+```sh
+set -o pipefail
+sudo journalctl CONTAINER_TAG=gkg --since "$since" --until "$until" --no-pager -o cat |
+  jq -Rn '
+    def counts: group_by(.) | map({key: .[0], value: length}) | from_entries;
+    [inputs | fromjson? // empty | objects | select(.msg == "agent ask" and .kind == "create")
+      | {day: .time[:10], outcome, warnings: (.warnings // []),
+         zero_cards: ((.outcome == "answered" or .outcome == "truncated") and (.cards // []) == [])}]
+    | group_by(.day)
+    | map({day: .[0].day,
+           outcomes: (map(.outcome) | counts),
+           warnings: (map(.warnings[]) | counts),
+           zero_card_answers: (map(select(.zero_cards)) | length)})'
+```
 
 ### Domain-scoped reads
 
@@ -2144,6 +2282,10 @@ for smoke, probe or warm-up runs.
 
 Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`.
+With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
+binds its view, prompts and tool limit in the output settings hash. A reply
+without an answer is recorded with `error_class` `no_answer` or
+`final_turn_failed`, and a failed read of the domain's shops fails the row.
 The question can also set a `domain` and override `reasoning_effort` with a value
 the configured agent supports. Use
 `--only id1,id2` to select questions. Omit it to select every question.
@@ -2157,6 +2299,37 @@ attempts and are skipped on resume. Exit `0` means all selected attempts are
 recorded. Exit `2` means a refusal or a permanent failure. Exit `4` means the
 ledger stopped the run. A stop before the next request leaves that ID pending.
 
+For paid runs, pass `--stop-file PATH` to stop at the first provider rate limit
+from the model or query embeddings, including limits reported inside JSON or
+streamed replies. Exit `5` means the run hit a rate limit or the stop file
+already exists. The marker records the affected question, provider call type
+and any `Retry-After` value. After reviewing the marker and waiting for the
+provider to recover, remove it and rerun with the original arguments. Finished
+rows are kept and the interrupted question or turn is retried. Set a model
+output token limit at or below the LLM ledger's `output_ceiling_tokens`.
+An explicitly empty `--stop-file` exits with code 2. A stop path that names
+the output, the LLM ledger or the embedding ledger also exits with code 2,
+including when the paths are linked.
+
+Pass `--embed-ledger PATH`, `--embed-cap USD` and `--embed-price USD` together
+to meter query embeddings. Start with an existing empty file with mode
+`0600`, then reuse it across runs that share the cap. The price is in USD per
+million estimated tokens, using one token per UTF-8 byte as the upper bound.
+Each query reserves its cost before sending and records the result afterward.
+Earlier reservations, including unsettled ones, count against the cumulative
+cap. Exceeding the cap exits `4`. A missing or damaged embedding ledger exits
+`2`, as does a stop file whose folder does not exist. Either safeguard adds
+`embed_calls` and `embed_errors` to answer rows and loads the product link
+index before the first question, as `gkg serve` does.
+
+```sh
+gkg eval-agent --questions A.jsonl --out answers-paid.jsonl \
+  --arm DS --manifest "$MANIFEST_SHA" --ledger ledger-DS.jsonl \
+  --ledger-genesis "$LEDGER_GENESIS_SHA" --run-id fixture-paid --allotment 2.5 \
+  --stop-file eval-stop.json --embed-ledger query-embeddings.jsonl \
+  --embed-cap 0.25 --embed-price 0.10
+```
+
 `--route responses` runs the production structured handler
 (`POST /v1/agent/responses`) in process. It requires both
 `GKG_AGENT_ENABLED` and `GKG_AGENT_ANSWER_ENABLED` and a `--snapshot` ID.
@@ -2166,9 +2339,22 @@ uses exact scope. Use `input` for the frozen question and put overrides in
 `generation`. The evaluator removes the row `id` and forwards the remaining
 request fields for handler validation.
 For example, `{"id":"manual-17","input":"Which lamp fits?","domain":"catalog","include":["usage"]}`
-is a Responses eval row. The former `--route answer` option was retired on
-2026-12-11. Use a fresh output file and run ID for structured evals from
-before the cutover.
+is a Responses eval row.
+
+A conversation row can include a `routes` array with one `ask` or
+`responses` entry for each item in `turns`. This requires
+`--route responses` and `GKG_AGENT_ASK_VIEW=true`. With no `routes`,
+the invocation route applies to every turn.
+
+```json
+{"id":"fixture","domain":"sample","turns":["What fits?","Any options?","Summarize."],"routes":["ask","responses","ask"]}
+```
+
+Text turns send the bounded history to `POST /v1/agent/ask`. The text
+answer becomes the next assistant entry, and any product IDs in the
+frozen context are sent on each turn. Output records identify the route
+used for each turn. Resume checks the saved route and history against
+the frozen conversation, including its route sequence in the settings hash.
 
 For an answer A/B, use the same provider arm and settings across the two
 retrieval arms. Select the ledger provider with `--provider-arm DS|GM` and
@@ -2200,10 +2386,204 @@ body that was received. The provider ledger still accounts for usage.
 
 Answer resume checks the snapshot, arm, model, route, ledger manifest and
 settings hash. The settings hash covers the selected request bodies, model and
-prompt configuration, scope, valid-row manifest and leg overrides. Existing
-ask runs can continue in their original format without `--snapshot`.
+prompt configuration, scope, valid-row manifest and leg overrides. With the ask view disabled,
+existing ask runs can continue in their original format without `--snapshot`.
 The version 2 settings projection requires fresh output files and run IDs
 for older snapshot-bound runs.
+
+### Run a frozen answer gate on the box
+
+Stage a v1 manifest and its pinned files under `/var/lib/gkg-gate/<domain>/`.
+Use an operator-private directory. Stage the target Compose env file and
+the candidate commit in the box checkout. Both images need `gkg eval-agent`
+with Responses and `--history-profile`. Each manifest set can select
+`"history_profile": "webui"` or `"history_profile": "commerce"`. The
+default is `commerce`. Use a scorer built from main.
+
+Pause scheduled and manual writes for the whole run, including any
+interruption. Fence document ingestion, reprocessing, repairs and deletes,
+and product imports, pushes, wipes and release activation. Let active jobs
+drain before starting. Take the box operations lock to exclude deploys.
+The runner probes the live loopback service at start, when resuming
+evaluations, and at the end of a live run.
+It records document counts and store release watermarks. The document
+endpoint caps each listing at 1,000, so the write fence remains necessary.
+
+Have the owner approve the run cap, target env and a non-secret budget file
+containing `base` and `candidate` objects. Each object supplies
+`model`, `price_in_per_mtok`, `price_out_per_mtok`, `max_prompt_tokens`,
+`output_ceiling_tokens`, `ceiling_source` and `embedding_usd`. Prices are
+USD per million tokens, and `embedding_usd` is the estimate to reserve for
+query embeddings for one invocation. Supply the actual model's prices and
+ceilings. Each arm gets half the cap. An unclosed allotment counts as
+committed when deciding whether a new invocation can start.
+
+```sh
+flock /run/gkg-ops.lock /opt/gkg/deploy/aws/box/gate-run.sh \
+  --candidate "$CANDIDATE_SHA" --candidate-env "$TARGET_ENV" \
+  --manifest "$MANIFEST" --budget "$BUDGET" --cap "$APPROVED_CAP" \
+  --scorer "$SCORER"
+```
+
+By default the runner chooses a fresh run ID and prints it before probing.
+For an approved cap above
+$4.00, choose a new ID with `--run-id` and have the owner stage
+`/var/lib/gkg-gate/overrides/cap-<run-id>.txt` before launch. The runner
+builds `gkg-gate:<sha>` and launches base then candidate on the live
+Compose network for each set and repeat. If the deployment uses the light
+file or an extra Compose file, supply the same `LIGHT` and `COMPOSE_EXTRA`
+values. The runner selects the journald file using the box logging mode.
+
+Optionally pass `--vocabulary "$VOCABULARY"`. The runner stages the file by
+SHA-256 and mounts it read-only at `<vocabulary-dir>/<domain>.json` in the
+candidate container. An unset `GKG_VOCABULARY_DIR` uses the gkg default
+`/etc/gkg/data/vocabulary`. An explicitly empty value refuses a run with
+staged vocabulary. A non-empty value sets the mount directory. The
+candidate keeps the directory value from the rendered Compose environment.
+Check the SHA-256 of the installed file against the PASS report before
+restarting a deployment that uses it.
+
+Private run artifacts live under `/var/lib/gkg-gate/runs/<run-id>/`. After
+an interruption, keep the write fence and repeat the command with the
+same inputs and `--resume <run-id>` in place of any `--run-id`. A
+relaunch uses the same invocation ID, keeps the complete output prefix
+and records discarded trailing bytes. Setup can rebuild the candidate
+image before the first launch. If the run stopped or finalized before
+publication, `--resume` can publish its report without launching another
+invocation. A saved terminal stop can publish `INCOMPLETE` from recorded
+evidence alone. The runner checks both arms' read-only config source trees
+when resuming evaluations and before launches. Each saved exit status binds the
+byte length and SHA-256 of the arm ledger prefix and retains its allotment.
+Receipts carry the same prefix. A saved exit from an older runner can use
+its receipt as evidence if the receipt pins the ledger prefix. A missing
+checkpoint and a missing or unpinned receipt require a fresh authorized
+run. An attempt that exits without its own ledger allotment, for example
+when eval-agent fails before opening the ledger, ends the run as
+`INCOMPLETE` (`attempt_ledger_missing`) without a retry. A changed config
+tree, missing successful ledger close, rolled-back prefix, ledger stop,
+ambiguous interruption or exhausted retry budget also ends the run as
+`INCOMPLETE`.
+After the run ends, read both reports under
+`/var/lib/gkg-gate/reports/<run-id>/`. Use the offline commands below for
+labelling and re-scoring. The deploy procedure requires a `PASS` report
+for the candidate SHA and rendered target configuration.
+
+From the candidate checkout at the deploy path, run this Bash command
+with the same target env, Compose project, logging mode and optional Make
+settings as `make up` or `make up-cached`. Compare the first field with
+`meta.candidate.rendered_config_sha256` in `report.json`.
+
+```bash
+set -o pipefail
+make --no-print-directory -f Makefile -f - gate-compose-config \
+  "ENV_FILE=$TARGET_ENV" "PROJECT=$COMPOSE_PROJECT" "LIGHT=${LIGHT:-0}" \
+  "COMPOSE_EXTRA=${COMPOSE_EXTRA:-}" "LOGGING_MODE_FILE=${LOGGING_MODE_FILE:-/opt/gkg/logging.mode}" \
+  <<'MAKE' | jq -ceS '.services.gkg | objects' | sha256sum
+gate-compose-config:
+	@$(COMPOSE) config --format json
+MAKE
+```
+
+The digest covers the sorted JSON for the rendered `gkg` service.
+`bindings.config_bind_sha256` in `run.json` and `config_bind_sha256` in
+each receipt identify the read-only config trees used for that arm.
+
+### Score a frozen answer gate offline
+
+```sh
+gkg eval-gate score --manifest manifest.json --run run-dir --out first-report-dir
+gkg eval-gate labels export --manifest manifest.json --run run-dir > judge-inputs.jsonl
+gkg eval-gate labels import --manifest manifest.json --run run-dir resolved-votes.jsonl
+gkg eval-gate score --manifest manifest.json --run run-dir --out labeled-report-dir
+gkg eval-gate import --panel archived-panel.json --out calibration-report
+```
+
+Each `score` invocation requires a new or empty `--out` directory. The
+scorer atomically publishes `report.md` followed by `report.json`. The
+deploy procedure requires exit 0 from that invocation and reads only
+`report.json` in that invocation's `--out` directory. Deploy requires its
+status to be `PASS`.
+`INCOMPLETE` covers invalid or missing run evidence. `NEEDS-LABELS` means
+the operator can supply verdicts and score the same run again.
+
+A v1 manifest declares a domain, kind (`regression` or `promotion`), a
+`normal` control set and any other fixed sets. Each set has a unique name,
+a question JSONL file with unique `id` values and `include: ["all"]` for
+Responses, and a repeat count that defaults to 3. A promotion manifest
+requires an absolute gold row or rubric for a question in the frozen
+matrix. Each question and completed response carries the manifest's
+`domain`. Paths are relative to the manifest. `files` binds the SHA-256 of
+every question, gold and rubric file.
+Set `thresholds.t1`, `thresholds.t2` and `thresholds.floor`. Set `labels`
+to a separate JSONL path outside `files`. A missing labels file starts an
+empty revision. A gold row can set `min_distinct_eligible` and freeze
+`eligible_product_ids`. Only distinct IDs in the published products
+array count. Citation groups match response markers resolved to passages
+published on that turn. Use passage chunk IDs in each group. Record-only
+citation groups require migration to Spec C.
+
+The run directory holds `run.json`, `receipts/<invocation_id>.json` and
+`outputs/<invocation_id>.jsonl`. For the gate, the runner passes each set
+file's SHA-256 (its digest in the manifest `files`) to `gkg eval-agent
+--manifest`, not the retrieval manifest ID, and uses the run ID as the
+snapshot ID: every output row's `manifest` must equal that set digest and
+its `snapshot_id` the receipt's `run_id`. In version 1, `run.json` records the base
+and candidate SHAs, cap, finalization and start/resume/end probes.
+Each probe includes the in-flight document count and complete watermarks
+with `watermarks.domain` matching the manifest. Use explicit nulls for
+unavailable `active_release_id`, `release_id`,
+`pushed_at` and `materialized_activation_seq`. Write `variant_count: 0`
+when the store listing omits a zero count. When the run pins vocabulary
+under `vocabulary[domain]`, every candidate receipt carries that
+`vocabulary_sha256`. Repeat numbers start at 1. Each arm, set and repeat
+needs receipts numbered consecutively from 1 through one terminal
+successful attempt within the inclusive start and end probe timestamps.
+A failed attempt with written rows or an output artifact requires
+`output_sha256`. The output must match that hash, and each completed
+response must match the manifest domain. A ledger stop (exit 4) on any
+attempt makes the run `INCOMPLETE`.
+Settled spend from all attempts, including failures, must stay within half
+of `cap_usd` for each arm and within `cap_usd` for the whole run. The report
+lists failed attempts separately and binds settings hashes per arm and set.
+The receipt-set digest includes each receipt's exact `settled_usd` number
+as recorded.
+
+Judge input is private JSONL with opaque item IDs. Judges provide a verdict
+for each item. Resolve disagreements before import and record one JSONL
+row per item with `id`, `verdict`, `by` and `at`. Use
+`right|wrong|unsure` for products and `pass|fail|unsure` for rubrics.
+Import with `--manifest` and `--run` to resolve these IDs and merge the
+labels into the manifest's label revision. For resolved card and rubric
+keys already in label format, `labels import FILE` validates and emits
+canonical JSONL. Add `--manifest M` to merge that format into the revision.
+Keep the manifest, run, blind exports and label revisions private.
+
+A calibration panel is version 1 JSON with `provenance` (`source`,
+`base_sha`, `candidate_sha`), the same `thresholds`, and `base` and
+`candidate` arrays. Each entry supplies `set`, `repeat` and pre-decoded
+`rows`. Each row includes `id`, `arm`, boolean `error` and its decoded
+`response`. Supply `labels`, `gold` and `rubrics` as arrays of the
+corresponding JSONL records. The report freezes the panel hash and
+row/repeat mapping and lists rule outcomes under `CALIBRATION`.
+
+### Replay frozen product and entity rankings offline
+
+Run `gkg eval-retrieval names FILE.jsonl`. Each row records a pair of rankings
+at the same serving cutoff. Use separate slices for query variants and cutoffs.
+For example,
+
+```json
+{"snapshot":"catalog-v1","id":"q1","kind":"product","slice":"typo-auto3","name":"Lumina","gold":["p1"],"baseline":["p2"],"candidate":["p1","p2"],"cited":["p1"],"latency_us":{"lookup":124}}
+```
+
+Include development rows with `split: "dev"`, supplying their names and gold IDs.
+The scorer rejects overlap with evaluation rows in either order. Use `entity`
+for entity IDs and an empty gold array for fully judged negatives. Keep
+partially labelled logs separate. The CLI reports Hit@1/3/10, MRR and binary
+nDCG@10 over positives, counts of displaced and recovered IDs, new results on
+previously empty negatives, citations outside gold and per-stage latency
+percentiles in microseconds. Cutoffs beyond the supplied list measure only
+returned results. Keep private ranking files outside Git.
 
 ## Product feature observations
 
@@ -2289,7 +2669,7 @@ gkg products unbind example.test
 
 `products import` takes a complete A1 JSONL snapshot for one bound store and
 the active release. Memgraph's `--query-execution-timeout-sec` must be 0
-(unlimited) or at least 300 seconds. The pinned Memgraph 3.14.0 image defaults
+(unlimited) or at least 300 seconds. The pinned Memgraph 3.15.0 image defaults
 to 600 seconds. The CLI checks the input before writing and replaces all
 products, variants, feature edges, the text projection and the snapshot watermark in
 one transaction. A rejected row refuses the whole snapshot. Limits are

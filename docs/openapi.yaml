@@ -1281,7 +1281,14 @@ paths:
                 data: {"answer":"Ada","answer_html":"<p>Ada</p>\n","evidence":[],"steps":1}
 
         "400":
-          description: Malformed JSON or unrecognized generation field (invalid_json) or invalid question, domain, generation setting or caller instructions (invalid_request).
+          description: &askBadRequest >-
+            Malformed JSON or an unrecognized generation field returns invalid_json.
+            Invalid question, domain, generation settings, instructions, or context fields
+            return invalid_request. Non-null context also returns invalid_request when
+            ask_context is unavailable. Violations of context limits, invalid history roles,
+            missing turn text, and product IDs outside the domain or supplied without a
+            domain return invalid_context.
+            Errors are JSON before SSE starts.
           headers:
             X-Gkg-Ask-Id:
               $ref: "#/components/headers/AskId"
@@ -1346,8 +1353,8 @@ paths:
         response when state is enabled.
         Long replays are summarized before the answer. A stored continuation
         that compacts its replay carries a checkpoint for its own branch.
-        Requires GKG_AGENT_ENABLED and GKG_AGENT_ANSWER_ENABLED. Uses bearer
-        authentication, a 1 MiB request limit and the configured agent deadline.
+        Requires GKG_AGENT_ENABLED and GKG_AGENT_ANSWER_ENABLED. Uses the same
+        bearer policy as Ask, with a 1 MiB request limit and an agent deadline.
         Every reply from gkg carries X-Gkg-Ask-Id. For a successful HTTP request
         that ID is also in the response body. The edge authenticates by Basic
         login. gkg accepts the edge's caller attestation when GKG_EDGE_ASSERTION_KEY
@@ -2824,6 +2831,18 @@ components:
           description: >-
             Append adds caller instructions after gkg's prose defaults. Replace uses caller instructions
             in place of those defaults. Both modes keep fixed read-only, scope, tool, evidence and citation rules.
+        context:
+          description: >-
+            Optional reference data for a stateless text answer when GET /v1/agent/status
+            reports ask_context. Null is equivalent to omission. History can be supplied
+            without a domain. Non-empty product_ids require a domain and store prefixes
+            bound to it. Text asks store nothing, so each request carries every earlier
+            turn it needs.
+          anyOf:
+            - $ref: "#/components/schemas/AgentResponseRequest/properties/context"
+            - type: object
+              nullable: true
+              enum: [null]
         generation:
           $ref: "#/components/schemas/AgentGeneration"
     AgentGeneration:
@@ -2940,7 +2959,7 @@ components:
         status: { type: string, enum: [completed, incomplete, failed] }
         domain: { type: string }
         conversation_id: { type: string, pattern: '^conv_[0-9a-f]{24}$', description: Stable ID for the conversation across continuations. }
-        output_text: { type: string, description: Unverified model text with citation markers removed. May be empty. }
+        output_text: { type: string, description: "Unverified model text with citation markers removed. In prose, a citation group that matches nothing keeps its readable name and loses its internal tokens. JSON replies and replies that hold nothing else keep such a group. May be empty." }
         products:
           type: array
           maxItems: 10
@@ -3215,11 +3234,47 @@ components:
           items: { type: string }
     AgentStatus:
       type: object
-      required: [enabled, answer, stream, generation]
+      required: [enabled, answer, stream, generation, vocabulary]
       properties:
         enabled: { type: boolean }
         answer: { type: boolean, description: Both the agent and structured answers are enabled. }
         stream: { type: boolean }
+        ask_context:
+          type: boolean
+          enum: [true]
+          description: Present when both the agent and GKG_AGENT_ASK_VIEW are enabled.
+        vocabulary:
+          type: object
+          required: [state, domains]
+          properties:
+            state:
+              type: string
+              enum: ['on', 'off', error]
+              description: On when any domain has active terms. With no active domains, error indicates a file, binding, or evidence read error and off indicates a dormant vocabulary.
+            domains:
+              type: array
+              items:
+                type: object
+                required: [domain, state, digest, disabled]
+                properties:
+                  domain: { type: string }
+                  state: { type: string, enum: ['on', 'off', error] }
+                  reason:
+                    type: string
+                    enum: [binding_changed]
+                    description: The original single-store binding no longer held after startup evidence checks, so the domain has no active terms.
+                  digest: { type: string, description: Lowercase SHA-256 of the file bytes. Empty when the file could not be read. }
+                  disabled:
+                    type: array
+                    items:
+                      type: object
+                      required: [term, reason]
+                      properties:
+                        term: { type: string }
+                        reason:
+                          type: string
+                          enum: [stale_passage, missing_passage, record_mismatch, evidence_read_error]
+                          description: An evidence_read_error indicates a failed or timed-out startup evidence read. The term stays disabled until restart.
         generation:
           type: object
           required: [top_k, reasoning_efforts]

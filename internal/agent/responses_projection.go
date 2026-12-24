@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
 var responseIncludeFields = []string{
@@ -87,6 +89,49 @@ type responseResult struct {
 	Complete     *bool              `json:"complete,omitempty"`
 }
 
+func (t *termTurn) projectionSeen(seen *seenIndex) *seenIndex {
+	current := *seen
+	current.excerpts = make(map[string][]Excerpt, len(t.passages.Chunks))
+	for _, passage := range t.passages.Chunks {
+		current.addExcerpt(passage.ID, Excerpt{Tool: "get_chunks", Text: passage.Text})
+	}
+	return &current
+}
+
+func (t *termTurn) prepareMarks(marks *markResult) {
+	marks.filterProducts(func(id string) bool {
+		return t.outcome == vocabulary.Resolved && t.opened(id)
+	})
+	if t.outcome == vocabulary.Ask {
+		// Include verified context for every reading, independent of the
+		// markers the model chose to put in its clarification.
+		marks.Chunks = nil
+		for _, passage := range t.passages.Chunks {
+			marks.Chunks = append(marks.Chunks, passage.ID)
+		}
+	}
+}
+
+func (t *termTurn) restrictPassageDocuments(docs map[string]graph.ChunkDocument) {
+	for _, passage := range t.passages.Chunks {
+		if doc, ok := docs[passage.ID]; ok && doc.DocumentID != passage.DocID {
+			delete(docs, passage.ID)
+		}
+	}
+}
+
+func (m *markResult) filterProducts(keep func(string) bool) {
+	drop := func(id string) bool {
+		if keep(id) {
+			return false
+		}
+		m.NotReturned++
+		return true
+	}
+	m.Products = slices.DeleteFunc(m.Products, drop)
+	m.Alternatives = slices.DeleteFunc(m.Alternatives, drop)
+}
+
 func responseStatus(answer answerData) string {
 	if answer.Complete {
 		return "completed"
@@ -96,6 +141,58 @@ func responseStatus(answer answerData) string {
 	}
 	return "failed"
 }
+
+func logAnswerProjection(log *obs.AgentAskLog, answer answerData, includeAlternatives bool) {
+	if !log.Enabled() {
+		return
+	}
+	ids := func(cards []answerCardData) []string {
+		out := make([]string, 0, len(cards))
+		for _, card := range cards {
+			out = append(out, card.ProductID)
+		}
+		return out
+	}
+	var alternatives []string
+	if includeAlternatives {
+		alternatives = ids(answer.Alternatives)
+	}
+	log.Projection(ids(answer.Products), alternatives, answer.Dropped.markerCount(), answer.Warnings)
+}
+
+func logStoredResponseProjection(log *obs.AgentAskLog, rendered json.RawMessage, includeAlternatives bool) {
+	if !log.Enabled() {
+		return
+	}
+	// Read the full stored projection so the log has the marker count even
+	// when the client did not request the optional dropped field.
+	type card struct {
+		ProductID string `json:"product_id"`
+	}
+	var metadata struct {
+		Products     []card        `json:"products"`
+		Alternatives []card        `json:"alternatives"`
+		Dropped      answerDropped `json:"dropped"`
+		Warnings     []string      `json:"warnings"`
+	}
+	if err := json.Unmarshal(rendered, &metadata); err != nil {
+		return
+	}
+	ids := func(cards []card) []string {
+		out := make([]string, 0, len(cards))
+		for _, card := range cards {
+			out = append(out, card.ProductID)
+		}
+		return out
+	}
+	var alternatives []string
+	if includeAlternatives {
+		alternatives = ids(metadata.Alternatives)
+	}
+	log.Projection(ids(metadata.Products), alternatives, metadata.Dropped.markerCount(), metadata.Warnings)
+}
+
+func (d answerDropped) markerCount() int { return d.NotReturned + d.NotFound }
 
 func projectResponse(answer answerData, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
 	out := responseResult{

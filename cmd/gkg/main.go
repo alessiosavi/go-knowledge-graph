@@ -79,6 +79,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runEvalSample(args[1:], stdout, stderr)
 	case "agent-state":
 		return runAgentState(args[1:], stdout, stderr)
+	case "eval-gate":
+		return runEvalGate(args[1:], stdout, stderr)
 	case "eval-agent":
 		return runEvalAgent(args[1:], stderr)
 	case "eval-settings":
@@ -91,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runProducts(args[1:], stdout, stderr)
 	case "domain":
 		return runDomain(args[1:], stdout, stderr)
+	case "vocabulary":
+		return runVocabulary(args[1:], stdout, stderr)
 	case "judge":
 		return runJudge(args[1:], stdout, stderr)
 	case "quality":
@@ -383,46 +387,12 @@ func seedDedupIndex(ix *dedup.Index, fps []graph.ChunkFP) {
 	}
 }
 
-// allowedFurlsModels is the embeddings service's model allowlist: anything
-// else 400s every call, so a non-allowlisted model fails at startup.
-var allowedFurlsModels = map[string]bool{"gemini-embedding-2": true}
-
-// validateFurl rejects a missing or non-http(s) Function URL, naming the
-// environment variable to fix (the raw value is never echoed: the URL is a
-// capability).
-func validateFurl(name, raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("embedder furls: %s must be a valid http(s) URL", name)
-	}
-	return nil
-}
-
 // embedderFromConfig builds the embedding provider the configuration
 // selects: the OpenAI-compatible default, or the asymmetric furls client
 // after validating its env-provided URLs, shared secret and model. Every
 // validation error names the environment variable to fix.
 func embedderFromConfig(cfg config.Config) (embed.Provider, error) {
-	switch cfg.Embedder.Provider {
-	case "", "openai":
-		return embed.NewOpenAI(cfg), nil
-	case "furls":
-		if err := validateFurl("EMBED_PRODUCT_FURL", cfg.Embedder.ProductFURL); err != nil {
-			return nil, err
-		}
-		if err := validateFurl("EMBED_QUERY_FURL", cfg.Embedder.QueryFURL); err != nil {
-			return nil, err
-		}
-		if cfg.Embedder.APIKey == "" {
-			return nil, errors.New("embedder furls: EMBED_API_KEY must be set (keep it in .env; never commit it)")
-		}
-		if m := cfg.Embedder.Model; m != "" && !allowedFurlsModels[m] {
-			return nil, fmt.Errorf("embedder furls: GKG_EMBEDDER_MODEL %q is not allowed by the embeddings service (allowed: gemini-embedding-2)", m)
-		}
-		return embed.NewFurls(cfg), nil
-	default:
-		return nil, fmt.Errorf("embedder: unknown provider %q (want openai or furls)", cfg.Embedder.Provider)
-	}
+	return embed.FromConfigWithQueryTransport(cfg, nil)
 }
 
 // converterFromConfig builds the optional high-quality document converter:
@@ -601,7 +571,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	defer startChunkVectorWorker(ctx, chunkWorker)()
 
-	rest := newAPIServer(state, cfg, st, pipe, emb, metrics)
+	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
+	rest := newAPIServer(state, cfg, st, pipe, emb, metrics, vocab)
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,
 		Handler:           rest.Handler(),
@@ -661,10 +632,13 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 // newAPIServer is the HTTP wiring used by serve and the OpenAPI drift guard.
 // Keeping every extra mount here lets the guard inspect the real route table
 // without opening Memgraph or starting the ingestion workers.
-func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics) *api.Server {
+func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *graph.Store, pipe api.Submitter, emb search.QueryEmbedder, metrics *obs.Metrics, vocabulary ...agent.VocabularyStartup) *api.Server {
 	rest := api.NewServer(cfg, st, pipe)
 	mcpSrv := mcpserver.NewServer(cfg, st, pipe)
 	agentSrv := agent.NewServer(cfg, st, emb)
+	if len(vocabulary) != 0 {
+		agentSrv.SetVocabulary(vocabulary[0])
+	}
 	agentSrv.SetConversationStore(state)
 	rest.SetEmbedder(emb)
 	mcpSrv.SetEmbedder(emb)
@@ -920,6 +894,7 @@ commands:
       replay stored chunks with the sidecar and optionally export exact judge payloads
   eval-sample -domain SLUG -out FILE [-docs N -seed S]  export done documents and stored chunks read-only
   eval-sample -from FILE.jsonl -domain SLUG -out FILE   build a replay sample from external text
+  eval-gate   score a saved answer gate run or manage its offline labels
   eval-agent  run frozen questions through the metered ask or answer agent
   agent-state purge --user KEY | --conversation ID  re-apply SQLite conversation deletions
   agent-state backup --out FILE  export a SQLite conversation database
@@ -939,8 +914,10 @@ commands:
       scan done documents for active catalogue identifiers
   products delete-store S
   products unbind S
-  eval-retrieval [validate|compare]  validate gold, measure retrieval, or compare arms
+  eval-retrieval [validate|compare|names]  validate gold, measure retrieval, or compare arms
   domain    list, inspect, evaluate and administer domains through serve
+  vocabulary check --file F --domain D [--replacement-document ID]...
+      verify staged vocabulary evidence and preview catalogue results read-only
   judge     backfill or audit facts, evaluate judge v2, or run the paired judge eval
   quality   report read-only graph quality metrics and optional private hygiene samples
   fold rebuild [-exceptions FILE | -clear-exceptions]  rebuild advisory entity folds

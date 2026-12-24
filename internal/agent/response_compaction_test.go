@@ -289,8 +289,9 @@ func TestResponsesCompactionRechecksFullRequest(t *testing.T) {
 	store := conversation.NewMemory(conversation.MemoryOptions{})
 	s.SetConversationStore(store)
 	root := seedCompactionReplay(t, store, conversation.Turn{Input: "Question", Output: strings.Repeat("Long history. ", 2100)})
-	in := responsePromptInput{input: "Find lamps", maxProducts: s.cfg.Agent.AnswerProductLimit(), callLimit: s.cfg.Agent.ToolCallLimit()}
-	prompt := buildResponsePrompts(ensureAnswerScope(t.Context(), answerTestDomain), s.cfg, in, strings.Repeat("0", 16))
+	// A non-empty instruction enables the caller layer in the measured request.
+	in := responsePromptInput{input: "Find lamps", instructions: " ", maxProducts: s.cfg.Agent.AnswerProductLimit(), callLimit: s.cfg.Agent.ToolCallLimit()}
+	prompt := buildResponsePrompts(ensureAnswerScope(t.Context(), answerTestDomain), s.cfg, in)
 	prompt.messages[0].Content = prompt.finalSystem
 	wire, err := marshalChatRequest(s.chatRequest(nil, prompt.messages))
 	if err != nil {
@@ -298,7 +299,7 @@ func TestResponsesCompactionRechecksFullRequest(t *testing.T) {
 	}
 	// The tools-less base fits, but the checkpoint adds enough wire bytes
 	// to put the compacted request over the limit.
-	instructions := strings.Repeat(" ", int(s.responseInputBytes())-len(wire)-20)
+	instructions := strings.Repeat(" ", int(s.responseInputBytes())-len(wire)+len(in.instructions)-20)
 	out := postResponse(s, responseBody(`,"previous_response_id":"`+root+`","instructions":"`+instructions+`"`))
 	expectAnswerHTTP(t, out, http.StatusBadGateway, "compaction_failed", "")
 	requests := captured()

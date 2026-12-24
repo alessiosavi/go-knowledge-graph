@@ -8,17 +8,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func lockFile(f *os.File) error {
-	for {
-		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != unix.EINTR {
-			return err
-		}
+func tryLockFile(f *os.File) (bool, error) {
+	err := LockOutput(f)
+	if err == unix.EWOULDBLOCK || err == unix.EINTR {
+		return false, nil
 	}
+	return err == nil, err
 }
 
 func unlockFile(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return flock(f, unix.LOCK_UN)
 }
 
 // LockOutput takes a nonblocking exclusive lock until the output file is closed.
-func LockOutput(f *os.File) error { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
+func LockOutput(f *os.File) error { return flock(f, unix.LOCK_EX|unix.LOCK_NB) }
+
+func flock(f *os.File, operation int) error {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var lockErr error
+	if err := raw.Control(func(fd uintptr) { lockErr = unix.Flock(int(fd), operation) }); err != nil {
+		return err
+	}
+	return lockErr
+}

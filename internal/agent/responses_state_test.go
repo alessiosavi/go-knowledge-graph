@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,8 +98,13 @@ func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	if len(stub.requests) != 3 {
 		t.Fatalf("J2: got %d model requests, want 3", len(stub.requests))
 	}
-	prompt := requestMessages(t, stub.requests[2])[1]["content"].(string)
+	messages := requestMessages(t, stub.requests[2])
+	if system := messages[0]["content"].(string); !strings.Contains(system, wantResponseConversationRule) {
+		t.Errorf("J2: missing conversation rule in the stored continuation: %s", system)
+	}
+	prompt := messages[1]["content"].(string)
 	if a, b := strings.Index(prompt, lampA), strings.Index(prompt, lampB); a < 0 || b <= a ||
+		!strings.HasPrefix(prompt, "Conversation so far\n") ||
 		!strings.Contains(prompt, "Host-only preference: warm light") ||
 		!strings.HasSuffix(prompt, "What does the second one weigh?") {
 		t.Errorf("J2: missing product order or current question: %s", prompt)
@@ -106,6 +112,66 @@ func TestResponsesStateJourneysJ1J2(t *testing.T) {
 	var calls []EvidenceItem
 	if err := json.Unmarshal(first["tool_calls"], &calls); err != nil || len(calls) != 2 {
 		t.Errorf("J1: full response tool calls = %s (%v)", first["tool_calls"], err)
+	}
+}
+
+func TestResponseStoresOriginalQuestion(t *testing.T) {
+	const question = " \u0301Night Light "
+	s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, contentReply("One lamp."))
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+	out := checkResponse(t, postResponse(s, answerJSON(t, map[string]string{"input": question, "domain": answerTestDomain})))
+	replay := requireCompactionReplay(t, store, responseID(t, out), 1)
+	if got := replay.Turns[0].Input; got != question {
+		t.Errorf("stored question = %q, want %q", got, question)
+	}
+	stub.srv.Close()
+	if got := requestMessages(t, stub.requests[0])[1]["content"]; got != strings.TrimSpace(question) {
+		t.Errorf("provider question = %q, want normalized text", got)
+	}
+}
+
+func TestResponsePrefixRecoveryJourney(t *testing.T) {
+	const output = "Lamps A and B fit. See the manuals."
+	const modelText = "Lamps A and B[[shop.example:" + lampA + ", " + lampB + ", shop.example:unknown]] fit. " +
+		"See the manuals [[chunk id: " + responseChunkA + "]] [[manual:" + responseChunkB + "]]."
+	tools := toolCallsReply(
+		scriptedCall{"search", "search", lampSearch},
+		scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
+	)
+	reply := contentReply(modelText)
+	s, _ := newAnswerHTTPServer(t, answerJourneyStoreWithChunks(responseChunkA, responseChunkB), 3, tools, reply, tools, reply)
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+
+	w := postResponse(s, responseBody(`,"include":["all"]`))
+	expectAnswerHTTP(t, w, http.StatusOK, "", "")
+	var response struct {
+		ID         string `json:"id"`
+		Status     string `json:"status"`
+		OutputText string `json:"output_text"`
+		Products   []struct {
+			ProductID string `json:"product_id"`
+		} `json:"products"`
+		Passages []answerPassage `json:"passages"`
+		Dropped  *answerDropped  `json:"dropped"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "completed" || response.OutputText != output || response.Dropped == nil || *response.Dropped != (answerDropped{NotReturned: 1}) {
+		t.Errorf("Responses status = %q, text = %q, dropped = %+v", response.Status, response.OutputText, response.Dropped)
+	}
+	if len(response.Products) != 2 || response.Products[0].ProductID != lampA || response.Products[1].ProductID != lampB {
+		t.Errorf("Responses products = %+v, want cards for A and B in that order", response.Products)
+	}
+	if len(response.Passages) != 2 || response.Passages[0].ChunkID != responseChunkA || response.Passages[1].ChunkID != responseChunkB {
+		t.Errorf("Responses passages = %+v, want manuals for A and B in that order", response.Passages)
+	}
+	turn := requireCompactionReplay(t, store, response.ID, 1).Turns[0]
+	if turn.Output != output || !slices.Equal(turn.Evidence.CitedProducts, []string{lampA, lampB}) ||
+		!slices.Equal(turn.Evidence.CitedPassages, []string{responseChunkA, responseChunkB}) {
+		t.Errorf("stored turn = %q, cited products = %v, cited passages = %v", turn.Output, turn.Evidence.CitedProducts, turn.Evidence.CitedPassages)
 	}
 }
 
@@ -195,7 +261,7 @@ func TestResponsesStateJourneysJ4J5(t *testing.T) {
 	stub.srv.Close()
 	system := requestMessages(t, stub.requests[0])[0]["content"].(string)
 	if !strings.Contains(system, "Use one sentence.") || !strings.Contains(system, "These rules always apply") ||
-		!strings.Contains(system, "mark every fitting product you opened") || !strings.Contains(system, "Mark at most 10 distinct products") ||
+		!strings.Contains(system, "mark every product you opened that fits the request") || !strings.Contains(system, "Use at most 10 product markers") ||
 		strings.Contains(system, answerLanguageRule) || strings.Contains(system, promptStyleRule) {
 		t.Fatalf("wrong replace prompt: %s", system)
 	}

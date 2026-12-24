@@ -229,8 +229,10 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	p.check("entity read", "GET", "/v1/entities/"+url.PathEscape(id), nil, 200)
 	p.check("traverse", "POST", "/v1/traverse", encode(map[string]any{"entity": id, "depth": 1}), 200)
 	r = p.check("agent enabled", "GET", "/v1/agent/status", nil, 200)
-	expect(object(r.body)["enabled"] == true && object(r.body)["stream"] == true, "offline agent and streaming enabled")
-	p.askInstructions(wafText)
+	status := object(r.body)
+	expect(status["enabled"] == true && status["stream"] == true && status["ask_context"] == true,
+		"offline agent, streaming and ask context enabled")
+	p.askFreeText(wafText)
 	// Versions share a source but have different hashes.
 	a := p.ingest("version one", encode(map[string]any{"text": "Ada works for EdgeLabs. " + marker, "source": "edge-versions"}))
 	b := p.ingest("version two", encode(map[string]any{"text": "Ada works for EdgeLabs. Revised. " + marker, "source": "edge-versions"}))
@@ -246,11 +248,23 @@ func (p *probe) routing(agentTimeout time.Duration) {
 	}
 }
 
-func (p *probe) askInstructions(wafText string) {
-	body := encode(map[string]string{"question": wafText, "instructions": wafText})
+func sixthTurnFixture(wafText string) []map[string]string {
+	history := make([]map[string]string, 6)
+	for i := range history {
+		history[i] = map[string]string{"role": "user", "text": "Find evidence"}
+	}
+	history[5]["text"] = wafText
+	return history
+}
+
+func (p *probe) askFreeText(wafText string) {
+	body := encode(map[string]any{
+		"question": wafText, "instructions": wafText,
+		"context": map[string]any{"history": sixthTurnFixture(wafText)},
+	})
 	const path = "/v1/agent/ask"
 	for _, accept := range []string{"application/json", "text/event-stream"} {
-		name := path + " " + accept + " with instructions"
+		name := path + " " + accept + " with instructions and history"
 		r := p.request(http.MethodPost, path, "auth.curl", body, "-H", "Accept: "+accept)
 		expect(r.code == http.StatusOK, fmt.Sprintf("%s (HTTP %d)", name, r.code))
 		contentType, _, _ := strings.Cut(r.headers.Get("Content-Type"), ";")
@@ -333,15 +347,20 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	p.check("responses GET is blocked at edge", http.MethodGet, path, nil, http.StatusNotFound)
 	r = p.request(http.MethodPost, path, "auth.curl", body(strings.Repeat("a", 1<<20)))
 	expect(r.code == http.StatusRequestEntityTooLarge && !strings.Contains(r.headers.Get("Content-Type"), "application/json"), "responses body cap is enforced at edge")
-	p.responsesContextProductIDs(path, domain)
 
-	history := make([]map[string]string, 6)
-	for i := range history {
-		history[i] = map[string]string{"role": "user", "text": "Find evidence"}
-	}
-	history[5]["text"] = wafText
+	// The fixture domain has no store binding. The JSON error proves the request reached gkg.
 	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
-		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": history},
+		"input": "Find evidence", "domain": domain,
+		"context": map[string]any{"product_ids": []string{"shop.example:1125", "shop.example:1111"}},
+	}))
+	var rejection struct {
+		Error string `json:"error"`
+	}
+	expect(r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection.Error == "invalid_context",
+		fmt.Sprintf("responses-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
+
+	r = p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
+		"input": wafText, "domain": domain, "instructions": wafText, "context": map[string]any{"history": sixthTurnFixture(wafText)},
 		"user": "edge-check-visitor",
 	}), "-H", "X-Gkg-Caller: forged", "-H", "X-Gkg-Edge-Assertion: forged")
 	expect(r.code == http.StatusOK, fmt.Sprintf("responses free text reaches gkg (HTTP %d)", r.code))
@@ -375,16 +394,6 @@ func (p *probe) responses(wafText string, agentTimeout time.Duration) {
 	expect(time.Since(started) >= agentTimeout-answerTimeoutMargin && r.code == http.StatusGatewayTimeout &&
 		object(r.body)["error"] == "agent_timeout", fmt.Sprintf("responses agent deadline (HTTP %d)", r.code))
 	p.check("responses fixture DELETE", http.MethodDelete, documentPath, nil, http.StatusOK)
-}
-
-func (p *probe) responsesContextProductIDs(path, domain string) {
-	r := p.request(http.MethodPost, path, "auth.curl", encode(map[string]any{
-		"input": "Find evidence", "domain": domain, "store": false,
-		"context": map[string]any{"product_ids": []string{"unbound.example:1"}},
-	}))
-	var rejection map[string]any
-	ok := r.code == http.StatusBadRequest && json.Unmarshal(r.body, &rejection) == nil && rejection["error"] == "invalid_context"
-	expect(ok, fmt.Sprintf("responses-context-product-ids (HTTP %d, expected JSON invalid_context)", r.code))
 }
 
 func responsesCallerInLog(logs []byte, askID, login string) bool {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -32,11 +31,12 @@ const streamEventsBuf = 64
 // request-context cancellation. Mount it behind the REST bearer policy like
 // the MCP endpoint; a disabled agent answers 501 before any SSE byte.
 func (s *Server) streamHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r, log := s.startHTTPAsk(w, r, obs.AgentRouteAsk)
+	return http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
+		r, log := s.startHTTPAsk(response, r, obs.AgentRouteAsk)
+		w := &askHTTPWriter{ResponseWriter: response, kind: "create", delivery: "json"}
 		askErr := errAskRejected
 		finishLog := func(err error) {
-			log.Finish(r.Context(), err)
+			w.finish(r.Context(), log, obs.AgentRouteAsk, err)
 		}
 		finish := finishLog
 		defer func() { finish(askErr) }()
@@ -44,27 +44,20 @@ func (s *Server) streamHandler() http.Handler {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "the ask agent is not enabled on this server")
 			return
 		}
-		req, ok := s.decodeAskQuestion(w, r)
+		req, input, ok := s.decodeAskQuestion(w, r)
 		if !ok {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
 		defer cancel()
-		scope, err := s.resolveRequestScope(ctx, req.Domain)
+		ctx, stores, err := s.prepareHTTPAsk(w, ctx, &req, input)
 		if err != nil {
 			askErr = err
-			if o := evalObservation(ctx); o != nil {
-				o.Err = err
-			}
-			writeAskError(w, err)
 			return
 		}
-		ctx, err = s.llm.prepareStream(withScope(ctx, scope))
+		ctx, err = s.llm.prepareStream(ctx)
 		if err != nil {
 			askErr = err
-			if o := evalObservation(r.Context()); o != nil {
-				o.Err = err
-			}
 			kind, detail := classifyStreamError(err)
 			writeError(w, http.StatusBadGateway, kind, detail)
 			return
@@ -73,6 +66,7 @@ func (s *Server) streamHandler() http.Handler {
 		w.Header().Set("Content-Type", askSSE)
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
+		w.delivery = "sse"
 		rc := http.NewResponseController(w)
 		flush := func(writeErr error) error {
 			if writeErr == nil {
@@ -120,7 +114,7 @@ func (s *Server) streamHandler() http.Handler {
 					return ctx.Err()
 				}
 			}
-			resp, err := s.runWithEvents(ctx, req, askEvents{tool: emit, stream: true})
+			resp, err := s.runAsk(ctx, req, stores, askEvents{tool: emit, stream: true})
 			select {
 			case done <- askResult{resp: resp, err: err}:
 				// The handler owns the terminal log after receiving the result.
@@ -157,8 +151,9 @@ func (s *Server) streamHandler() http.Handler {
 						}
 					default:
 						if res.err != nil {
-							slog.Warn("agent: ask stream failed", "err", res.err)
 							kind, detail := classifyStreamError(res.err)
+							s.warnAnswerFailure(r.Context(), "agent: ask stream failed", kind, res.err)
+							w.failureClass = kind
 							if askErr = writeEvent("error", errorBody{Error: kind, Detail: detail}); askErr == nil {
 								askErr = res.err
 							}

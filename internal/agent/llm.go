@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -122,10 +123,21 @@ type toolCall struct {
 	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
+// syntheticToolCall attaches any endpoint metadata before request sizing or sending.
+func (c *client) syntheticToolCall(id, name, arguments string) toolCall {
+	call := toolCall{
+		ID:           id,
+		Type:         "function",
+		ExtraContent: json.RawMessage(c.syntheticCallExtra),
+	}
+	call.Function.Name, call.Function.Arguments = name, arguments
+	return call
+}
+
 type chatRequest struct {
 	Model            string            `json:"model"`
 	Messages         []chatMessage     `json:"messages"`
-	Tools            []toolDef         `json:"tools,omitempty"`
+	Tools            json.RawMessage   `json:"tools,omitempty"`
 	ToolChoice       string            `json:"tool_choice,omitempty"`
 	ResponseFormat   map[string]string `json:"response_format,omitempty"`
 	Temperature      float64           `json:"temperature"`
@@ -135,6 +147,7 @@ type chatRequest struct {
 	ReasoningEffort  *string           `json:"reasoning_effort,omitempty"`
 	Stream           bool              `json:"stream,omitempty"`
 	customGeneration bool
+	termInputBytes   float64
 }
 
 // marshalChatRequest preserves provider-owned extra_content bytes. The JSON
@@ -202,13 +215,14 @@ func (req chatRequest) keepToolReasoning() bool {
 }
 
 type chatReply struct {
-	Content          string          `json:"content"`
-	ToolCalls        []toolCall      `json:"tool_calls"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ExtraContent     json.RawMessage `json:"extra_content"`
-	FinishReason     string          `json:"-"`
-	usage            llmusage.TurnUsage
-	requestBytes     int
+	Content           string          `json:"content"`
+	ToolCalls         []toolCall      `json:"tool_calls"`
+	ReasoningContent  string          `json:"reasoning_content"`
+	ExtraContent      json.RawMessage `json:"extra_content"`
+	FinishReason      string          `json:"-"`
+	usage             llmusage.TurnUsage
+	requestBytes      int
+	streamOutputBytes *int // non-nil once an SSE data frame decodes
 }
 
 func (r *chatReply) redact(replace func(string) string) {
@@ -244,14 +258,15 @@ var errStreamClosedBeforeEvent = errors.New("agent: stream closed before the fir
 // only on rate limits/5xx/network, classified errors that never echo the
 // endpoint or the key.
 type client struct {
-	baseURL      string
-	apiKey       string
-	redactAPIKey func(string) string
-	tokens       llmauth.TokenProvider
-	model        string
-	http         *http.Client
-	backoff      []time.Duration
-	attemptGate  func() error // eval only
+	baseURL            string
+	apiKey             string
+	redactAPIKey       func(string) string
+	tokens             llmauth.TokenProvider
+	model              string
+	http               *http.Client
+	backoff            []time.Duration
+	attemptGate        func() error // eval only
+	syntheticCallExtra string
 
 	// mu guards stream negotiation and the token estimate for this client's model.
 	mu                     sync.Mutex
@@ -299,16 +314,38 @@ func ResolveEndpoint(cfg config.AgentConfig) (base, model string) {
 	return base, model
 }
 
+// syntheticToolExtraForEndpoint selects the Gemini thought-signature
+// placeholder for server-created calls on Google-hosted chat endpoints.
+func syntheticToolExtraForEndpoint(baseURL string) string {
+	endpoint, err := url.Parse(baseURL)
+	if err != nil {
+		return ""
+	}
+	const placeholder = `{"google":{"thought_signature":"skip_thought_signature_validator"}}`
+	// A fully qualified name may end in the DNS root dot.
+	host := strings.TrimSuffix(strings.ToLower(endpoint.Hostname()), ".")
+	switch host {
+	case "generativelanguage.googleapis.com", "aiplatform.googleapis.com":
+		return placeholder
+	}
+	service, domain, _ := strings.Cut(host, ".")
+	if region, ok := strings.CutSuffix(service, "-aiplatform"); ok && region != "" && domain == "googleapis.com" {
+		return placeholder
+	}
+	return ""
+}
+
 // newClient builds the chat client from the Agent configuration.
 func newClient(cfg config.AgentConfig) *client {
 	base, model := ResolveEndpoint(cfg)
 	c := &client{
-		baseURL:      base,
-		apiKey:       cfg.APIKey,
-		redactAPIKey: llmauth.SecretRedactor(cfg.APIKey),
-		model:        model,
-		http:         &http.Client{Timeout: 120 * time.Second},
-		backoff:      []time.Duration{time.Second, 4 * time.Second},
+		baseURL:            base,
+		apiKey:             cfg.APIKey,
+		redactAPIKey:       llmauth.SecretRedactor(cfg.APIKey),
+		model:              model,
+		http:               &http.Client{Timeout: 120 * time.Second},
+		backoff:            []time.Duration{time.Second, 4 * time.Second},
+		syntheticCallExtra: syntheticToolExtraForEndpoint(base),
 	}
 	if cfg.Auth == config.AuthGCP {
 		c.tokens = llmauth.GCE()
@@ -334,6 +371,11 @@ func (c *client) prepareStream(ctx context.Context) (context.Context, error) {
 }
 
 func (c *client) authorize(req *http.Request) (func(string) string, error) {
+	if c.attemptGate != nil {
+		if err := c.attemptGate(); err != nil {
+			return nil, err
+		}
+	}
 	if c.tokens == nil {
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -381,9 +423,11 @@ func (c *client) chat(ctx context.Context, req chatRequest) (chatReply, error) {
 		reply, err := c.doChat(ctx, body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
 			return reply, nil
 		}
@@ -439,16 +483,17 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	}
 	var wire chatWireResponse
 	if err := json.Unmarshal(data, &wire); err != nil {
+		reply := chatReply{usage: wire.Usage}
 		if c.tokens != nil {
-			return chatReply{}, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
+			return reply, fmt.Errorf("agent: decode response: %s", redact(err.Error()))
 		}
-		return chatReply{}, fmt.Errorf("agent: decode response: %w", err)
+		return reply, fmt.Errorf("agent: decode response: %w", err)
 	}
 	if wire.Error != nil {
-		return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
+		return chatReply{usage: wire.Usage}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(wire.Error.Message), llmauth.PreviewPrefixBytes)}
 	}
 	if len(wire.Choices) == 0 {
-		return chatReply{}, fmt.Errorf("agent: response without choices")
+		return chatReply{usage: wire.Usage}, fmt.Errorf("agent: response without choices")
 	}
 	reply := wire.Choices[0].Message
 	reply.usage, reply.requestBytes = wire.Usage, len(body)
@@ -493,11 +538,14 @@ func (c *client) chatStream(ctx context.Context, req chatRequest, onDelta func(s
 			}
 		}
 		reply, err := c.doStream(ctx, body, req.keepToolReasoning(), forward)
+		reply.requestBytes = len(body)
 		if c.attemptGate != nil {
 			if stop := c.attemptGate(); stop != nil {
+				recordAskUsage(ctx, reply, false)
 				return chatReply{}, stop
 			}
 		}
+		recordAskUsage(ctx, reply, err == nil)
 		if err == nil {
 			return reply, nil
 		}
@@ -580,6 +628,7 @@ type streamWireChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
+	Usage llmusage.TurnUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -630,7 +679,7 @@ var streamRawCap = int64(responseCap * 2)
 // errStreamClosedBeforeEvent; a stream cut after events — including a
 // connection that ends mid-line — reports a classified premature-close
 // error instead of blaming the truncated frame.
-func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (chatReply, error) {
+func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, redact func(string) string, observation *EvalObservation) (reply chatReply, err error) {
 	limited := &io.LimitedReader{R: body, N: streamRawCap + 1}
 	reader := bufio.NewReader(limited)
 	var (
@@ -640,9 +689,17 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		finishReason string
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
+		usage        llmusage.TurnUsage
 		frames       int
 		assembled    int
+		toolBytes    int
 	)
+	defer func() {
+		reply.usage = usage
+		if frames > 0 {
+			reply.streamOutputBytes = new(content.Len() + reasoning.Len() + toolBytes)
+		}
+	}()
 	for {
 		line, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -661,7 +718,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 					}
 					return value
 				}
-				reply := chatReply{
+				reply = chatReply{
 					Content: content.String(), ReasoningContent: reasoning.String(),
 					ExtraContent: validateExtra(extra), FinishReason: finishReason,
 				}
@@ -679,7 +736,8 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				}
 				return reply, nil
 			}
-			var chunk streamWireChunk
+			// Decode against a copy so a rejected frame cannot change usage.
+			chunk := streamWireChunk{Usage: usage}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				if readErr == nil {
 					return chatReply{}, fmt.Errorf("agent: decode stream frame: %w", err)
@@ -687,6 +745,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				// The connection ended mid-line: classify the stream end
 				// below instead of blaming the truncated JSON.
 			} else {
+				usage = chunk.Usage
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}
@@ -720,10 +779,12 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 						}
 					}
 					for _, frag := range delta.ToolCalls {
-						assembled += len(frag.Function.Arguments) + len(frag.Function.Name) + len(frag.ExtraContent)
+						functionBytes := len(frag.Function.Arguments) + len(frag.Function.Name)
+						assembled += functionBytes + len(frag.ExtraContent)
 						if assembled > responseCap {
 							return chatReply{}, fmt.Errorf("agent: streamed response exceeds the %d MiB cap", responseCap>>20)
 						}
+						toolBytes += functionBytes
 						pos, created := slots.Slot(frag.Index, frag.ID)
 						if created {
 							calls = append(calls, streamCall{index: frag.Index, call: &toolCall{Type: "function"}})

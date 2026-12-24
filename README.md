@@ -26,7 +26,6 @@ and measuring extraction quality with the built-in eval harness.
   and receive the full evidence in the final payload. When enabled, the web UI
   offers domain-scoped structured answers through `POST /v1/agent/responses`,
   with a caller system prompt and per-request product and tool limits.
-  E4 removed `POST /v1/agent/answer` and `POST /v1/agent/ask/stream`.
   See the [agent limits](USAGE.md#structured-answers).
 - **Quality**: optional online judge (`off | low-confidence | sample | all`)
   removes refuted facts with a `:RejectedFact` audit; `gkg eval` prints

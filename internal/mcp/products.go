@@ -107,13 +107,13 @@ func (s *Server) handleFindProducts(ctx context.Context, req *mcpgo.CallToolRequ
 	if s.store == nil {
 		return nil, nil, errNoStore
 	}
+	// Validate integers in the original JSON before dispatching to either search mode.
+	if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+		return nil, nil, argerr.Errorf("bad arguments: %w", err)
+	}
 	var out any
 	var err error
 	if args.MeaningQuery() != "" {
-		// Validate integers before SDK normalization, as on REST and agent.
-		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
-			return nil, nil, argerr.Errorf("bad arguments: %w", err)
-		}
 		out, err = search.FindProductsQuery(ctx, s.store, s.emb, s.cfg.ProductText, args)
 	} else {
 		out, err = s.store.FindProducts(ctx, args)

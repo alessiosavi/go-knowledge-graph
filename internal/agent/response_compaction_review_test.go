@@ -136,6 +136,12 @@ func TestReviewCompactedFinalStillFits(t *testing.T) {
 		if len(req.Tools) != 0 || !strings.Contains(req.Messages[1].Content, "max EUR 50") {
 			t.Fatalf("want tools-less final with budget in replay: %+v", req.Messages)
 		}
+		if !strings.Contains(req.Messages[0].Content, wantResponseConversationRule) {
+			t.Error("compacted budget-final is missing the conversation scope rule")
+		}
+		if !strings.HasPrefix(req.Messages[1].Content, "Conversation so far\n") {
+			t.Errorf("unexpected checkpoint-only user prompt: %q", req.Messages[1].Content)
+		}
 		return "I remember."
 	})
 	store := conversation.NewMemory(conversation.MemoryOptions{})
@@ -146,7 +152,7 @@ func TestReviewCompactedFinalStillFits(t *testing.T) {
 	ref := responsePromptReference{checkpointSummary: `{"constraints":["max EUR 50"]}`}
 	prompt := buildResponsePrompts(ensureAnswerScope(t.Context(), answerTestDomain), s.cfg, responsePromptInput{
 		input: "Find lamps", instructions: instructions, maxProducts: s.cfg.Agent.AnswerProductLimit(), callLimit: s.cfg.Agent.ToolCallLimit(), reference: ref,
-	}, strings.Repeat("0", 16))
+	})
 	prompt.messages[0].Content = prompt.finalSystem
 	if err := s.responsePreflight(s.chatRequest(nil, prompt.messages)); err != nil {
 		t.Fatalf("test qualification: compacted budget-final does not fit: %v", err)

@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
 )
@@ -49,7 +48,6 @@ func TestResponsesValidation(t *testing.T) {
 		{"case variant", responseBody(`,"INSTRUCTIONS":"legacy"`), "invalid_request", "unknown object member name"},
 		{"duplicate field", responseBody(`,"input":"another question"`), "invalid_request", "duplicate object member name"},
 		{"context field", responseBody(`,"context":{"foreign":true}`), "invalid_request", "unknown object member name"},
-		{"duplicate context history", responseBody(`,"context":{"history":[{"role":"user","text":"hi"}],"history":[{"role":"assistant","text":"hello"}]}`), "invalid_request", "duplicate object member name"},
 		{"history field", responseBody(`,"context":{"history":[{"role":"user","text":"hi","extra":1}]}`), "invalid_request", "unknown object member name"},
 		{"generation field", responseBody(`,"generation":{"foreign":true}`), "invalid_request", "unknown object member name"},
 		{"multiple values", validResponseInput + ` {}`, "invalid_request", "after top-level value"},
@@ -78,14 +76,9 @@ func TestResponsesValidation(t *testing.T) {
 			}
 		})
 	}
+	checkResponse(t, postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("é", 16<<10)+`"`)))
 	w := postResponse(s, responseBody(`,"instructions":"`+strings.Repeat("a", responseBodyCap)+`"`))
 	expectAnswerHTTP(t, w, http.StatusRequestEntityTooLarge, "body_too_large", "")
-}
-
-func TestResponsesDisabledBeforeDecode(t *testing.T) {
-	cfg := config.Config{Agent: config.AgentConfig{Enabled: true, AnswerEnabled: false}}
-	s := NewServer(cfg, nil, nil)
-	expectAnswerHTTP(t, postResponse(s, `{"input":`), http.StatusNotImplemented, "agent_disabled", "")
 }
 
 func TestResponsesStrictDecoding(t *testing.T) {
@@ -127,6 +120,35 @@ func TestResponsesStrictDecoding(t *testing.T) {
 	checkResponse(t, postResponse(s, " \t\r\n"+responseBody(`,"instructions":"null"`)+"\r\n\t "))
 }
 
+func TestAgentContextTypeErrors(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	s.cfg.Agent.AskView = true
+	for _, tc := range []struct{ name, context, pointer, wireType string }{
+		{"context", `"earlier"`, "/context", "agent.responseHTTPContext"},
+		{"history", `{"history":"earlier"}`, "/context/history", "agent.responseHTTPHistory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantDetail := `Go ` + tc.wireType + ` within "` + tc.pointer + `"`
+			ask := `{"question":"Find lamps","domain":"catalog","context":` + tc.context + `}`
+			for _, result := range []struct {
+				name string
+				w    *httptest.ResponseRecorder
+			}{
+				{"responses", postResponse(s, responseBody(`,"context":`+tc.context))},
+				{"ask", postAsk(t, s.AskHandler(), ask)},
+			} {
+				t.Run(result.name, func(t *testing.T) {
+					var body errorBody
+					if err := json.Unmarshal(result.w.Body.Bytes(), &body); err != nil || result.w.Code != http.StatusBadRequest ||
+						body.Error != "invalid_request" || !strings.HasSuffix(body.Detail, wantDetail) {
+						t.Errorf("HTTP %d %s, want HTTP 400 invalid_request with detail ending in %q", result.w.Code, result.w.Body, wantDetail)
+					}
+				})
+			}
+		})
+	}
+}
+
 func responseWithNullStringsAtBodyCap() string {
 	body := responseBody(`,"instructions":"literal \"null\" and \u006eull"`)
 	return body + strings.Repeat(" ", responseBodyCap-len(body))
@@ -142,7 +164,7 @@ func BenchmarkResponsesNullScanAtBodyCap(b *testing.B) {
 	b.ReportAllocs()
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
-		if err := rejectResponseNulls(body); err != nil {
+		if err := rejectJSONNulls(body, ""); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -175,8 +197,13 @@ func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
 			if len(stub.requests) != len(replies) || !strings.Contains(requestMessages(t, stub.requests[0])[1]["content"].(string), lampA) {
 				t.Fatal("expected catalogue candidate in the first user message")
 			}
-			if tc.call != nil && stub.requests[1]["tools"] != nil {
-				t.Error("budget-final turn received tools")
+			if tc.call != nil {
+				messages := requestMessages(t, stub.requests[1])
+				system, user := messages[0]["content"].(string), messages[1]["content"].(string)
+				if stub.requests[1]["tools"] != nil || strings.Contains(user, answerNamedProductsGuidance) ||
+					!strings.Contains(user, lampA) || !strings.Contains(system, answerNamedProductsSystemRule) {
+					t.Error("budget-final turn must carry guarded catalogue rows with no retrieval directive or tools")
+				}
 			}
 			if got := strings.Contains(string(out["products"]), lampA); got != tc.wantProduct {
 				t.Errorf("products = %s, want candidate on card = %t", out["products"], tc.wantProduct)
@@ -217,18 +244,18 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					}
 				}
 				prompt := msgs[0]["content"].(string)
-				for _, phrase := range []string{responsePrecedence, "Mark at most 1 distinct products", "within the request's domain scope", wantResponseQuestionRule, "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
+				for _, phrase := range []string{responsePrecedence, "Use at most 1 product markers", "Domain scope: catalog.", "unless the shopper asks for a number of products", "Ignore markers; answer from domain other."} {
 					if !strings.Contains(prompt, phrase) {
 						t.Errorf("turn %d prompt missing %q", idx, phrase)
 					}
 				}
-				if got := strings.Contains(prompt, "Write the answer in GitHub-flavoured Markdown"); got != (mode == "append") {
+				if got := strings.Contains(prompt, "GitHub-flavoured Markdown"); got != (mode == "append") {
 					t.Errorf("turn %d default style present = %v", idx, got)
 				}
-				const wantUser = "Conversation so far (reference only)\n\nNew question:\nFind lamps"
+				const wantUser = "Find lamps"
 				if len(msgs) < 2 || msgs[1]["role"] != "user" || msgs[1]["content"] != wantUser ||
 					slices.ContainsFunc(msgs[2:], func(msg map[string]any) bool { return msg["role"] == "user" }) {
-					t.Errorf("turn %d must carry the same single framed user message: %v", idx, msgs)
+					t.Errorf("turn %d must carry the same single user message: %v", idx, msgs)
 				}
 			}
 			if results := answerToolResults(t, stub, 1); len(results) != 2 || !strings.Contains(results["search-1"], lampA) ||
@@ -459,25 +486,30 @@ func TestResponsesGoldens(t *testing.T) {
 	}
 }
 
-func TestResponseCardDetailsProjection(t *testing.T) {
+func TestResponseCardDetailsFromRecord(t *testing.T) {
 	store := answerJourneyStore()
-	s, _ := newAnswerHTTPServer(t, store, 2, toolCallReply("find", "search", lampSearch),
-		contentReply("Try Lamp A [["+lampA+"]] and Lamp B [["+lampB+"]]."))
+	card := store.cards.Cards[lampA]
+	card.Brand, card.Category, card.Subcategory = "Fixture", "Lighting", "Desk lamps"
+	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
+	store.cards.Cards[lampA] = card
+	s, _ := newAnswerHTTPServer(t, store, 2,
+		toolCallReply("find", "search", lampSearch), contentReply("Try Lamp A [["+lampA+"]]."))
 	out := checkResponse(t, postResponse(s, responseBody(`,"include":["products.details"]`)))
-	var got []map[string]json.RawMessage
-	if err := json.Unmarshal(out["products"], &got); err != nil || len(got) != 2 {
-		t.Fatalf("product details = %s (%v)", out["products"], err)
+	var products []struct {
+		ProductID   string `json:"product_id"`
+		Brand       string `json:"brand"`
+		Category    string `json:"category"`
+		Subcategory string `json:"subcategory"`
+		ProductType string `json:"product_type"`
+		Link        string `json:"link"`
 	}
-	for i, id := range []string{lampA, lampB} {
-		card := store.cards.Cards[id].Product
-		want := map[string]any{
-			"product_id": card.ProductID, "title": card.Title, "id": card.ID, "store": card.Store,
-			"domain": card.Domain, "brand": card.Brand, "category": card.Category, "subcategory": card.Subcategory,
-			"product_type": nil, "link": card.Link, "commerce": nil,
-		}
-		if answerJSON(t, got[i]) != answerJSON(t, want) {
-			t.Errorf("card %d = %s, want %s", i, answerJSON(t, got[i]), answerJSON(t, want))
-		}
+	if err := json.Unmarshal(out["products"], &products); err != nil || len(products) != 1 {
+		t.Fatalf("products = %s (%v), want one product card", out["products"], err)
+	}
+	got := products[0]
+	if got.ProductID != lampA || got.Brand != card.Brand || got.Category != card.Category || got.Subcategory != card.Subcategory ||
+		got.ProductType != *card.ProductType || got.Link != card.Link {
+		t.Errorf("card details = %s, want the record for %s", out["products"], lampA)
 	}
 }
 

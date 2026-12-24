@@ -246,10 +246,13 @@ deploy, since stopping gkg may have partially succeeded.
 
 `box-snapshot` uses the same host lock, asks Memgraph to `CREATE SNAPSHOT;`
 with credentials expanded only from its container environment, and archives
-the newest snapshot created by that run to
+the completed snapshot returned by that command to
 `/var/backups/gkg/<UTC timestamp>.tar` with mode 0600. Backups are outside
-the repository and Docker build context. Snapshot/console failures propagate;
-less than twice the snapshot's size in free backup disk causes refusal.
+the repository and Docker build context. The command fails if Memgraph fails
+to return a completed snapshot or free backup disk is less than twice the
+snapshot's size.
+If `box-snapshot` reports `snapshot command failed` or `snapshot archive failed`
+during heavy periodic snapshotting, retry the backup before maintenance.
 Copy successful backups to the approved private backup destination before
 host maintenance; these archives are separate from DLM snapshots.
 
@@ -292,6 +295,30 @@ never` and a 900-second limit. Renewal runs twice daily with up to an hour's
 jitter and uses `make renew` for fingerprint convergence. Verify live renewal
 with a certbot `renew --dry-run` using the live lineage/webroot, followed by
 `make renew` and the served/lineage fingerprint check.
+
+Enable persistent journald logging once per box after deploying a revision
+with mode-file support. Run on the box to set the host journal disk and burst
+limits, then publish the mode and recreate the container.
+
+```sh
+sudo sh /opt/gkg/deploy/aws/box/journald.sh 2G 20000 &&
+  printf 'journald\n' | sudo tee /opt/gkg/logging.mode >/dev/null &&
+  sudo flock /run/gkg-ops.lock make -C /opt/gkg up
+```
+
+You can also redeploy a revision with mode-file support. To switch back
+to Docker's file rotation, write `json-file` to `/opt/gkg/logging.mode`.
+An absent mode file also selects file rotation. Apply a mode change with
+`make up` or a redeploy. `make restart` retains the existing container's
+logging driver.
+
+With journald selected and `/etc/systemd/journald.conf.d/50-gkg.conf` missing,
+startup and cached boot continue with a warning that logs go to the volatile
+journal until you run `deploy/aws/box/journald.sh` successfully. Deploy also
+warns when the target or rollback revision uses `json-file` because it lacks
+mode-file support. After deploying a mode-file-aware revision from a legacy
+checkout, run `make up` once to see any journald setup warning. For retention
+settings and journal queries, see [persistent ask logs](../USAGE.md#persistent-ask-logs-on-systemd-hosts).
 
 AL2023 repositories are release-locked. Monthly, run `make box-update` in a
 maintenance window: it runs `dnf upgrade --releasever=latest -y`, then schedules

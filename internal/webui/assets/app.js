@@ -90,6 +90,7 @@
             ? JSON.stringify(opts.json)
             : undefined,
     });
+    opts.signal?.throwIfAborted();
     const authError = res.status === 401 ? unauthorized(res) : null;
     if (authError && !opts.withRawText) throw authError;
     if (res.ok && opts.accept) {
@@ -244,7 +245,7 @@
       // A suffixed label can collide with another label on the next pass.
     }
     fillIngestDomainPicker(ingestLabels);
-    if (askSelectionLost && structuredMode()) resetAnswerConversation(true);
+    if (askSelectionLost && (askContext || structuredMode())) resetAnswerConversation(true);
     chooseStructuredDomain();
   }
 
@@ -508,11 +509,16 @@
   // askStreaming mirrors GET /v1/agent/status's stream field: when true the
   // ask panel consumes the SSE endpoint; otherwise it uses the JSON one.
   let askStreaming = false;
+  let askContext = false;
+  let agentProbe = null;
   const FOLLOW_UP_LIMIT = 10;
   let followUpBoxes = [];
+  let followUpDomain = "";
   let answerHistory = [];
   let autoStructuredDomain = null;
-  let structuredRequest = null;
+  let pendingAsk = null;
+  // Legacy text asks can be canceled at sign-in while keeping their usual mode lock.
+  let pendingLegacyTextAsk = null;
   const answerLimits = [
     { key: "max_products", id: "ask-max-products", max: 10, error: "Max products must be a whole number from 1 to 10." },
     { key: "max_tool_calls", id: "ask-max-tool-calls", max: Infinity, error: "Max tool calls must be a positive integer." },
@@ -535,6 +541,7 @@
     if (structuredMode() && picker.value === "" && productBoundDomains.size === 1) {
       autoStructuredDomain = productBoundDomains.values().next().value;
       picker.value = autoStructuredDomain;
+      if (askContext) updateAnswerContext();
     }
   }
 
@@ -548,6 +555,10 @@
     return followUpBoxes.filter((box) => box.checked).map((box) => box.value);
   }
 
+  function productsMatchDomain(domain) {
+    return !askContext || domain === followUpDomain;
+  }
+
   function boundedAnswerHistory() {
     const history = answerHistory.slice(-6).map(({ role, text }) => ({
       role, text: Array.from(text).slice(0, 1000).join(""),
@@ -558,24 +569,65 @@
     return history;
   }
 
+  function addAnswerContext(request) {
+    const productIDs = request.domain && productsMatchDomain(request.domain) ? selectedProducts() : [];
+    const history = boundedAnswerHistory();
+    if (!productIDs.length && !history.length) return;
+    request.context = {};
+    if (productIDs.length) request.context.product_ids = productIDs;
+    if (history.length) request.context.history = history;
+  }
+
+  function rememberAnswer(question, text) {
+    answerHistory.push({ role: "user", text: question });
+    if (text) answerHistory.push({ role: "assistant", text });
+    answerHistory = answerHistory.slice(-6);
+    updateAnswerContext();
+  }
+
   function updateAnswerContext() {
-    const selected = selectedProducts().length;
-    for (const box of followUpBoxes) box.disabled = !box.checked && selected >= FOLLOW_UP_LIMIT;
+    const domain = $("ask-domain").value;
+    const productsAvailable = productsMatchDomain(domain || followUpDomain);
+    const selected = productsAvailable ? selectedProducts().length : 0;
+    for (const box of followUpBoxes) {
+      if (!productsAvailable) box.checked = false;
+      box.disabled = !productsAvailable || (!box.checked && selected >= FOLLOW_UP_LIMIT);
+    }
     const turns = boundedAnswerHistory().length;
-    const visible = structuredMode() && (selected > 0 || turns > 0);
+    const sharedText = askContext && !structuredMode();
+    const visible = (sharedText || structuredMode()) && (selected > 0 || turns > 0);
+    if (sharedText && !visible && !pendingAsk) clearAutomaticAskDomain();
+    let note = "";
+    if (visible) {
+      note = `Follow-up: ${selected} product(s) selected (max ${FOLLOW_UP_LIMIT}) · ${turns} earlier turn(s)`;
+      if (sharedText && selected && !$("ask-domain").value) note += " · Choose a domain to send products";
+    }
     $("ask-new-conversation").hidden = !visible;
-    $("ask-context-note").textContent = visible
-      ? `Follow-up: ${selected} product(s) selected (max ${FOLLOW_UP_LIMIT}) · ${turns} earlier turn(s)`
-      : "";
+    $("ask-context-note").textContent = note;
+  }
+
+  function clearAskProgress() {
+    $("ask-live-answer").textContent = "";
+    $("ask-live-evidence").replaceChildren();
+  }
+
+  function cancelPendingAsk(request = pendingAsk) {
+    if (!request) return;
+    if (request === pendingAsk) {
+      pendingAsk = null;
+    } else {
+      pendingLegacyTextAsk = null;
+      $("ask-mode").disabled = false;
+    }
+    request.abort();
+    setBusy($("ask-submit"), false);
+    clearAskProgress();
+    $("ask-status").textContent = "";
+    $("ask-status").className = "muted";
   }
 
   function resetAnswerConversation(clearResult = false) {
-    const request = structuredRequest;
-    if (request) {
-      structuredRequest = null;
-      request.abort();
-      setBusy($("ask-submit"), false);
-    }
+    cancelPendingAsk();
     answerHistory = [];
     for (const box of followUpBoxes) box.checked = false;
     updateAnswerContext();
@@ -587,7 +639,7 @@
       $("ask-evidence").replaceChildren();
       setAnswerDownload("");
     }
-    if (request || clearResult || structuredMode()) {
+    if (clearResult || askContext || structuredMode()) {
       $("ask-status").textContent = "";
       $("ask-status").className = "muted";
     }
@@ -598,18 +650,37 @@
     if (!available) {
       const wasStructured = structuredMode();
       $("ask-mode").value = "text";
-      clearAutomaticAskDomain();
-      if (preserveAnswer) updateAnswerContext();
-      else resetAnswerConversation(wasStructured);
+      if (askContext) {
+        if (!preserveAnswer && wasStructured) cancelPendingAsk();
+        updateAnswerContext();
+      } else {
+        clearAutomaticAskDomain();
+        if (preserveAnswer) updateAnswerContext();
+        else resetAnswerConversation(wasStructured);
+      }
     }
     updateAnswerSettings();
   }
 
+  function setAskContext(supported) {
+    const lostContext = askContext && !supported;
+    askContext = supported;
+    if (lostContext) {
+      resetAnswerConversation();
+      if (!structuredMode()) clearAutomaticAskDomain();
+    }
+  }
+
   async function probeAgent() {
+    agentProbe?.abort();
+    agentProbe = new AbortController();
+    const { signal } = agentProbe;
     try {
-      const st = await api("/v1/agent/status");
+      const st = await api("/v1/agent/status", { signal });
+      signal.throwIfAborted();
       $("ask-panel").hidden = !(st && st.enabled);
       askStreaming = !!(st && st.enabled && st.stream);
+      setAskContext(!!(st && st.enabled && st.ask_context === true));
       showAskModes(!!(st && st.enabled && st.answer === true));
       const caps = st && st.generation;
       $("ask-settings").hidden = !caps;
@@ -627,8 +698,10 @@
         reasoning.disabled = efforts.length === 0;
       }
     } catch (_) {
+      if (signal.aborted) return;
       $("ask-panel").hidden = true;
       askStreaming = false;
+      setAskContext(false);
       showAskModes(false);
     }
   }
@@ -791,6 +864,17 @@
     }
   }
 
+  function finishTextAnswer(res, statusNode, question, shared) {
+    statusNode.textContent = "";
+    renderAnswer(res);
+    if (shared) {
+      clearAnswerJSONDownload();
+      clearAskProgress();
+      followUpBoxes = [];
+      rememberAnswer(question, res.answer);
+    }
+  }
+
   // parseSSEFrame parses one SSE block ("event: x\ndata: {...}"); comments
   // and frames without a JSON payload return null.
   function parseSSEFrame(frame) {
@@ -816,20 +900,23 @@
     return li;
   }
 
-  // askViaStream asks for the SSE representation. It renders
-  // tool calls as provisional rows and uses the done payload for the answer.
-  async function askViaStream(request, statusNode) {
+  // The done payload completes the answer. Progress for a shared conversation
+  // is provisional so a canceled or failed ask leaves the last answer intact.
+  async function askViaStream(request, statusNode, signal, shared) {
     const res = await api("/v1/agent/ask", {
       method: "POST",
       json: request,
       accept: "text/event-stream",
+      signal,
     });
+    signal?.throwIfAborted();
     if (!res.body || !res.body.getReader) {
       throw new Error("this browser cannot read streams");
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const evidence = $("ask-evidence");
+    const evidence = $(shared ? "ask-live-evidence" : "ask-evidence");
+    const draft = $("ask-live-answer");
     let buffer = "";
     let done = null;
     for (;;) {
@@ -841,6 +928,7 @@
         if (done) break;
         throw err;
       }
+      signal?.throwIfAborted();
       if (chunk.done) break;
       buffer += decoder.decode(chunk.value, { stream: true });
       let idx;
@@ -851,10 +939,11 @@
         if (!ev || done) continue;
         if (ev.name === "tool") {
           evidence.append(toolEventRow(ev.data));
+        } else if (shared && ev.name === "delta" && typeof ev.data.text === "string") {
+          draft.textContent += ev.data.text;
         } else if (ev.name === "done") {
           done = ev.data;
-          statusNode.textContent = "";
-          renderAnswer(done);
+          finishTextAnswer(done, statusNode, request.question, shared);
         } else if (ev.name === "error") {
           const detail =
             (ev.data && (ev.data.detail || ev.data.error)) ||
@@ -1727,12 +1816,7 @@
       if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(error);
       request[key] = value;
     }
-    const productIDs = selectedProducts();
-    const history = boundedAnswerHistory();
-    const context = {};
-    if (productIDs.length) context.product_ids = productIDs;
-    if (history.length) context.history = history;
-    if (productIDs.length || history.length) request.context = context;
+    addAnswerContext(request);
     if (generation) {
       if (Object.values(generation).some((value) => typeof value === "number" && !Number.isFinite(value))) {
         throw new Error("Generation settings must contain finite values.");
@@ -1744,7 +1828,7 @@
 
   async function askStructured(askRequest, statusNode, submit) {
     const controller = new AbortController();
-    structuredRequest = controller;
+    pendingAsk = controller;
     setBusy(submit, true, "Asking…");
     statusNode.className = "muted";
     statusNode.textContent = "thinking…";
@@ -1755,7 +1839,7 @@
         method: "POST", json: request, expectedStatus: 200, signal: controller.signal, withRawText: true,
       });
       // The user may reset the conversation or leave its domain while waiting.
-      if (structuredRequest !== controller) return;
+      if (pendingAsk !== controller) return;
       const res = reply.data;
       rawText = reply.rawText;
       if (res?.contract !== "gkg-answer/2" || !["completed", "incomplete", "failed"].includes(res.status)) {
@@ -1768,17 +1852,67 @@
         return;
       }
       renderStructuredAnswer(res, rawText);
-      answerHistory.push({ role: "user", text: request.input });
-      if (res.output_text) answerHistory.push({ role: "assistant", text: res.output_text });
-      answerHistory = answerHistory.slice(-6);
-      updateAnswerContext();
+      followUpDomain = request.domain;
+      rememberAnswer(request.input, res.output_text);
       statusNode.textContent = structuredAnswerAnnouncement(res);
     } catch (err) {
-      if (structuredRequest !== controller) return;
+      if (pendingAsk !== controller) return;
       showAskFailure(statusNode, structuredError(err), err.rawText ?? rawText);
     } finally {
-      if (structuredRequest === controller) {
-        structuredRequest = null;
+      if (pendingAsk === controller) {
+        pendingAsk = null;
+        if (askContext) updateAnswerContext();
+        setBusy(submit, false);
+      }
+    }
+  }
+
+  async function askText(request, statusNode, submit) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const shared = askContext;
+    if (shared) {
+      pendingAsk = controller;
+    } else {
+      pendingLegacyTextAsk = controller;
+      followUpBoxes = [];
+      clearAnswerJSONDownload();
+      setAnswerDownload("");
+      $("ask-answer").replaceChildren();
+      $("ask-evidence").replaceChildren();
+      $("ask-mode").disabled = true;
+    }
+    setBusy(submit, true, "Asking…");
+    statusNode.className = "muted";
+    statusNode.textContent = "thinking…";
+    try {
+      addCallerInstructions(request);
+      if (shared) addAnswerContext(request);
+      if (askStreaming && typeof ReadableStream === "function" &&
+        typeof ReadableStream.prototype.getReader === "function" && typeof TextDecoder === "function") {
+        await askViaStream(request, statusNode, signal, shared);
+        return;
+      }
+      const res = await api("/v1/agent/ask", {
+        method: "POST",
+        json: request,
+        accept: "application/json",
+        signal,
+      });
+      signal.throwIfAborted();
+      finishTextAnswer(res, statusNode, request.question, shared);
+    } catch (err) {
+      if (!signal.aborted) showAskFailure(statusNode, String(err.message || err));
+    } finally {
+      if (!signal.aborted) {
+        if (shared) {
+          pendingAsk = null;
+          clearAskProgress();
+          updateAnswerContext();
+        } else {
+          pendingLegacyTextAsk = null;
+          $("ask-mode").disabled = false;
+        }
         setBusy(submit, false);
       }
     }
@@ -1798,34 +1932,7 @@
       return;
     }
     if (structuredMode()) return askStructured(request, statusNode, submit);
-    clearAnswerJSONDownload();
-    setAnswerDownload("");
-    setBusy(submit, true, "Asking…");
-    statusNode.className = "muted";
-    statusNode.textContent = "thinking…";
-    $("ask-answer").replaceChildren();
-    $("ask-evidence").replaceChildren();
-    $("ask-mode").disabled = true;
-    try {
-      addCallerInstructions(request);
-      if (askStreaming && typeof ReadableStream === "function" &&
-        typeof ReadableStream.prototype.getReader === "function" && typeof TextDecoder === "function") {
-        await askViaStream(request, statusNode);
-        return;
-      }
-      const res = await api("/v1/agent/ask", {
-        method: "POST",
-        json: request,
-        accept: "application/json",
-      });
-      statusNode.textContent = "";
-      renderAnswer(res);
-    } catch (err) {
-      showAskFailure(statusNode, String(err.message || err));
-    } finally {
-      $("ask-mode").disabled = false;
-      setBusy(submit, false);
-    }
+    return askText(request, statusNode, submit);
   }
 
   // ---- documents + ingest -------------------------------------------------
@@ -2141,13 +2248,18 @@
     }
     $("ask-mode").addEventListener("change", () => {
       updateAnswerSettings();
-      resetAnswerConversation(true);
+      if (askContext) {
+        cancelPendingAsk();
+        updateAnswerContext();
+      } else {
+        resetAnswerConversation(true);
+      }
       if (structuredMode()) chooseStructuredDomain();
-      else clearAutomaticAskDomain();
+      else if (!askContext) clearAutomaticAskDomain();
     });
     $("ask-domain").addEventListener("change", () => {
       autoStructuredDomain = null;
-      if (structuredMode()) resetAnswerConversation(true);
+      if (askContext || structuredMode()) resetAnswerConversation(true);
     });
     $("ask-new-conversation").addEventListener("click", () => resetAnswerConversation());
     $("ask-form").addEventListener("submit", (ev) => {
@@ -2155,6 +2267,8 @@
       ask();
     });
     $("auth-save").addEventListener("click", () => {
+      cancelPendingAsk(pendingLegacyTextAsk);
+      resetAnswerConversation(true);
       apiKey = $("auth-key").value.trim();
       try {
         localStorage.setItem(KEY_STORE, apiKey);

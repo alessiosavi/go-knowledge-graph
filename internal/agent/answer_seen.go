@@ -33,6 +33,8 @@ type Link struct {
 
 type seenIndex struct {
 	products         map[string]string
+	graphProducts    map[string]string
+	productStores    map[string]struct{}
 	texts            map[string][]answerCardText
 	excerpts         map[string][]Excerpt
 	links            map[string][]Link
@@ -42,10 +44,12 @@ type seenIndex struct {
 
 func newSeenIndex() *seenIndex {
 	return &seenIndex{
-		products: make(map[string]string),
-		texts:    make(map[string][]answerCardText),
-		excerpts: make(map[string][]Excerpt),
-		links:    make(map[string][]Link),
+		products:      make(map[string]string),
+		graphProducts: make(map[string]string),
+		productStores: make(map[string]struct{}),
+		texts:         make(map[string][]answerCardText),
+		excerpts:      make(map[string][]Excerpt),
+		links:         make(map[string][]Link),
 	}
 }
 
@@ -78,8 +82,16 @@ func (s *seenIndex) addProduct(id, productID string) {
 		s.observedProducts[productID] = struct{}{}
 	}
 	s.products[productID] = productID
+	s.recordProductStore(productID)
 	if id != "" {
 		s.products[id] = productID
+		s.graphProducts[id] = productID
+	}
+}
+
+func (s *seenIndex) recordProductStore(productID string) {
+	if store, err := productobs.ProductStoreFromID(productID); err == nil {
+		s.productStores[store] = struct{}{}
 	}
 }
 

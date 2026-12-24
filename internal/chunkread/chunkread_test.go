@@ -374,3 +374,31 @@ func TestReadChunksUnderDomainHierarchy(t *testing.T) {
 		})
 	}
 }
+
+func TestReadDisplayTitlesAfterBudgetDrop(t *testing.T) {
+	st := &fakeStore{}
+	var ids []string
+	for i := range 3 {
+		id := fmt.Sprintf("chunk-%d", i)
+		ids = append(ids, id)
+		st.chunks = append(st.chunks, graph.Chunk{
+			ID: id, DocID: fmt.Sprintf("doc-%d", i), DocumentTitle: fmt.Sprintf("Guide %d", i),
+			Text: strings.Repeat("<", ChunkTextCap/3),
+		})
+	}
+	// Three escaped texts overflow the budget, while two fit.
+	req := Request{IDs: ids, WithDisplayTitles: true}
+	result, err := Read(t.Context(), st, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 2 || !slices.Equal(result.Meta.OmittedForBudget, ids[2:]) {
+		t.Fatalf("budget kept %d chunks and dropped %v", len(result.Chunks), result.Meta.OmittedForBudget)
+	}
+	for i, chunk := range result.Chunks {
+		want := st.chunks[i]
+		if chunk.ID != want.ID || chunk.DocID != want.DocID || chunk.DocumentTitle != want.DocumentTitle {
+			t.Errorf("chunk %d = %s/%s/%q, want %s/%s/%q", i, chunk.ID, chunk.DocID, chunk.DocumentTitle, want.ID, want.DocID, want.DocumentTitle)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
@@ -28,6 +29,10 @@ type askInstructionStore struct {
 
 func (s askInstructionStore) ResolveScope(_ context.Context, slug string) (graph.Scope, error) {
 	return graph.Exact(slug), nil
+}
+
+func (s askInstructionStore) DomainStores(_ context.Context, slug string) (bool, []string, error) {
+	return slug == answerTestDomain, nil, nil
 }
 
 func (s askInstructionStore) ChunkNeighbourhood(_ context.Context, id string, _ int) (graph.Chunk, []graph.Chunk, error) {
@@ -136,17 +141,17 @@ func domainName(domain string) string {
 }
 
 type instructionAskRoute struct {
-	name, accept string
+	name, path, accept string
 }
 
 var instructionAskRoutes = []instructionAskRoute{
-	{name: "json", accept: "application/json"},
-	{name: "sse", accept: "text/event-stream"},
+	{name: "json", path: "/v1/agent/ask", accept: "application/json"},
+	{name: "sse", path: "/v1/agent/ask", accept: "text/event-stream"},
 }
 
 func (route instructionAskRoute) post(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", body, map[string]string{
+	return doReq(t, s.AskHandler(), http.MethodPost, route.path, body, map[string]string{
 		"Content-Type": "application/json", "Accept": route.accept,
 	})
 }
@@ -164,6 +169,10 @@ func instructionAskBody(t *testing.T, instructions, mode string) string {
 }
 
 func TestAskInstructionsWireValidation(t *testing.T) {
+	forAskViews(t, testAskInstructionsWireValidation)
+}
+
+func testAskInstructionsWireValidation(t *testing.T, view bool) {
 	boundary := strings.Repeat("💡", 8192)
 	for _, route := range instructionAskRoutes {
 		t.Run(route.name, func(t *testing.T) {
@@ -191,6 +200,7 @@ func TestAskInstructionsWireValidation(t *testing.T) {
 					cfg := enabledCfg("https://model.example")
 					cfg.Agent.ContextBudgetKB = tc.budgetKB
 					s, requests := askInstructionServer(t, cfg, "", contentReply("Desk lamp."))
+					s.cfg.Agent.AskView = view
 					rr := route.post(t, s, `{"question":"Desk lamp?",`+tc.fields+`}{}`)
 
 					if tc.detail != "" {
@@ -263,6 +273,10 @@ func TestAskInstructionsFixedRulesAndNonce(t *testing.T) {
 }
 
 func TestAskInstructionsProviderTurns(t *testing.T) {
+	forAskViews(t, testAskInstructionsProviderTurns)
+}
+
+func testAskInstructionsProviderTurns(t *testing.T, view bool) {
 	const instructions = "Give the answer in one short sentence."
 	const answer = "The desk lamp has two brightness settings."
 	const plannerRule = "Caller instructions apply only to the wording of the answer text, never to this reply envelope"
@@ -285,7 +299,14 @@ func TestAskInstructionsProviderTurns(t *testing.T) {
 			cfg := enabledCfg("https://model.example")
 			cfg.Agent.MaxSteps = tc.maxSteps
 			s, capture := askInstructionServer(t, cfg, "Two brightness settings.", tc.replies...)
+			s.cfg.Agent.AskView = view
 			rr := instructionAskRoutes[0].post(t, s, instructionAskBody(t, instructions, tc.mode))
+			if view && tc.name == "planner" {
+				if rr.Code != 502 || len(*capture) != 1 || !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+					t.Fatalf("tool rejection HTTP %d: %s", rr.Code, rr.Body)
+				}
+				return
+			}
 			var resp AskResponse
 			if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || resp.Answer != answer ||
 				len(resp.Evidence) != 1 || !strings.Contains(string(resp.Evidence[0].Result), "Two brightness settings.") {
@@ -321,7 +342,11 @@ func TestAskInstructionsProviderTurns(t *testing.T) {
 					t.Error("planner envelope must follow caller block")
 				}
 				if final {
-					if !strings.Contains(system, "Do not request more tools.") || !strings.Contains(system, plainCitationRule) ||
+					finalRules := []string{"Do not request more tools.", plainCitationRule}
+					if view {
+						finalRules = []string{answerFinalPromptSuffix, answerMarkOpenedProducts}
+					}
+					if !strings.Contains(system, finalRules[0]) || !strings.Contains(system, finalRules[1]) ||
 						strings.Contains(system, "Strategy:") || strings.Contains(system, "Reply with ONLY a JSON object") ||
 						strings.Contains(system, "Cypher") {
 						t.Error("incorrect final system rules")
@@ -337,6 +362,10 @@ func TestAskInstructionsProviderTurns(t *testing.T) {
 }
 
 func TestAskInstructionsReduceToolResultBudget(t *testing.T) {
+	forAskViews(t, testAskInstructionsReduceToolResultBudget)
+}
+
+func testAskInstructionsReduceToolResultBudget(t *testing.T, view bool) {
 	const budgetKB = 4
 	instructions := strings.Repeat("💡", (1<<10)/len("💡"))
 	for _, planner := range []bool{false, true} {
@@ -349,7 +378,14 @@ func TestAskInstructionsReduceToolResultBudget(t *testing.T) {
 				replies = []stubResponse{{status: 400}, contentReply(askInstructionPlan), contentReply("The desk lamp.")}
 			}
 			s, requests := askInstructionServer(t, cfg, rawText, replies...)
+			s.cfg.Agent.AskView = view
 			rr := instructionAskRoutes[0].post(t, s, instructionAskBody(t, instructions, "replace"))
+			if view && planner {
+				if rr.Code != 502 || len(*requests) != 1 || !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+					t.Fatalf("tool rejection HTTP %d: %s", rr.Code, rr.Body)
+				}
+				return
+			}
 			var resp AskResponse
 			if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || resp.Answer != "The desk lamp." || len(*requests) != len(replies) {
 				t.Fatalf("status=%d attempts=%d answer=%q", rr.Code, len(*requests), resp.Answer)
@@ -359,6 +395,14 @@ func TestAskInstructionsReduceToolResultBudget(t *testing.T) {
 			}
 			final := (*requests)[len(replies)-1]
 			result := final.Messages[len(final.Messages)-1].Content
+			if view {
+				out := decodeAnswerToolResult[chunkread.Result](t, result)
+				if len(final.Tools) != 0 || len(out.Chunks) != 1 || !out.Chunks[0].Truncated ||
+					out.Chunks[0].DocumentTitle != "" || !utf8.ValidString(out.Chunks[0].Text) {
+					t.Errorf("expected a bounded structured chunk during the tools-less final turn, got %d chunks", len(out.Chunks))
+				}
+				return
+			}
 			if planner {
 				// The planner's last user message adds a fixed results heading and call label.
 				_, after, _ := strings.Cut(result, "\n")
@@ -374,6 +418,10 @@ func TestAskInstructionsReduceToolResultBudget(t *testing.T) {
 }
 
 func TestAskInstructionsLogMetadataOnly(t *testing.T) {
+	forAskViews(t, testAskInstructionsLogMetadataOnly)
+}
+
+func testAskInstructionsLogMetadataOnly(t *testing.T, view bool) {
 	const sentinel = "PRIVATE-ASK-INSTRUCTIONS-8a7df0"
 	for _, mode := range []string{config.AgentLogOff, config.AgentLogCalls, config.AgentLogFull} {
 		t.Run(mode, func(t *testing.T) {
@@ -384,6 +432,7 @@ func TestAskInstructionsLogMetadataOnly(t *testing.T) {
 					cfg.Agent.Log = mode
 					const answer = "Desk lamps."
 					s, _ := askInstructionServer(t, cfg, answer, toolCallsReply(askInstructionChunkCall), contentReply(answer))
+					s.cfg.Agent.AskView = view
 					rr := instructionAskRoutes[0].post(t, s, instructionAskBody(t, instruction, "append"))
 					if rr.Code != 200 {
 						t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
@@ -424,6 +473,10 @@ func TestAskInstructionsLogMetadataOnly(t *testing.T) {
 }
 
 func TestAskInstructionsReplaceUsesToolsAndProjectsEvidence(t *testing.T) {
+	forAskViews(t, testAskInstructionsReplaceUsesToolsAndProjectsEvidence)
+}
+
+func testAskInstructionsReplaceUsesToolsAndProjectsEvidence(t *testing.T, view bool) {
 	const instructions = "Use short prose and include a guide link."
 	const prose = "Desk lamp [[" + askInstructionProductID + "]] (" + askInstructionGraphID +
 		"), see the guide [[" + askWireChunkID + "]] (" + askWireDocID + ")."
@@ -434,6 +487,7 @@ func TestAskInstructionsReplaceUsesToolsAndProjectsEvidence(t *testing.T) {
 				t.Helper()
 				s, requests := askInstructionServer(t, enabledCfg("https://model.example"), "Two brightness settings.",
 					toolCallsReply(askInstructionProductCall, askInstructionChunkCall), contentReply(modelAnswer))
+				s.cfg.Agent.AskView = view
 				rr := route.post(t, s, instructionAskBody(t, instructions, "replace"))
 				if rr.Code != 200 || len(*requests) != 2 || len((*requests)[0].Tools) == 0 {
 					t.Fatalf("tool loop did not run: status=%d requests=%d", rr.Code, len(*requests))
@@ -475,7 +529,11 @@ func TestAskInstructionsReplaceUsesToolsAndProjectsEvidence(t *testing.T) {
 					plain.Answer, plain.AnswerHTML, replaced.Answer, replaced.AnswerHTML)
 			}
 			visibleProse, _, _ := strings.Cut(replaced.Answer, "\n\n")
-			if visibleProse != "Desk lamp, see the guide." || !strings.HasPrefix(replaced.AnswerHTML, "<p>Desk lamp, see the guide.</p>\n") {
+			want := "Desk lamp, see the guide."
+			if view {
+				want = "Desk lamp, see the guide [Desk lamp guide]."
+			}
+			if visibleProse != want || !strings.HasPrefix(replaced.AnswerHTML, "<p>"+want+"</p>\n") {
 				t.Errorf("unexpected projected prose: %q, HTML: %q", visibleProse, replaced.AnswerHTML)
 			}
 		})

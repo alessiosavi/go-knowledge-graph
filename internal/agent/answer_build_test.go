@@ -18,12 +18,12 @@ const (
 )
 
 func buildAnswer(run answerRun, cards graph.ProductCards, docs map[string]graph.ChunkDocument, domain string) answerData {
-	return buildMarkedAnswer(run, resolveResponseMarks(run.Text, run.Seen, config.MaxAnswerProducts), cards, docs, domain)
+	return buildMarkedAnswer(run, resolveAnswerMarks(run.Text, run.Seen, config.MaxAnswerProducts), cards, docs, domain)
 }
 
-func answerWireJSON(t *testing.T, answer answerData) string {
-	t.Helper()
-	return answerJSON(t, projectResponse(answer, "", "", 0, nil, nil, allResponseIncludes, responseRunState{}))
+func projectFullAnswer(answer answerData) responseResult {
+	includes, _ := parseResponseIncludes([]string{"all"})
+	return projectResponse(answer, "ask_fixture", "conv_fixture", 1, nil, nil, includes, responseRunState{})
 }
 
 func answerCard(id, graphID string, features ...graph.ProductEvidence) graph.ProductCard {
@@ -76,7 +76,7 @@ func TestAnswerCardTextsCapAndFirstSeenOrder(t *testing.T) {
 		seen.record("search", out)
 	}
 	cards := graph.ProductCards{Cards: map[string]graph.ProductCard{card.ProductID: card}}
-	raw := answerWireJSON(t, buildAnswer(answerRun{Text: "[[" + lampA + "]]", Seen: seen}, cards, nil, answerTestDomain))
+	raw := answerJSON(t, projectFullAnswer(buildAnswer(answerRun{Text: "[[" + lampA + "]]", Seen: seen}, cards, nil, answerTestDomain)))
 	var response struct {
 		Products []struct {
 			Texts []struct {
@@ -228,12 +228,12 @@ func answerPassageFixture() (answerRun, graph.ProductCards, map[string]graph.Chu
 	seen := newSeenIndex()
 	seen.addProduct("a", lampA)
 	seen.addProduct("b", lampB)
-	seen.addExcerpt(journeyChunkA, Excerpt{Tool: "get_chunks", Text: "Fixture passage"})
-	seen.addLink(journeyChunkA, Link{ProductID: lampA, Via: []string{"ref"}})
-	seen.addLink(journeyChunkA, Link{ProductID: lampB, Via: []string{"code"}})
-	return answerRun{Text: "Pick A [[" + lampA + "]] [[" + journeyChunkA + "]].", Seen: seen}, graph.ProductCards{
+	seen.addExcerpt(responseChunkA, Excerpt{Tool: "get_chunks", Text: "Fixture passage"})
+	seen.addLink(responseChunkA, Link{ProductID: lampA, Via: []string{"ref"}})
+	seen.addLink(responseChunkA, Link{ProductID: lampB, Via: []string{"code"}})
+	return answerRun{Text: "Pick A [[" + lampA + "]] [[" + responseChunkA + "]].", Seen: seen}, graph.ProductCards{
 		Cards: map[string]graph.ProductCard{lampA: answerCard(lampA, "a"), lampB: answerCard(lampB, "b")},
-	}, map[string]graph.ChunkDocument{journeyChunkA: {DocumentID: "doc", Title: "Lamp manual", Source: "manual.pdf"}}
+	}, map[string]graph.ChunkDocument{responseChunkA: {DocumentID: "doc", Title: "Lamp manual", Source: "manual.pdf"}}
 }
 
 func TestAnswerPassageLinksOnlyToCards(t *testing.T) {
@@ -242,15 +242,15 @@ func TestAnswerPassageLinksOnlyToCards(t *testing.T) {
 	if len(got.Passages) != 1 || len(got.Passages[0].Links) != 1 || got.Passages[0].Links[0].ProductID != lampA {
 		t.Fatalf("passages = %+v", got.Passages)
 	}
-	if len(got.Products) != 1 || !slices.Equal(got.Products[0].PassageIDs, []string{journeyChunkA}) {
+	if len(got.Products) != 1 || !slices.Equal(got.Products[0].PassageIDs, []string{responseChunkA}) {
 		t.Errorf("products = %+v", got.Products)
 	}
 }
 
 func TestAnswerExcerptsDedupFirstTool(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
-	run.Seen.addExcerpt(journeyChunkA, Excerpt{Tool: "search", Text: "Fixture passage"})
-	run.Seen.addExcerpt(journeyChunkA, Excerpt{Tool: "search", Text: "Another excerpt"})
+	run.Seen.addExcerpt(responseChunkA, Excerpt{Tool: "search", Text: "Fixture passage"})
+	run.Seen.addExcerpt(responseChunkA, Excerpt{Tool: "search", Text: "Another excerpt"})
 	got := buildAnswer(run, cards, docs, answerTestDomain)
 	if len(got.Passages) != 1 || len(got.Passages[0].Excerpts) != 2 {
 		t.Fatalf("passages = %+v", got.Passages)
@@ -294,7 +294,8 @@ func TestAnswerCapsKeepFirstCitations(t *testing.T) {
 		docs[chunk] = graph.ChunkDocument{DocumentID: "doc"}
 		fmt.Fprintf(&text, "[[%s]] [[%s]] [[%s]] ", product, chunk, product)
 	}
-	text.WriteString("[[shop.example:unseen]]")
+	text.WriteString("[[shop.example:unseen]] [[" + responseChunkB + "]]")
+	seen.addExcerpt(responseChunkB, Excerpt{Tool: "search", Text: "Moved"})
 	delete(docs, fmt.Sprintf("%032x-c0", 12))
 	got := buildAnswer(answerRun{Text: text.String(), Seen: seen}, cards, docs, answerTestDomain)
 	if len(got.Products) != 10 || len(got.Passages) != 9 || got.Dropped.NotFound != 1 || got.Dropped.NotReturned != 1 {
@@ -347,7 +348,7 @@ func answerCardGraphIDs(cards []answerCardData) []string {
 func TestAnswerNoActiveRelease(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
 	cards.AsOf.Stores = []graph.StoreWatermark{{Store: "shop.example"}}
-	got := answerWireJSON(t, buildAnswer(run, cards, docs, answerTestDomain))
+	got := answerJSON(t, projectFullAnswer(buildAnswer(run, cards, docs, answerTestDomain)))
 	for _, part := range []string{`"features":[]`, `"as_of":{"release_id":null,"activation_seq":null,"stores":[{"store":"shop.example","materialized_activation_seq":null}]}`, `"warnings":[]`} {
 		if !strings.Contains(got, part) {
 			t.Errorf("missing %s in %s", part, got)
@@ -391,8 +392,8 @@ func TestAnswerOutcomeMapping(t *testing.T) {
 
 func TestAnswerPageOnlyMarkNotCited(t *testing.T) {
 	seen := newSeenIndex()
-	seen.addLink("page", Link{ProductID: lampA, Kind: "page"})
-	got := buildAnswer(answerRun{Text: "See [[0000000000000000000000000000000e-c0]].", Seen: seen}, graph.ProductCards{}, nil, answerTestDomain)
+	seen.addLink(responseChunkA, Link{ProductID: lampA, Kind: "page"})
+	got := buildAnswer(answerRun{Text: "See [[" + responseChunkA + "]].", Seen: seen}, graph.ProductCards{}, nil, answerTestDomain)
 	if len(got.Passages) != 0 || got.Dropped.NotReturned != 1 || got.Dropped.NotFound != 0 {
 		t.Fatalf("passages = %+v, dropped = %+v", got.Passages, got.Dropped)
 	}
@@ -400,11 +401,10 @@ func TestAnswerPageOnlyMarkNotCited(t *testing.T) {
 
 func TestAnswerBracketIDViaGraphID(t *testing.T) {
 	const productID = "shop.example:a[b]"
-	const graphID = "000000000000000000000000000000a0"
 	seen := newSeenIndex()
-	seen.addProduct(graphID, productID)
-	cards := graph.ProductCards{Cards: map[string]graph.ProductCard{productID: answerCard(productID, graphID)}}
-	got := buildAnswer(answerRun{Text: "Pick [[" + graphID + "]].", Seen: seen}, cards, nil, answerTestDomain)
+	seen.addProduct("0000000000000000000000000000000a", productID)
+	cards := graph.ProductCards{Cards: map[string]graph.ProductCard{productID: answerCard(productID, "a")}}
+	got := buildAnswer(answerRun{Text: "Pick [[0000000000000000000000000000000a]].", Seen: seen}, cards, nil, answerTestDomain)
 	if len(got.Products) != 1 || got.Products[0].ProductID != productID {
 		t.Fatalf("products = %+v", got.Products)
 	}
@@ -412,14 +412,14 @@ func TestAnswerBracketIDViaGraphID(t *testing.T) {
 
 func TestAnswerContextOnlyMarkCounted(t *testing.T) {
 	got := buildAnswer(answerRun{Text: "Pick [[shop.example:context]].", Seen: newSeenIndex()}, graph.ProductCards{}, nil, answerTestDomain)
-	if got.Dropped.NotReturned != 1 || strings.Contains(answerWireJSON(t, got), "shop.example:context") {
+	if got.Dropped.NotReturned != 1 || strings.Contains(got.Summary, "shop.example:context") {
 		t.Fatalf("answer = %+v", got)
 	}
 }
 
 func TestAnswerProductTypeNull(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
-	raw := answerWireJSON(t, buildAnswer(run, cards, docs, answerTestDomain))
+	raw := answerJSON(t, projectFullAnswer(buildAnswer(run, cards, docs, answerTestDomain)))
 	if !strings.Contains(raw, `"product_type":null`) {
 		t.Errorf("card has no explicit null product_type: %s", raw)
 	}
@@ -431,7 +431,7 @@ func TestAnswerEvidenceVerbatim(t *testing.T) {
 	evidence := answerEvidence("weight", " 120 g ")
 	card.Features = []graph.ProductEvidence{evidence}
 	cards.Cards[lampA] = card
-	raw := answerWireJSON(t, buildAnswer(run, cards, docs, answerTestDomain))
+	raw := answerJSON(t, projectFullAnswer(buildAnswer(run, cards, docs, answerTestDomain)))
 	if !strings.Contains(raw, `"features":[`+answerJSON(t, evidence)+"]") || strings.Contains(raw, `"typed":`) || strings.Contains(raw, `"items":`) {
 		t.Errorf("evidence projection changed: %s", raw)
 	}
@@ -440,15 +440,15 @@ func TestAnswerEvidenceVerbatim(t *testing.T) {
 func TestAnswerSearchExcerptBeyond4KiB(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
 	text := strings.Repeat("x", 4096) + " rated for 120 V"
-	run.Seen.excerpts[journeyChunkA] = nil
-	run.Seen.addExcerpt(journeyChunkA, Excerpt{Tool: "get_chunks", Text: text[:4096], Truncated: true})
-	run.Seen.addExcerpt(journeyChunkA, Excerpt{Tool: "search", Text: text})
+	run.Seen.excerpts[responseChunkA] = nil
+	run.Seen.addExcerpt(responseChunkA, Excerpt{Tool: "get_chunks", Text: text[:4096], Truncated: true})
+	run.Seen.addExcerpt(responseChunkA, Excerpt{Tool: "search", Text: text})
 	got := buildAnswer(run, cards, docs, answerTestDomain)
 	if len(got.Passages) != 1 || len(got.Passages[0].Excerpts) != 2 ||
 		!got.Passages[0].Excerpts[0].Truncated || got.Passages[0].Excerpts[1].Text != text {
 		t.Fatalf("excerpt text or its truncation flag was lost")
 	}
-	raw := answerWireJSON(t, got)
+	raw := answerJSON(t, got)
 	if strings.Count(raw, `"truncated":true`) != 1 || strings.Contains(raw, `"truncated":false`) {
 		t.Error("truncated must appear only for the reported truncation")
 	}
@@ -456,11 +456,11 @@ func TestAnswerSearchExcerptBeyond4KiB(t *testing.T) {
 
 func TestAnswerMixedViaVerbatim(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
-	run.Seen.links[journeyChunkA] = []Link{
+	run.Seen.links[responseChunkA] = []Link{
 		{ProductID: lampA, Via: []string{"ref", "code"}, OutsideReturnedText: true},
 		{ProductID: lampA, Kind: "mention"},
 	}
-	raw := answerWireJSON(t, buildAnswer(run, cards, docs, answerTestDomain))
+	raw := answerJSON(t, projectFullAnswer(buildAnswer(run, cards, docs, answerTestDomain)))
 	for _, part := range []string{`"via":["ref","code"]`, `"outside_returned_text":true`, `"kind":"mention"`} {
 		if !strings.Contains(raw, part) {
 			t.Errorf("missing %s in %s", part, raw)
@@ -473,7 +473,7 @@ func TestAnswerMixedViaVerbatim(t *testing.T) {
 
 func TestAnswerPassageWithOnlyUnmarkedLink(t *testing.T) {
 	run, cards, docs := answerPassageFixture()
-	run.Text = "See [[" + journeyChunkA + "]]."
+	run.Text = "See [[" + responseChunkA + "]]."
 	got := buildAnswer(run, cards, docs, answerTestDomain)
 	if len(got.Passages) != 1 || got.Passages[0].Links == nil || len(got.Passages[0].Links) != 0 || len(got.Products) != 0 {
 		t.Fatalf("products = %+v, passages = %+v", got.Products, got.Passages)
@@ -485,7 +485,7 @@ func TestAnswerZeroCardsAsOf(t *testing.T) {
 		ReleaseID: new("rel-1"), ActivationSeq: new(int64(7)),
 		Stores: []graph.StoreWatermark{{Store: "shop.example", MaterializedActivationSeq: new(int64(6))}},
 	}}
-	raw := answerWireJSON(t, buildAnswer(answerRun{Text: "No results.", Seen: newSeenIndex()}, cards, nil, answerTestDomain))
+	raw := answerJSON(t, projectFullAnswer(buildAnswer(answerRun{Text: "No results.", Seen: newSeenIndex()}, cards, nil, answerTestDomain)))
 	if !strings.Contains(raw, `"products":[]`) || !strings.Contains(raw, `"as_of":{"release_id":"rel-1","activation_seq":7,"stores":[{"store":"shop.example","materialized_activation_seq":6}]}`) {
 		t.Errorf("zero-card watermarks = %s", raw)
 	}

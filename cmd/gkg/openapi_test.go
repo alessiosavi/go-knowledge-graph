@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,47 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"go.yaml.in/yaml/v4"
 )
+
+func TestRemovedAgentRoutesReturnNotFound(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Server.APIKey = "test-key"
+	h := newAPIServer(nil, cfg, nil, nil, nil, obs.New()).Handler()
+	for _, path := range []string{"/v1/agent/answer", "/v1/agent/ask/stream"} {
+		t.Run(path, func(t *testing.T) {
+			for _, bearer := range []string{"", "Bearer test-key"} {
+				r := httptest.NewRequest(http.MethodPost, path, nil)
+				r.Header.Set("Authorization", bearer)
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, r)
+				unknown := httptest.NewRequest(http.MethodPost, "/v1/agent/unknown", nil)
+				unknown.Header.Set("Authorization", bearer)
+				want := httptest.NewRecorder()
+				h.ServeHTTP(want, unknown)
+				if bearer != "" && want.Code != http.StatusNotFound {
+					t.Fatalf("authenticated unknown path status=%d, want 404", want.Code)
+				}
+				if rr.Code != want.Code || rr.Body.String() != want.Body.String() {
+					t.Errorf("authenticated=%v got %d %q, want %d %q", bearer != "", rr.Code, rr.Body, want.Code, want.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentStatusOmitsRemovedRouteUsage(t *testing.T) {
+	h := newAPIServer(nil, config.Config{}, nil, nil, nil, obs.New()).Handler()
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/agent/status", nil))
+	var status map[string]json.RawMessage
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &status) != nil {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body)
+	}
+	for _, key := range []string{"deprecated_routes", "deprecated_routes_error"} {
+		if _, ok := status[key]; ok {
+			t.Errorf("status contains %s", key)
+		}
+	}
+}
 
 // TestOpenAPIRoutes covers the production wiring (including conditional metrics
 // and the unconditional agent mounts), not a second list of expected routes.
@@ -49,7 +91,7 @@ func TestOpenAPIAgentAuthErrors(t *testing.T) {
 	}
 	eventKinds := ask["200"].Content["text/event-stream"].Events["error"].Properties["error"].Enum
 	for _, kind := range []string{llmauth.PermanentClass, llmauth.TransientClass} {
-		if got := ask["502"].Content["application/json"].Examples[kind].Value.Error; got != kind {
+		if ask["502"].Content["application/json"].Examples[kind].Value.Error != kind {
 			t.Errorf("ask JSON 502 lacks an example for %s", kind)
 		}
 		if !slices.Contains(eventKinds, kind) {
@@ -219,24 +261,6 @@ paths:
 	}
 }
 
-func TestRemovedAgentRoutesReturnNotFound(t *testing.T) {
-	cfg := config.Config{}
-	cfg.Server.APIKey = "test-key"
-	h := newAPIServer(nil, cfg, nil, nil, nil, obs.New()).Handler()
-	for _, suffix := range [][]string{{"answer"}, {"ask", "stream"}} {
-		path := "/v1/agent/" + strings.Join(suffix, "/")
-		t.Run(path, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, path, nil)
-			r.Header.Set("Authorization", "Bearer test-key")
-			rr := httptest.NewRecorder()
-			h.ServeHTTP(rr, r)
-			if rr.Code != http.StatusNotFound || rr.Header().Get("Deprecation") != "" || rr.Header().Get("Link") != "" {
-				t.Errorf("status=%d headers=%v, want unmounted route", rr.Code, rr.Header())
-			}
-		})
-	}
-}
-
 func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 	cfg := config.Config{}
 	cfg.Server.APIKey = "test-key"
@@ -263,7 +287,6 @@ func TestAgentMountsRemainGuardedWhenDisabled(t *testing.T) {
 				if rr.Code != want {
 					t.Errorf("authorized=%v code=%d, want %d", authorized, rr.Code, want)
 				}
-
 			}
 		})
 	}

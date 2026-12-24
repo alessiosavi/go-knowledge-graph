@@ -1,0 +1,790 @@
+{
+  "ask": {
+    "request_sha256": [
+      "8c1b34823c76d6ee52201b76a7f121536ac1462f3fadaab31ca55f64dd41cea0",
+      "5853c2cafcc15e6bfc7f245bbe4602b1a215f9f88216d31c30bf2dc1fc10b5d6"
+    ],
+    "http_status": 200,
+    "reply": {
+      "answer": "The first lamp.",
+      "answer_html": "\u003cp\u003eThe first lamp.\u003c/p\u003e\n",
+      "evidence": [
+        {
+          "tool": "search",
+          "label": "Searching the catalogue: lamps",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "steps": 1
+    }
+  },
+  "responses/no-vocabulary/append": {
+    "request_sha256": [
+      "11e058e2c2296734d0cd98fab70db12bf31b1aad3a8a5aee007aff70b52b18c0",
+      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "stored": false,
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5180,
+        "output_tokens": 20,
+        "total_tokens": 5200,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  },
+  "responses/no-vocabulary/replace": {
+    "request_sha256": [
+      "65286f6f2667fdb70fdb50be9ac7efe1aaee78827a091ed5244bc2fd0cfdd8e5",
+      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "stored": false,
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5078,
+        "output_tokens": 20,
+        "total_tokens": 5098,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  },
+  "responses/stored/append": {
+    "request_sha256": [
+      "421186913c9fef1b308ee36a027a89220e7070a9f5393cd868aa66c59a82aed2",
+      "23ee0d0cad53312d34176028281168ce4094adaa25ec59cf3ff898d68a58fc50"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "previous_response_id": "fixture-0",
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5176,
+        "output_tokens": 20,
+        "total_tokens": 5196,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  },
+  "responses/stored/replace": {
+    "request_sha256": [
+      "9a2d2fb310e6ae3ec7bb46c75bb872c818baaa4e7700b751b5bfad8814e5502c",
+      "1590383428fba8a806928b1e405e038eeae1dd2d2b540d4376db879bdb465ac3"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "previous_response_id": "fixture-0",
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5076,
+        "output_tokens": 20,
+        "total_tokens": 5096,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  },
+  "responses/unapplied/append": {
+    "request_sha256": [
+      "11e058e2c2296734d0cd98fab70db12bf31b1aad3a8a5aee007aff70b52b18c0",
+      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "stored": false,
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5180,
+        "output_tokens": 20,
+        "total_tokens": 5200,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  },
+  "responses/unapplied/replace": {
+    "request_sha256": [
+      "65286f6f2667fdb70fdb50be9ac7efe1aaee78827a091ed5244bc2fd0cfdd8e5",
+      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
+    ],
+    "http_status": 200,
+    "reply": {
+      "alternatives": [],
+      "as_of": {
+        "release_id": null,
+        "activation_seq": null,
+        "stores": []
+      },
+      "comparison": null,
+      "complete": true,
+      "contract": "gkg-answer/2",
+      "domain": "catalog",
+      "dropped": {
+        "not_returned": 0,
+        "not_found": 0
+      },
+      "object": "agent.response",
+      "output_text": "The first lamp.",
+      "passages": [],
+      "products": [
+        {
+          "product_id": "shop.example:1031",
+          "title": "Lamp a",
+          "id": "a",
+          "store": "shop.example",
+          "domain": "catalog",
+          "brand": "",
+          "category": "",
+          "subcategory": "",
+          "product_type": null,
+          "link": "",
+          "commerce": null,
+          "features": [
+            {
+              "feature": {
+                "id": "weight",
+                "name": "",
+                "kind": "",
+                "cardinality": "",
+                "canonical_unit": null,
+                "key": "",
+                "rev": "",
+                "definition": "",
+                "definition_digest": ""
+              },
+              "source_key": "spec",
+              "raw": "120 g",
+              "split_status": "",
+              "conflict": false,
+              "numeric": false,
+              "release_id": "rel-1"
+            }
+          ],
+          "features_omitted": 0,
+          "texts": [],
+          "texts_omitted": 0,
+          "passage_ids": []
+        }
+      ],
+      "sources": [],
+      "status": "completed",
+      "stored": false,
+      "tool_calls": [
+        {
+          "tool": "search",
+          "arguments": {
+            "query": "lamps",
+            "kind": "product"
+          },
+          "result": {
+            "hits": [
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "a",
+                "title": "Lamp a",
+                "store": "shop.example",
+                "product_id": "shop.example:1031"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "b",
+                "title": "Lamp b",
+                "store": "shop.example",
+                "product_id": "shop.example:1032"
+              },
+              {
+                "domain": "catalog",
+                "kind": "product",
+                "id": "c",
+                "title": "Lamp c",
+                "store": "shop.example",
+                "product_id": "shop.example:1033"
+              }
+            ]
+          }
+        }
+      ],
+      "trace": {
+        "steps": 1,
+        "tools": [
+          "search"
+        ]
+      },
+      "usage": {
+        "input_tokens": 5078,
+        "output_tokens": 20,
+        "total_tokens": 5098,
+        "steps": 1,
+        "tool_calls": 1,
+        "estimated": true
+      },
+      "warnings": [
+        "budget_final"
+      ]
+    }
+  }
+}

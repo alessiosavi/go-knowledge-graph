@@ -13,9 +13,9 @@ GKG_PRODUCTS_RUNBOOK_DIR=$(cd "$GKG_PRODUCTS_RUNBOOK_DIR" && pwd -P)
 export GKG_PRODUCTS_RUNBOOK_DIR
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-image=$(awk '$1 == "image:" && $2 ~ /^memgraph\/memgraph:3\.14\.0@sha256:/ { print $2 }' "$repo/deploy/docker-compose.yml")
-if [[ ! "$image" =~ ^memgraph/memgraph:3\.14\.0@sha256:[a-f0-9]{64}$ ]]; then
-    printf 'Expected one digest-pinned Memgraph 3.14.0 image in deploy/docker-compose.yml\n' >&2
+image=$(awk '$1 == "image:" && $2 ~ /^memgraph\/memgraph:/ { print $2 }' "$repo/deploy/docker-compose.yml")
+if [[ ! "$image" =~ ^memgraph/memgraph:[0-9]+\.[0-9]+\.[0-9]+@sha256:[a-f0-9]{64}$ ]]; then
+    printf 'Expected one digest-pinned Memgraph release image in deploy/docker-compose.yml\n' >&2
     exit 1
 fi
 existing=$(docker ps -aq --filter "name=^/${name}$")

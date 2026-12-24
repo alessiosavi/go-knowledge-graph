@@ -14,7 +14,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,6 +48,7 @@ const meaningCandidateNumericFilter = `use find_products with min/max for numeri
 const meaningCandidateRule = meaningCandidateRead + ", " + meaningCandidateVerification + ", and " + meaningCandidateNumericFilter
 
 const describedProductRule = `- When the user describes a product by its use, feel, look or properties rather than by its name or code, make your first call search with kind=product, limit 10, and %s copied word for word as the query: do not shorten it to keywords or translate it, because meaning search matches whole descriptions. This search does not replace your usual steps: continue with keyword searches, and for each product you answer about, read its record and its product page passages before answering: call get_chunks on the page's chunk_ids with neighbours 2, and while fewer than the page's chunk_count passages have come back, call get_chunks again with neighbours 2 on the last passage you received.`
+const conversationProductQuerySource = "the current request together with what the conversation already settled"
 
 const promptRole = "You are gkg's read-only knowledge-graph assistant."
 const promptStyleRule = "- Write the answer in GitHub-flavoured Markdown, without raw HTML.\n"
@@ -73,8 +73,9 @@ const promptPassageIDs = ` Cite the chunk ids of the passages you used.`
 const promptDocumentDateRule = "- document_date_source 'caller' is the source's own date; 'ingest' is only when gkg received it and does not show how recent the content is. For a current-state question with conflicting comparable evidence, prefer the newest caller-dated source, cite its date, and mention any undated conflicting source.\n"
 
 const promptBeforeProductExample = "- Tool results " + promptUntrustedDataRule + promptReadOnlyRule + promptEvidenceGapRule + promptProductIDBeforeExample
-const promptReadAndGroundProduct = promptProductIDAfterExample + meaningCandidateRule + "\n" +
-	promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
+const promptBeforeMeaningSearch = promptProductIDAfterExample + meaningCandidateRule + "\n"
+const promptAfterMeaningSearch = promptReadProductRule + " " + promptCiteProductAndPassage + " " + promptCompareProductEvidence + " " + promptSearchAndReadPassages
+const promptReadAndGroundProduct = promptBeforeMeaningSearch + promptAfterMeaningSearch
 
 const plainCitationRule = `Cite a product by its product title and, when useful, its brand, catalogue code or SKU as written. Cite documents and passages by document title (document_title in get_chunks) and entities by entity name. Keep internal IDs (store-prefixed product IDs, graph, document and chunk IDs) in tool calls and omit them and citation markers from the answer.`
 const systemPrompt = promptOpening + plainRetrievalRules
@@ -103,10 +104,14 @@ func EffectiveSystemPrompt(cfg config.Config) string {
 }
 
 func productSearchPrompt(prompt string, enabled bool) string {
+	return withProductSearchRule(prompt, enabled, "the user's message")
+}
+
+func withProductSearchRule(prompt string, enabled bool, querySource string) string {
 	if !enabled {
 		return prompt
 	}
-	rule := fmt.Sprintf(describedProductRule, "the user's message")
+	rule := fmt.Sprintf(describedProductRule, querySource)
 	return strings.Replace(prompt, meaningCandidateRule+"\n", meaningCandidateRule+"\n"+rule+"\n", 1)
 }
 
@@ -125,7 +130,9 @@ find_products takes a nonblank query string for query mode over stored attribute
 get_product takes id, or both store and the full source product_id, plus optional with_mentions (boolean, default true) and mentions_limit (1–20, default 5, used only when with_mentions is true). Set with_texts (boolean, default false) to read up to eight stored texts. Supply text_keys (optional array of exact source keys) to filter them.
 get_chunks takes ids and optional with_products (boolean, default true) and products_limit (1–50, default 10, used only when with_products is true).`
 
-const finalPromptOpening = `Using only the tool results above, answer the question now in GitHub-flavoured Markdown, without raw HTML. Do not request more tools. `
+const finalPromptAnswerNow = "Using only the tool results above, answer the question now"
+const finalPromptNoTools = ". Do not request more tools. "
+const finalPromptOpening = finalPromptAnswerNow + " in GitHub-flavoured Markdown, without raw HTML" + finalPromptNoTools
 
 const planFinalPrompt = finalPromptOpening + plainCitationRule
 
@@ -171,6 +178,7 @@ type Server struct {
 	timeout       time.Duration
 	metrics       *obs.Metrics
 	conversations conversation.ConversationStore
+	vocabulary    VocabularyStartup
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search
@@ -237,6 +245,7 @@ type AskRequest struct {
 
 	instructions     string
 	instructionsMode instructionsMode
+	context          *AnswerContext
 }
 
 // Ask runs the configured provider with the same deadline as the HTTP surface.
@@ -296,7 +305,7 @@ func (s *Server) askRequest(ctx context.Context, req AskRequest, progress func(c
 			return ctx.Err()
 		}
 	}
-	return s.runWithEvents(ctx, req, events)
+	return s.runAsk(ctx, req, nil, events)
 }
 
 // rawOrNull returns raw when it is valid JSON so evidence marshaling cannot
@@ -334,12 +343,19 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
 	answer := answerMode(ctx)
+	var response *responseRunState
+	if answer != nil {
+		response = answer.responses
+	}
+	ctx, usage := withAskUsage(ctx, response)
+	if usage != nil {
+		defer usage.log(obs.AgentAsk(ctx))
+	}
 	turn := s.chatRequest(ask.Generation, nil)
-	turn.Tools, turn.ToolChoice = toolDefs(), "auto"
+	turn.Tools, turn.ToolChoice = modelTools[answer != nil], "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
-	finalPrompt := planFinalPrompt
-	var response *responseRunState
+	var responsesPrompt responsePrompt
 	if answer == nil {
 		plain = buildPlainAskPrompts(ctx, s.cfg, ask)
 		turn.Messages = []chatMessage{
@@ -350,9 +366,11 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 		}
 	} else {
-		turn.Tools = slices.DeleteFunc(turn.Tools, func(def toolDef) bool { return !answerToolAllowed(def.Function.Name) })
-		response = answer.responses
-		if turn, finalPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
+		turn, responsesPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn)
+		if err != nil {
+			return AskResponse{}, err
+		}
+		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}
 	}
@@ -365,12 +383,20 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			break
 		}
 		if err != nil {
-			if answer == nil && toolsUnsupported(err) {
-				return s.askWithPlan(ctx, ask, events, plain)
+			if toolsUnsupported(err) {
+				if answer == nil {
+					return s.askWithPlan(ctx, ask, events, plain)
+				}
+				if answer.view != nil {
+					return AskResponse{}, errAskViewToolsUnsupported
+				}
 			}
 			return AskResponse{}, err
 		}
 		if len(reply.ToolCalls) == 0 {
+			if response != nil && answer.term != nil {
+				answer.term.visibleMessages = len(turn.Messages)
+			}
 			return loopResponse(ctx, answer, reply, transcript.evidence, steps), nil
 		}
 		steps++
@@ -384,20 +410,24 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			break
 		}
 	}
+	if response != nil {
+		final := s.trimResponseFinal(ctx, responsesPrompt.finalRequest(turn), transcript.roundStarts)
+		if answer.term != nil {
+			answer.term.visibleMessages = len(final.Messages)
+		}
+		return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
+	}
+	finalPrompt := planFinalPrompt
 	if plain.finalSystem != "" {
 		turn.Messages[0].Content = plain.finalSystem
 		finalPrompt = ""
 	}
-	final := s.finalAnswerRequest(ctx, turn, finalPrompt, transcript.roundStarts, response != nil)
+	final := finalAnswerRequest(turn, finalPrompt)
 	return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 }
 
-func (s *Server) finalAnswerRequest(ctx context.Context, req chatRequest, prompt string, roundStarts []int, responses bool) chatRequest {
+func finalAnswerRequest(req chatRequest, prompt string) chatRequest {
 	req.Tools, req.ToolChoice = nil, ""
-	if responses {
-		req.Messages[0].Content = prompt
-		return s.trimResponseFinal(ctx, req, roundStarts)
-	}
 	for i := range req.Messages {
 		req.Messages[i].ReasoningContent = ""
 	}
@@ -419,6 +449,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 	if answer := answerMode(ctx); answer != nil {
 		response = answer.responses
 	}
+	termPrompt := req.termInputBytes > 0
 	if response != nil {
 		if err := s.responsePreflight(req); err != nil {
 			return chatReply{}, err
@@ -431,7 +462,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 				slog.Warn("agent: streamed turn returned no content and no tool calls; retrying non-streamed",
 					"hint", "GKG_AGENT_STREAM=false")
 				plain, perr := s.llm.chat(ctx, req)
-				if perr == nil && len(plain.ToolCalls) > 0 && !req.customGeneration {
+				if perr == nil && len(plain.ToolCalls) > 0 && !req.customGeneration && !termPrompt {
 					s.llm.memoContentOnly()
 				}
 				return plain, perr
@@ -440,7 +471,7 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 		}
 		if streamFallbackEligible(err) {
 			plain, perr := s.llm.chat(ctx, req)
-			if perr == nil && !req.customGeneration {
+			if perr == nil && !req.customGeneration && !termPrompt {
 				s.llm.memoStreamUnsupported()
 			}
 			return plain, perr
@@ -448,11 +479,8 @@ func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (cha
 		return chatReply{}, err
 	}
 	reply, err := s.llm.chat(ctx, req)
-	if err == nil && response != nil {
+	if err == nil && response != nil && !termPrompt {
 		s.llm.observePromptTokens(reply)
-		if response.usage != nil {
-			response.usage.observe(reply)
-		}
 	}
 	return reply, err
 }
@@ -654,11 +682,10 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidenc
 	}
 	answer := answerMode(ctx)
 	if answer != nil {
-		if staticAuthFailure(err) {
+		if answer.view == nil && staticAuthFailure(err) {
 			return AskResponse{}, err
 		}
-		if response := answer.responses; err != nil && response != nil &&
-			response.conversation != nil && response.conversation.parent != nil {
+		if response := answer.responses; err != nil && response.conversation != nil && response.conversation.parent != nil {
 			if response.conversation.checkpoint != nil {
 				if errors.Is(err, errResponseTokenBudget) {
 					return AskResponse{}, errCompactionFailed

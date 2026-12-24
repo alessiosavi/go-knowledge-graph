@@ -122,7 +122,7 @@ func TestComposeDoclingEntrypoint(t *testing.T) {
 			"MEMGRAPH_PASSWORD=test-only", "GKG_API_KEY=synthetic-test-key", "DOCLING_API_KEY="+key))
 		docling := model.Services["docling"]
 		if len(docling.Entrypoint) != 4 || !slices.Equal(docling.Entrypoint[:2], []string{"/bin/sh", "-c"}) || docling.Entrypoint[3] != "--" {
-			t.Fatal("docling must wrap the image entrypoint with a shell and an explicit $0")
+			t.Fatal("docling must wrap the image command with a shell and an explicit $0")
 		}
 		// `compose config` re-escapes a literal $ as $$ in its output. A source
 		// without $$ would be interpolated at config time (to the host value,
@@ -166,7 +166,7 @@ func TestDoclingEntrypointAPIKey(t *testing.T) {
 printf 'present=%s\nkey=%s\n' "${DOCLING_SERVE_API_KEY+x}" "${DOCLING_SERVE_API_KEY-}"
 printf 'arg=%s\n' "$@"
 `
-	if err := os.WriteFile(filepath.Join(bin, "container-entrypoint"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docling-serve"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -188,7 +188,7 @@ printf 'arg=%s\n' "$@"
 			if err != nil {
 				t.Fatalf("docling wrapper: %v\n%s", err, out)
 			}
-			want := "present=" + tc.present + "\nkey=" + tc.key + "\narg=docling-serve\narg=run\n"
+			want := "present=" + tc.present + "\nkey=" + tc.key + "\narg=run\n"
 			if string(out) != want {
 				t.Fatalf("wrapper output = %q, want %q", out, want)
 			}
@@ -264,6 +264,103 @@ func TestComposeLogRotationOverrides(t *testing.T) {
 		if service.Logging.Driver != "" && (service.Logging.Options["max-size"] != "50m" || service.Logging.Options["max-file"] != "10") {
 			t.Errorf("%s log rotation does not use the overrides", name)
 		}
+	}
+}
+
+func TestComposeJournaldFromMake(t *testing.T) {
+	root := repoRoot(t)
+	unit, err := os.ReadFile(filepath.Join(root, "deploy/aws/box/gkg-stack.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boot []string
+	for _, line := range strings.Split(string(unit), "\n") {
+		if command, ok := strings.CutPrefix(line, "ExecStart="); ok {
+			boot = strings.Fields(command)
+		}
+	}
+	if !slices.Equal(boot, []string{"/usr/bin/flock", "/run/gkg-ops.lock", "/usr/bin/make", "-C", "/opt/gkg", "up-cached"}) ||
+		strings.Contains(string(unit), "EnvironmentFile=") {
+		t.Fatalf("unexpected cached boot command: %q", boot)
+	}
+
+	const base = "deploy/docker-compose.yml"
+	const override = "deploy/compose.journald.yml"
+	settings := "MEMGRAPH_PASSWORD=test-only\nGKG_API_KEY=synthetic-test-key\nGKG_LOG_MAX_SIZE=50m\nGKG_LOG_MAX_FILE=10\n"
+	baseline := renderCompose(t, writeFixture(t, settings))
+	for _, driver := range []string{"unset", "json-file", "journald"} {
+		t.Run(driver, func(t *testing.T) {
+			box := t.TempDir()
+			makefile, err := os.ReadFile(filepath.Join(root, "Makefile"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(box, "Makefile"), makefile, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "deploy"), filepath.Join(box, "deploy")); err != nil {
+				t.Fatal(err)
+			}
+			modeFile := filepath.Join(box, "logging.mode")
+			if driver != "unset" {
+				if err := os.WriteFile(modeFile, []byte(driver+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture := filepath.Join(box, ".env")
+			if err := os.WriteFile(fixture, []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			journalConfig := filepath.Join(box, "journal-config")
+			if err := os.Mkdir(journalConfig, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if driver == "journald" {
+				if err := os.WriteFile(filepath.Join(journalConfig, "50-gkg.conf"), []byte("[Journal]\nStorage=persistent\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Simulate flock on hosts without it and map the unit's checkout to
+			// the fixture. Run with only the test paths under env -i.
+			flock := filepath.Join(box, "flock")
+			if err := os.WriteFile(flock, []byte("#!/bin/sh\n[ \"$1\" = /run/gkg-ops.lock ] || exit 1\nshift\nexec \"$@\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			commands := map[string][]string{
+				"up":        {boot[2], "-n", "-C", box, "up"},
+				"up-cached": {boot[2], "-n", "-C", box, "up-cached"},
+				"unit":      {flock, boot[1], boot[2], "-n", boot[3], box, boot[5]},
+			}
+			for name, args := range commands {
+				t.Run(name, func(t *testing.T) {
+					cmd := exec.Command("/usr/bin/env", append([]string{"-i", "PATH=/usr/bin:/bin", "LOGGING_MODE_FILE=" + modeFile, "GKG_JOURNALD_CONF_DIR=" + journalConfig}, args...)...)
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("make dry run: %v\n%s", err, out)
+					}
+					prefix := `docker compose  --env-file ".env" -f ` + base
+					files := []string{base}
+					if driver == "journald" {
+						prefix += " -f " + override
+						files = append(files, override)
+					}
+					if !strings.Contains(string(out), prefix+" up -d ") {
+						t.Fatalf("wrong compose command in %s:\n%s", name, out)
+					}
+					model := renderCompose(t, fixture, files...)
+					for service, want := range baseline.Services {
+						got := model.Services[service].Logging
+						if driver == "journald" && service == "gkg" {
+							want.Logging.Driver = "journald"
+							want.Logging.Options = map[string]string{"tag": "gkg"}
+						}
+						if !reflect.DeepEqual(got, want.Logging) {
+							t.Errorf("%s logging = %+v, want %+v", service, got, want.Logging)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -515,7 +612,7 @@ func TestDoclingEntrypointSyncWait(t *testing.T) {
 	script := strings.ReplaceAll(docling.Entrypoint[2], "$$", "$")
 	bin := t.TempDir()
 	stub := "#!/bin/sh\nprintf '%s' \"${DOCLING_SERVE_MAX_SYNC_WAIT-unset}\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "container-entrypoint"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docling-serve"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, budget, wait, want string }{

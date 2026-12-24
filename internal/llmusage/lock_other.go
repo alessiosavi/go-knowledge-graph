@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func lockFile(*os.File) error { return errors.New("flock unavailable") }
+func tryLockFile(*os.File) (bool, error) { return false, errors.New("flock unavailable") }
 
 func unlockFile(*os.File) error { return errors.New("flock unavailable") }
 

@@ -57,14 +57,14 @@ func TestAskInvalidDomain(t *testing.T) {
 	stub := newLLMStub(t)
 	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
 	for _, route := range []struct {
-		name    string
+		path    string
 		handler http.Handler
 	}{
-		{"json", s.AskHandler()},
-		{"sse", negotiatedAskStream(s)},
+		{"/v1/agent/ask", s.AskHandler()},
+		{"/v1/agent/ask", s.streamHandler()},
 	} {
-		t.Run(route.name, func(t *testing.T) {
-			rr := doReq(t, route.handler, http.MethodPost, "/v1/agent/ask", `{"question":"Quillon?","domain":"BAD"}`, nil)
+		t.Run(route.path, func(t *testing.T) {
+			rr := doReq(t, route.handler, http.MethodPost, route.path, `{"question":"Quillon?","domain":"BAD"}`, nil)
 			if rr.Code != http.StatusBadRequest {
 				t.Fatalf("invalid domain HTTP %d: %s", rr.Code, rr.Body.String())
 			}
@@ -130,7 +130,7 @@ func TestAskScopeEnforced(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					negotiatedAskStream(s).ServeHTTP(rr, r)
+					s.streamHandler().ServeHTTP(rr, r)
 					for _, line := range strings.Split(rr.Body.String(), "\n") {
 						if strings.HasPrefix(line, "data: ") {
 							var out AskResponse

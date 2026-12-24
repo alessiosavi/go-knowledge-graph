@@ -13,28 +13,32 @@ trap 'exit 1' HUP INT TERM
 failed() { printf 'gkg-box: %s (private diagnostics withheld)\n' "$1" >&2; exit 1; }
 
 # Both credentials expand in the Memgraph container, never on the host.
-# Compare filenames before/after as well as ordering by mtime: a successful
-# console exit without a new snapshot must not silently back up an old file.
 # shellcheck disable=SC2016
 "${compose[@]}" exec -T memgraph sh -c '
   set -eu
   dir=/var/lib/memgraph/snapshots
-  before=$(find "$dir" -type f)
-  printf "CREATE SNAPSHOT;\n" | mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" >/dev/null
-  snapshot=$(ls -1t "$dir" | while IFS= read -r file; do
-    [ -f "$dir/$file" ] || continue
-    if ! printf "%s\n" "$before" | grep -Fxq "$dir/$file"; then
-      printf "%s\n" "$file"
-      break
-    fi
-  done)
-  [ -n "$snapshot" ] || { echo "no new snapshot" >&2; exit 1; }
+  result=$(printf "CREATE SNAPSHOT;\n" |
+    mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" --output-format=csv) || exit 1
+  # mgconsole CSV emits a "path" header and a triple-quoted string value.
+  # Use only the returned file, even if a scheduled snapshot is newer.
+  quote="\"\"\""
+  prefix=$(printf "\"path\"\n%s%s/" "$quote" "$dir")
+  case "$result" in
+    "$prefix"*"$quote") snapshot=${result#"$prefix"}; snapshot=${snapshot%"$quote"} ;;
+    *) exit 2 ;;
+  esac
+  case "$snapshot" in
+    ""|[!A-Za-z0-9_]*|*[!A-Za-z0-9_.-]*|*.tmp) exit 2 ;;
+  esac
+  [ -f "$dir/$snapshot" ] && [ ! -L "$dir/$snapshot" ] || exit 2
   printf "%s\n" "$snapshot"
   wc -c <"$dir/$snapshot"
-' >"$work/snapshot" 2>"$work/error" || failed 'snapshot command failed'
+' >"$work/snapshot" 2>"$work/error" || {
+  [ "$?" -ne 2 ] || failed 'no completed snapshot found'
+  failed 'snapshot command failed'
+}
 snapshot=$(sed -n '1p' "$work/snapshot")
 bytes=$(awk 'NR==2 {print $1}' "$work/snapshot")
-[[ "$snapshot" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || failed 'invalid snapshot filename'
 [[ "$bytes" =~ ^[0-9]+$ ]] && [ "$bytes" -gt 0 ] || failed 'invalid snapshot size'
 mkdir -p "$backup"
 available=$(df -Pk "$backup" | awk 'NR==2 {print $4}')

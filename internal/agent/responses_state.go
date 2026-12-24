@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -57,11 +56,12 @@ func unattestedResponseCaller(r *http.Request) bool {
 }
 
 func rejectUnattestedResponseCaller(w http.ResponseWriter) error {
-	writeJSON(w, http.StatusForbidden, map[string]string{"error": "caller_unattested"})
+	const kind = "caller_unattested"
+	writeClassifiedError(w, http.StatusForbidden, kind, map[string]string{"error": kind})
 	return errAskRejected
 }
 
-func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, run *responseRunState, started time.Time) error {
+func (s *Server) prepareResponseConversation(ctx context.Context, req responseHTTPRequest, run *responseRunState, started time.Time) *answerFailure {
 	c := &responseConversation{
 		user: req.userKey, requestedUser: req.userKey, previousID: req.previousID,
 		access: responseAccess(ctx, req.Domain), save: string(req.Store) != "false", started: started,
@@ -70,7 +70,7 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 		c.id = obs.NewConversationID()
 		if c.save || c.user != "" {
 			if err := ctx.Err(); err != nil {
-				return writeConversationError(w, ctx, err)
+				return classifyConversationFailure(ctx, err)
 			}
 		}
 	} else {
@@ -81,7 +81,7 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 			deadlineReached := compactionDeadlineReached(ctx, pageCtx)
 			cancel()
 			if deadlineReached {
-				return s.writeAnswerRunError(w, ctx, fmt.Errorf("%w: %w", errCompactionFailed, errCompactionTimeBudget))
+				return s.classifyAnswerRunFailure(ctx, fmt.Errorf("%w: %w", errCompactionFailed, errCompactionTimeBudget))
 			}
 			if errors.Is(pageErr, conversation.ErrReplayLimit) && page.Head.ConversationID != "" {
 				// Authorize the returned scope before reporting an oversized turn.
@@ -91,10 +91,10 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 			c.paged, c.nextReplayPage = true, page.Next
 		}
 		if errors.Is(err, conversation.ErrReplayLimit) {
-			return s.writeAnswerRunError(w, ctx, errCompactionFailed)
+			return s.classifyAnswerRunFailure(ctx, errCompactionFailed)
 		}
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return classifyConversationFailure(ctx, err)
 		}
 		c.id, c.user, c.parent = replay.Head.ConversationID, replay.Head.User, &replay
 	}
@@ -103,26 +103,31 @@ func (s *Server) prepareResponseConversation(w http.ResponseWriter, ctx context.
 	return nil
 }
 
-func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, result answerHTTPResult, run responseRunState, includes map[string]bool, started time.Time) error {
-	askID := obs.AgentAsk(ctx).ID
+func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context, req responseHTTPRequest, result answerResult, run responseRunState, includes map[string]bool, started time.Time) error {
+	log := obs.AgentAsk(ctx)
+	askID := log.ID
+	write := func(body any) error {
+		logAnswerProjection(log, result.answer, includes["alternatives"])
+		return writeJSON(w, http.StatusOK, body)
+	}
 	c := run.conversation
 	if c == nil {
-		return writeJSON(w, http.StatusOK, projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
+		return write(projectResponse(result.answer, askID, obs.NewConversationID(), started.Unix(),
 			result.requested, result.resolved, includes, run))
 	}
 	if c.checkpoint != nil && responseStatus(result.answer) == "failed" {
-		return s.writeAnswerRunError(w, ctx, errors.New("compacted continuation returned no answer"))
+		return writeAnswerFailure(w, s.classifyAnswerRunFailure(ctx, errors.New("compacted continuation returned no answer")))
 	}
 	if c.save {
 		out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, allResponseIncludes, run)
 		out.Stored, out.PreviousID = nil, req.previousID
 		rendered, err := json.Marshal(out)
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 		projection, err := projectRenderedResponse(rendered, includes)
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 		record := s.responseRecord(req, result, c, rendered, out.OutputText, askID, started)
 		if c.parent == nil {
@@ -134,9 +139,9 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 		}
 		switch {
 		case err == nil:
-			return writeJSON(w, http.StatusOK, projection)
+			return write(projection)
 		case !errors.Is(err, conversation.ErrCapacity):
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 	}
 	if c.parent != nil || c.user != "" {
@@ -144,7 +149,7 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 			Access: c.access, User: c.user, ConversationID: c.id, PreviousID: req.previousID, StartedAt: started,
 		})
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 	}
 	if c.save {
@@ -152,10 +157,10 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 	}
 	out := projectResponse(result.answer, askID, c.id, started.Unix(), result.requested, result.resolved, includes, run)
 	out.PreviousID = req.previousID
-	return writeJSON(w, http.StatusOK, out)
+	return write(out)
 }
 
-func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult, c *responseConversation, rendered json.RawMessage, output, askID string, started time.Time) conversation.ResponseRecord {
+func (s *Server) responseRecord(req responseHTTPRequest, result answerResult, c *responseConversation, rendered json.RawMessage, output, askID string, started time.Time) conversation.ResponseRecord {
 	mode := instructionsAppend
 	if req.InstructionsMode != nil {
 		mode = *req.InstructionsMode
@@ -183,7 +188,7 @@ func (s *Server) responseRecord(req responseHTTPRequest, result answerHTTPResult
 }
 
 func (s *Server) GetResponseHandler() http.Handler {
-	return s.responseStateHandler(func(w http.ResponseWriter, r *http.Request) error {
+	return s.responseStateHandler("get", func(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Cache-Control", "no-store")
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		var fields []string
@@ -207,25 +212,26 @@ func (s *Server) GetResponseHandler() http.Handler {
 		access, id := responseAccess(ctx, ""), r.PathValue("id")
 		record, err := s.conversations.Get(ctx, access, id)
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 		obs.AgentAsk(ctx).Conversation(record.ConversationID, record.PreviousID, responsePrincipal(ctx))
-		if err := s.checkStoredResponseScope(w, ctx, record); err != nil {
-			return err
+		if failure := s.checkStoredResponseScope(ctx, record); failure != nil {
+			return writeAnswerFailure(w, failure)
 		}
 		out, err := projectRenderedResponse(record.Rendered, includes)
 		if err == nil {
 			err = s.conversations.Touch(ctx, access, id)
 		}
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
+		logStoredResponseProjection(obs.AgentAsk(ctx), record.Rendered, includes["alternatives"])
 		return writeJSON(w, http.StatusOK, out)
 	})
 }
 
 func (s *Server) DeleteResponseHandler() http.Handler {
-	return s.responseStateHandler(func(w http.ResponseWriter, r *http.Request) error {
+	return s.responseStateHandler("delete", func(w http.ResponseWriter, r *http.Request) error {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return invalidResponseQuery(w)
@@ -245,15 +251,15 @@ func (s *Server) DeleteResponseHandler() http.Handler {
 			err = s.conversations.DeleteUser(ctx, access.Principal, user[0])
 		}
 		if err != nil {
-			return writeConversationError(w, ctx, err)
+			return writeAnswerFailure(w, classifyConversationFailure(ctx, err))
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	})
 }
 
-func (s *Server) responseStateHandler(serve func(http.ResponseWriter, *http.Request) error) http.Handler {
-	return s.loggedHTTPAsk(obs.AgentRouteResponses, func(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) responseStateHandler(kind string, serve func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return s.loggedHTTPAsk(obs.AgentRouteResponses, kind, func(w *askHTTPWriter, r *http.Request) error {
 		if !s.answerEnabled() {
 			writeError(w, http.StatusNotImplemented, "agent_disabled", "structured answers are not enabled on this server")
 			return errAskRejected
@@ -280,24 +286,24 @@ func invalidResponseQuery(w http.ResponseWriter) error {
 	return errAskRejected
 }
 
-func (s *Server) checkStoredResponseScope(w http.ResponseWriter, ctx context.Context, record conversation.ResponseRecord) error {
+func (s *Server) checkStoredResponseScope(ctx context.Context, record conversation.ResponseRecord) *answerFailure {
 	if s.store == nil {
-		return writeAnswerReadError(w, ctx, errors.New("graph store is unavailable"))
+		return classifyAnswerReadFailure(ctx, errors.New("graph store is unavailable"))
 	}
 	domain := record.Access.Domain
 	exists, _, err := s.store.DomainStores(ctx, domain)
-	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return err
+	if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+		return failure
 	}
 	if !exists {
-		return writeConversationError(w, ctx, conversation.ErrNotFound)
+		return classifyConversationFailure(ctx, conversation.ErrNotFound)
 	}
 	scope, err := s.resolveRequestScope(ctx, domain)
-	if err := writeAnswerReadError(w, ctx, err); err != nil {
-		return err
+	if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
+		return failure
 	}
 	if !responseScopeContains(scope, record.AuthorizationScope) {
-		return writeConversationError(w, ctx, conversation.ErrNotFound)
+		return classifyConversationFailure(ctx, conversation.ErrNotFound)
 	}
 	return nil
 }
@@ -309,20 +315,4 @@ func responseScopeContains(current graph.Scope, stored []string) bool {
 		}
 	}
 	return true
-}
-
-func writeConversationError(w http.ResponseWriter, ctx context.Context, err error) error {
-	if timeout := writeAnswerTimeout(w, ctx, err); timeout != nil {
-		return timeout
-	}
-	switch {
-	case errors.Is(err, conversation.ErrNotFound):
-		writeError(w, http.StatusNotFound, "response_not_found", "response not found")
-	case errors.Is(err, conversation.ErrConversationDeleted):
-		writeError(w, http.StatusConflict, "conversation_deleted", "conversation was deleted")
-	default:
-		slog.WarnContext(ctx, "agent: conversation storage failed", "err", err)
-		writeError(w, http.StatusBadGateway, "storage_error", "conversation storage operation failed")
-	}
-	return err
 }

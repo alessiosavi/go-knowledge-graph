@@ -311,7 +311,7 @@ func TestOpenAPIAgentAnswerSourcesParity(t *testing.T) {
 	if sources.Type != "array" || sources.Nullable || sources.Description == "" ||
 		slices.Contains(answer.Required, "sources") || sources.Items == nil ||
 		sources.Items.Ref != "#/components/schemas/AgentAnswerSource" {
-		t.Errorf("AgentResponse must describe an optional sources array of AgentAnswerSource, got %+v", sources)
+		t.Errorf("AgentResponse must describe a sources array of AgentAnswerSource, got %+v", sources)
 	}
 	passage := schemas["AgentPassage"]
 	part := passage.Properties["part"]

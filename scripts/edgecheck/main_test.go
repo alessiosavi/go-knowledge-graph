@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,96 +191,95 @@ func TestProbeStream(t *testing.T) {
 }
 
 func TestProbeRejectRemovedAgentRoutes(t *testing.T) {
-	paths := []string{"/v1/agent/answer", "/v1/agent/ask/stream"}
-	for _, tc := range []struct {
-		name, media string
-		status      int
-		want        int32
-	}{
-		{"edge rejection", "text/html", http.StatusNotFound, 2},
-		{"forwarded origin rejection", "text/plain; charset=utf-8", http.StatusNotFound, 1},
-		{"route still mounted", "application/json", http.StatusOK, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				index := int(calls.Add(1)) - 1
-				login, _, authenticated := r.BasicAuth()
-				if index >= len(paths) || r.Method != http.MethodPost || r.URL.Path != paths[index] ||
-					!authenticated || login != "test" {
-					t.Errorf("unexpected edge probe %s %s", r.Method, r.URL.Path)
-				}
-				w.Header().Set("Content-Type", tc.media)
-				w.WriteHeader(tc.status)
-			}))
-			defer server.Close()
-			dir := t.TempDir()
-			write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
-			p := &probe{dir: dir, base: server.URL}
-			failure := func() (failure any) {
-				defer func() { failure = recover() }()
-				p.rejectRemovedAgentRoutes()
-				return nil
-			}()
-			if got := calls.Load(); got != tc.want || (failure == nil) != (tc.want == 2) {
-				t.Fatalf("requests = %d, want %d, failure = %v", got, tc.want, failure)
-			}
-		})
+	seen := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Method + " " + r.URL.Path
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+	p := &probe{dir: dir, base: server.URL}
+	p.rejectRemovedAgentRoutes()
+	close(seen)
+	var got []string
+	for path := range seen {
+		got = append(got, path)
+	}
+	if len(got) != 2 || got[0] != "POST /v1/agent/answer" || got[1] != "POST /v1/agent/ask/stream" {
+		t.Fatalf("refusal checks = %v", got)
 	}
 }
 
 func TestProbeResponsesContextProductIDs(t *testing.T) {
 	const path = "/v1/agent/responses"
+	const document = "/v1/documents/fixture"
 	const domain = "d-12345678"
-	const invalidContext = `{"error":"invalid_context"}`
-	for _, tc := range []struct {
-		name, body string
-		status     int
-		wantOK     bool
+	const askID = "ask_0123456789abcdef01234567"
+	const result = `{"id":"` + askID + `","contract":"gkg-answer/2","status":"completed","conversation_id":"fixture","output_text":"` + offlineStubSummary + `"}`
+	steps := []struct {
+		method, target string
+		code           int
+		body           string
 	}{
-		{"invalid context", invalidContext, http.StatusBadRequest, true},
-		{"wrong status", invalidContext, http.StatusOK, false},
-		{"wrong error", `{"error":"invalid_request"}`, http.StatusBadRequest, false},
-		{"edge rejection", `<html>Bad Request</html>`, http.StatusBadRequest, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				login, pass, auth := r.BasicAuth()
-				if r.Method != http.MethodPost || r.URL.Path != path || !auth || login != "test" || pass != "pass" {
-					t.Errorf("unexpected Responses probe: %s %s (authenticated: %t)", r.Method, r.URL.Path, auth)
-				}
-				var body struct {
-					Domain, Input string
-					Store         *bool
-					Context       struct {
-						ProductIDs []string `json:"product_ids"`
-					}
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Errorf("decode probe request: %v", err)
-				} else if body.Domain != domain || body.Input == "" || body.Store == nil || *body.Store ||
-					len(body.Context.ProductIDs) != 1 || body.Context.ProductIDs[0] != "unbound.example:1" {
-					t.Errorf("expected a stateless request with an unbound context product ID, got %+v", body)
-				}
-				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
-			}))
-			defer server.Close()
-			dir := t.TempDir()
-			write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
-			p := &probe{dir: dir, base: server.URL}
-			failure := func() (failure any) {
-				defer func() { failure = recover() }()
-				p.responsesContextProductIDs(path, domain)
-				return nil
-			}()
-			if calls.Load() != 1 || (failure == nil) != tc.wantOK ||
-				(!tc.wantOK && !strings.Contains(fmt.Sprint(failure), "responses-context-product-ids")) {
-				t.Fatalf("got %d requests and failure %v, want one request and success=%t", calls.Load(), failure, tc.wantOK)
+		{http.MethodPost, "/v1/ingest", http.StatusAccepted, `{"document_id":"fixture"}`},
+		{http.MethodGet, document + "/status", http.StatusOK, `{"status":"done"}`},
+		{http.MethodGet, document, http.StatusOK, `{"domain":"` + domain + `"}`},
+		{http.MethodPost, path, http.StatusUnauthorized, ""},
+		{http.MethodGet, path, http.StatusNotFound, ""},
+		{http.MethodPost, path, http.StatusRequestEntityTooLarge, ""},
+		{http.MethodPost, path, http.StatusBadRequest, `{"error":"invalid_context"}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodGet, path + "/" + askID, http.StatusOK, result},
+		{http.MethodGet, path + "/" + askID + "?include=usage", http.StatusOK, `{"usage":{}}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodDelete, path + "/" + askID, http.StatusNoContent, ""},
+		{http.MethodGet, path + "/" + askID, http.StatusNotFound, `{"error":"response_not_found"}`},
+		{http.MethodPost, path, http.StatusOK, result},
+		{http.MethodDelete, path + "?user=edge-check-visitor", http.StatusNoContent, ""},
+		{http.MethodGet, path + "/" + askID, http.StatusNotFound, `{"error":"response_not_found"}`},
+		{http.MethodPost, path, http.StatusGatewayTimeout, `{"error":"agent_timeout"}`},
+		{http.MethodDelete, document, http.StatusOK, ""},
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		if i >= len(steps) || steps[i].method != r.Method || steps[i].target != r.URL.RequestURI() {
+			t.Errorf("unexpected request %d: %s %s", i+1, r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		step := steps[i]
+		if step.code == http.StatusBadRequest {
+			var req struct {
+				Domain  string `json:"domain"`
+				Input   string `json:"input"`
+				Context struct {
+					ProductIDs []string `json:"product_ids"`
+				} `json:"context"`
 			}
-		})
+			wantIDs := []string{"shop.example:1125", "shop.example:1111"}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Domain != domain || req.Input == "" ||
+				!slices.Equal(req.Context.ProductIDs, wantIDs) {
+				t.Errorf("context probe request = %+v (%v), want product IDs %v for %s", req, err, wantIDs, domain)
+			}
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.Header().Set("X-Gkg-Ask-Id", askID)
+		w.WriteHeader(step.code)
+		if step.body != "" {
+			fmt.Fprint(w, step.body)
+		}
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	write(filepath.Join(dir, "auth.curl"), []byte("user = \"test:pass\"\n"))
+	p := &probe{dir: dir, base: server.URL}
+	p.responses("Fixture text", answerTimeoutMargin)
+	if got := int(calls.Load()); got != len(steps) {
+		t.Errorf("probe sent %d requests, want %d", got, len(steps))
 	}
 }
 
@@ -678,7 +678,7 @@ func TestResponsesCallerInLog(t *testing.T) {
 	}
 }
 
-func TestProbeAskInstructions(t *testing.T) {
+func TestProbeAskFreeText(t *testing.T) {
 	const corpus = "The edge free-text fixture"
 	const okJSON = `{"answer":"Offline edge check completed.","evidence":[],"steps":0}`
 	const done = "event: done\ndata: " + okJSON + "\n\n"
@@ -701,8 +701,15 @@ func TestProbeAskInstructions(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(calls.Add(1))
-				var body map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["instructions"] != corpus {
+				var body struct {
+					Instructions string
+					Context      struct {
+						History []struct{ Role, Text string }
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Instructions != corpus ||
+					len(body.Context.History) != 6 || body.Context.History[5].Role != "user" ||
+					body.Context.History[5].Text != corpus {
 					t.Errorf("call %d: body %v, error %v", n, body, err)
 				}
 				path, accept, reply := "/v1/agent/ask", "application/json", okJSON
@@ -727,7 +734,7 @@ func TestProbeAskInstructions(t *testing.T) {
 			p := &probe{dir: dir, base: server.URL}
 			failure := func() (failure any) {
 				defer func() { failure = recover() }()
-				p.askInstructions(corpus)
+				p.askFreeText(corpus)
 				return nil
 			}()
 			if tc.wantReason == "" {

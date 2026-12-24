@@ -98,6 +98,10 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		displayLimit = *limit
 	}
 	detail.LimitMentions(displayLimit)
+	return fitProductDetail(detail)
+}
+
+func fitProductDetail(detail graph.ProductDetailWithMentions) (productDetailOut, error) {
 	featureCount, pageCount, mentionCount := len(detail.Features), len(detail.Pages), 0
 	if detail.ProductMentionFields != nil {
 		mentionCount = len(detail.Mentions)

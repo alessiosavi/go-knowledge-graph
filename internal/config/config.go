@@ -38,9 +38,34 @@ type Config struct {
 	Facts        FactsConfig       `yaml:"facts"`
 	Domain       DomainConfig      `yaml:"domain"`
 	Agent        AgentConfig       `yaml:"agent"`
+	Vocabulary   VocabularyConfig  `yaml:"vocabulary"`
+	Term         TermConfig        `yaml:"term"`
 	Ingest       IngestConfig      `yaml:"ingest"`
 	Labels       LabelsConfig      `yaml:"labels"`
 	Limits       LimitsConfig      `yaml:"limits"`
+}
+
+// VocabularyConfig controls loading the private per-domain vocabulary files.
+type VocabularyConfig struct {
+	Dir            string        `yaml:"dir"`
+	StartupTimeout time.Duration `yaml:"startup_timeout"`
+}
+
+// TermConfig bounds the trade-term read within a Responses request.
+type TermConfig struct {
+	Deadline     *time.Duration `yaml:"deadline"`
+	ReplyReserve *time.Duration `yaml:"reply_reserve"`
+}
+
+func (c TermConfig) ReadLimits() (deadline, reserve time.Duration) {
+	deadline, reserve = 3*time.Second, 10*time.Second
+	if c.Deadline != nil {
+		deadline = *c.Deadline
+	}
+	if c.ReplyReserve != nil {
+		reserve = *c.ReplyReserve
+	}
+	return deadline, reserve
 }
 
 // MemgraphConfig points at the Memgraph instance.
@@ -223,6 +248,7 @@ type AgentConfig struct {
 	TopKEnabled         bool          `yaml:"top_k_enabled"`
 	Enabled             bool          `yaml:"enabled"`
 	AnswerEnabled       bool          `yaml:"answer_enabled"`
+	AskView             bool          `yaml:"ask_view"` // Owner: Claude (gkg refactor plan T8). Remove with the old text path after seven days enabled on every server.
 	AnswerMaxProducts   int           `yaml:"answer_max_products"`
 	Stream              bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
 	BaseURL             string        `yaml:"base_url"`
@@ -373,6 +399,9 @@ func defaults() Config {
 	return Config{
 		Memgraph: MemgraphConfig{URI: "bolt://localhost:7687"},
 		Server:   ServerConfig{Addr: ":8080"},
+		Vocabulary: VocabularyConfig{
+			Dir: "/etc/gkg/data/vocabulary", StartupTimeout: 10 * time.Second,
+		},
 		Extractor: ExtractorConfig{
 			Mode:    "sidecar",
 			OpenAI:  OpenAIConfig{BaseURL: "https://api.openai.com/v1", Model: "deepseek-v4.1-flash"},
@@ -485,6 +514,9 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.ProductText.validate(); err != nil {
 		return Config{}, err
+	}
+	if cfg.Vocabulary.StartupTimeout <= 0 {
+		return Config{}, errors.New("config: GKG_VOCABULARY_STARTUP_TIMEOUT must be a positive duration")
 	}
 	if err := cfg.validateLLM(); err != nil {
 		return Config{}, err

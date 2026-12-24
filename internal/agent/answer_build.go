@@ -15,7 +15,7 @@ const (
 	maxComparisonRows = 12
 )
 
-// answerData holds the domain-scoped result before response projection.
+// answerData holds the domain-scoped answer before response projection.
 type answerData struct {
 	Domain       string
 	Summary      string

@@ -17,14 +17,17 @@ import (
 const observationLimit = 4 << 20
 
 type observedBody struct {
-	body        io.ReadCloser
-	mu          sync.Mutex
-	sse         bool
-	raw         []byte
-	overflow    bool
-	observation responseObservation
-	finish      func(responseObservation) error
-	finishErr   error
+	body          io.ReadCloser
+	mu            sync.Mutex
+	sse           bool
+	streamStarted bool
+	observeLimit  func(string)
+	raw           []byte
+	overflow      bool
+	observation   responseObservation
+	finish        func(responseObservation) error
+	finishErr     error
+	finishOnClose bool
 }
 
 func (b *observedBody) Read(p []byte) (int, error) {
@@ -32,8 +35,10 @@ func (b *observedBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.finish != nil {
-		b.observe(p[:n])
-		if err != nil {
+		if !b.finishOnClose || b.observeLimit != nil {
+			b.observe(p[:n])
+		}
+		if err != nil && !b.finishOnClose {
 			if finishErr := b.complete(); finishErr != nil {
 				err = finishErr
 			}
@@ -52,7 +57,7 @@ func (b *observedBody) Close() error {
 func (b *observedBody) complete() error {
 	if b.finish != nil {
 		if !b.overflow && len(b.raw) != 0 {
-			b.observation.parse(b.raw, b.sse)
+			b.parse(b.sse)
 		}
 		b.observation.finishStream()
 		b.finishErr = b.finish(b.observation)
@@ -63,6 +68,14 @@ func (b *observedBody) complete() error {
 }
 
 func (b *observedBody) observe(data []byte) {
+	if b.sse && !b.streamStarted && b.observeLimit != nil {
+		// A rejected streaming request can receive a JSON error even when
+		// the provider omits or mislabels the content type.
+		if first := bytes.TrimSpace(data); len(first) > 0 {
+			b.streamStarted = true
+			b.sse = first[0] != '{'
+		}
+	}
 	if !b.sse {
 		b.buffer(data)
 		return
@@ -74,11 +87,26 @@ func (b *observedBody) observe(data []byte) {
 			return
 		}
 		if !b.overflow {
-			b.observation.parse(b.raw, true)
+			b.parse(true)
 		}
 		b.raw, b.overflow = b.raw[:0], false
 		data = rest
 	}
+}
+
+func (b *observedBody) parse(sse bool) {
+	raw := b.raw
+	if sse {
+		data, ok := bytes.CutPrefix(raw, []byte("data:"))
+		if !ok {
+			return
+		}
+		raw = bytes.TrimSpace(data)
+		if bytes.Equal(raw, []byte("[DONE]")) {
+			return
+		}
+	}
+	b.observation.parse(raw, sse, b.observeLimit)
 }
 
 func (b *observedBody) buffer(data []byte) {
@@ -107,7 +135,8 @@ type responseWire struct {
 			Tools []tool `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage TurnUsage `json:"usage"`
+	Usage TurnUsage       `json:"usage"`
+	Error json.RawMessage `json:"error"`
 }
 
 // TurnUsage collects the usage fields for a provider response. When decoding
@@ -203,19 +232,15 @@ type responseObservation struct {
 	streamTools map[int]*streamChoice
 }
 
-func (o *responseObservation) parse(raw []byte, sse bool) {
-	if sse {
-		data, ok := bytes.CutPrefix(raw, []byte("data:"))
-		if !ok {
-			return
-		}
-		raw = bytes.TrimSpace(data)
-		if bytes.Equal(raw, []byte("[DONE]")) {
-			return
+func (o *responseObservation) parse(raw []byte, sse bool, observeLimit func(string)) {
+	wire := responseWire{Usage: o.usage}
+	err := json.Unmarshal(raw, &wire)
+	if observeLimit != nil && len(wire.Error) != 0 {
+		if code := rateLimitCode(wire.Error); code != "" {
+			observeLimit(code)
 		}
 	}
-	wire := responseWire{Usage: o.usage}
-	if json.Unmarshal(raw, &wire) != nil {
+	if err != nil {
 		return
 	}
 	o.usage = wire.Usage

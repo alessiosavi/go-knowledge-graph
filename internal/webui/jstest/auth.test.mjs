@@ -54,6 +54,44 @@ test("fresh page sends no bearer and saving a key reveals the forget button", as
   assert.equal(p.requests.at(-1).headers.Authorization, `Bearer ${savedKey}`);
 });
 
+for (const challenge of [undefined, 'Basic realm="gkg"']) {
+  test(`an obsolete status 401 cannot override sign-in (${challenge ? "Basic" : "bearer"})`, async () => {
+    let reply;
+    const startup = new Promise((resolve) => { reply = resolve; });
+    const p = await page(savedKey, () => startup, () => new Response(null, { status: 401 }));
+    assert.equal(p.elements.get("auth-bar").hidden, false);
+    p.replies.set("/v1/agent/status", { enabled: true, answer: true, ask_context: true });
+    p.replies.set("/v1/domains", []);
+    p.elements.get("auth-key").value = "replacement-key";
+    await p.fire("auth-save", "click");
+    const headers = challenge ? { "WWW-Authenticate": challenge } : {};
+    reply(new Response(null, { status: 401, headers }));
+    await setImmediate();
+    assert.deepEqual({
+      panelHidden: p.elements.get("ask-panel").hidden,
+      authHidden: p.elements.get("auth-bar").hidden,
+      key: p.storage.get(keyStore),
+    }, { panelHidden: false, authHidden: true, key: "replacement-key" });
+  });
+}
+
+test("an obsolete status body cannot enable context after a newer probe", async () => {
+  let reply;
+  const body = new Promise((resolve) => { reply = resolve; });
+  const p = await page(savedKey, () => ({ status: 200, ok: true, json: () => body }));
+  p.replies.set("/v1/agent/status", { enabled: true, answer: true });
+  p.elements.get("auth-key").value = "replacement-key";
+  await p.fire("auth-save", "click");
+  reply({ enabled: true, answer: true, ask_context: true });
+  await setImmediate();
+  p.replies.set("/v1/agent/ask", { answer: "Text answer." });
+  p.elements.get("ask-input").value = "First question.";
+  await p.fire("ask-form", "submit");
+  p.elements.get("ask-input").value = "Second question.";
+  await p.fire("ask-form", "submit");
+  assert.deepEqual(JSON.parse(p.requests.at(-1).body), { question: "Second question.", domain: "" });
+});
+
 async function selectEntity(p) {
   p.replies.set("/v1/search", { hits: [{ kind: "entity", id: "zorbo", title: "Zorbo" }] });
   p.replies.set("/v1/entities/zorbo", { id: "zorbo", name: "Zorbo", hidden: { unclear: 1, unjudged: 2, rejected: 1 } });

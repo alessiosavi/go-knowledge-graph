@@ -5,6 +5,26 @@ import (
 	"testing"
 )
 
+func TestRenderPreservesMarkdownAfterClosingTag(t *testing.T) {
+	const input = "</pre>\n# Product guide\nThe main body.\n\nLast paragraph."
+	for name, render := range map[string]func(string) (string, error){"reader": Render, "answer": RenderAnswer} {
+		t.Run(name, func(t *testing.T) {
+			out, err := render(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"<h1>Product guide</h1>", "<p>The main body.</p>"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in %q", want, out)
+				}
+			}
+			if strings.Contains(out, "</pre>") {
+				t.Errorf("raw closing tag was rendered in %q", out)
+			}
+		})
+	}
+}
+
 func TestAnswerRendersGFM(t *testing.T) {
 	out, err := RenderAnswer("# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- item\n- [x] done\n\n```go\nfmt.Println(\"hi\")\n```\n\n~~gone~~\n")
 	if err != nil {

@@ -949,29 +949,39 @@ func TestAgentSearchProductsYAMLAndEnv(t *testing.T) {
 }
 
 func TestAgentAnswerNamedProductsConfig(t *testing.T) {
-	const key = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
+	testAgentOptIn(t, "GKG_AGENT_ANSWER_NAMED_PRODUCTS", "answer_named_products",
+		func(c config.AgentConfig) bool { return c.AnswerNamedProducts })
+}
+
+func TestAgentAskViewConfig(t *testing.T) {
+	testAgentOptIn(t, "GKG_AGENT_ASK_VIEW", "ask_view",
+		func(c config.AgentConfig) bool { return c.AskView })
+}
+
+func testAgentOptIn(t *testing.T, key, field string, valueOf func(config.AgentConfig) bool) {
+	t.Helper()
 	// An unset flag should exercise the default regardless of the parent environment.
 	t.Setenv(key, "")
 	if err := os.Unsetenv(key); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load("")
-	if err != nil || cfg.Agent.AnswerNamedProducts {
-		t.Fatalf("default flag=%t error=%v", cfg.Agent.AnswerNamedProducts, err)
+	if err != nil || valueOf(cfg.Agent) {
+		t.Fatalf("default flag=%t error=%v", valueOf(cfg.Agent), err)
 	}
 	p := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(p, []byte("agent:\n  answer_named_products: true\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte("agent:\n  "+field+": true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = config.Load(p)
-	if err != nil || !cfg.Agent.AnswerNamedProducts {
-		t.Fatalf("YAML flag=%t error=%v", cfg.Agent.AnswerNamedProducts, err)
+	if err != nil || !valueOf(cfg.Agent) {
+		t.Fatalf("YAML flag=%t error=%v", valueOf(cfg.Agent), err)
 	}
 	for _, value := range []bool{false, true} {
 		t.Setenv(key, strconv.FormatBool(value))
 		cfg, err := config.Load(p)
-		if err != nil || cfg.Agent.AnswerNamedProducts != value {
-			t.Fatalf("environment flag=%t error=%v, want %t", cfg.Agent.AnswerNamedProducts, err, value)
+		if err != nil || valueOf(cfg.Agent) != value {
+			t.Fatalf("environment flag=%t error=%v, want %t", valueOf(cfg.Agent), err, value)
 		}
 	}
 	t.Setenv(key, "invalid")
@@ -1142,5 +1152,70 @@ func TestAgentStateConfig(t *testing.T) {
 				t.Fatalf("expected config error containing %q, got %v", tc.detail, err)
 			}
 		})
+	}
+}
+
+func TestVocabularyDirConfig(t *testing.T) {
+	const key = "GKG_VOCABULARY_DIR"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Vocabulary.Dir; got != "/etc/gkg/data/vocabulary" {
+		t.Fatalf("default vocabulary dir = %q", got)
+	}
+	const want = "/example/vocabulary"
+	t.Setenv(key, want)
+	cfg, err = config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Vocabulary.Dir != want {
+		t.Fatalf("configured vocabulary dir = %q, want %q", cfg.Vocabulary.Dir, want)
+	}
+}
+
+func TestVocabularyStartupTimeoutConfig(t *testing.T) {
+	const key = "GKG_VOCABULARY_STARTUP_TIMEOUT"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Vocabulary.StartupTimeout; got != 10*time.Second {
+		t.Fatalf("default vocabulary startup timeout = %v, want 10s", got)
+	}
+	t.Setenv(key, "250ms")
+	cfg, err = config.Load("")
+	if err != nil || cfg.Vocabulary.StartupTimeout != 250*time.Millisecond {
+		t.Fatalf("configured vocabulary startup timeout = %v, error %v", cfg.Vocabulary.StartupTimeout, err)
+	}
+	for _, value := range []string{"0s", "-1s", "invalid"} {
+		t.Setenv(key, value)
+		if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("timeout %q: want a config error for %s, got %v", value, key, err)
+		}
+	}
+}
+
+func TestTermReadLimitsConfig(t *testing.T) {
+	if deadline, reserve := (config.TermConfig{}).ReadLimits(); deadline != 3*time.Second || reserve != 10*time.Second {
+		t.Fatalf("term defaults deadline=%v, reserve=%v", deadline, reserve)
+	}
+	t.Setenv("GKG_TERM_DEADLINE", "125ms")
+	t.Setenv("GKG_TERM_REPLY_RESERVE", "3500ms")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deadline, reserve := cfg.Term.ReadLimits(); deadline != 125*time.Millisecond || reserve != 3500*time.Millisecond {
+		t.Fatalf("configured term deadline=%v, reserve=%v", deadline, reserve)
 	}
 }

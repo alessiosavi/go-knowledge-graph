@@ -12,10 +12,15 @@ import (
 	"testing"
 )
 
-func testRun(t *testing.T, cap float64) Run {
+func resetLedgerStop(t *testing.T) {
 	t.Helper()
 	ledgerStop.Store(nil)
 	t.Cleanup(func() { ledgerStop.Store(nil) })
+}
+
+func testRun(t *testing.T, cap float64) Run {
+	t.Helper()
+	resetLedgerStop(t)
 	path := filepath.Join(t.TempDir(), "ledger.jsonl")
 	line := fmt.Sprintf("{\"ledger\":\"gkg-g1t2\",\"provider\":\"DS\",\"model\":\"test\",\"cap_usd\":%g,\"price_in_per_mtok\":10,\"price_out_per_mtok\":100000,\"output_ceiling_tokens\":10,\"ceiling_source\":\"fixture\",\"created\":\"2026-11-22T00:00:00Z\"}\n", cap)
 	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
@@ -104,7 +109,7 @@ func TestLedgerFailedAppendRestoresFile(t *testing.T) {
 			} else {
 				file.syncErr = failure
 			}
-			err := ledger.withLock(func() error {
+			err := ledger.withLock(t.Context(), func() error {
 				return appendLedgerLine(file, []byte("{\"kind\":\"close\"}\n"))
 			})
 			if !errors.Is(err, failure) {
@@ -150,11 +155,11 @@ func TestLedgerEarmarkAllowsRetryAndOtherRuns(t *testing.T) {
 	if got := ledgerText(t, run.Path); got != before {
 		t.Fatalf("retry start changed the ledger: %s", got)
 	}
-	r, err := ledger.reserve("item", 0)
+	r, err := ledger.reserve(t.Context(), "item", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.settle(r, nil); err != nil {
+	if err := ledger.settle(t.Context(), r, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := openRun(t, retry).Complete(); err != nil {
@@ -190,7 +195,7 @@ func TestLedgerRejectsWildcardOutsideAllot(t *testing.T) {
 			run := testRun(t, 4)
 			run.RunID = "earmarked"
 			appendLedgerFixtureRow(t, run.Path, earmarkRow)
-			if _, err := openRun(t, run).reserve("item", 0); err != nil {
+			if _, err := openRun(t, run).reserve(t.Context(), "item", 0); err != nil {
 				t.Fatal(err)
 			}
 			appendLedgerFixtureRow(t, run.Path, fmt.Sprintf(`{"ts":"2026-11-22T00:00:00Z","run_id":"earmarked","kind":%q,"family":"J","manifest":"*"%s}`, tc.kind, tc.fields))
@@ -217,11 +222,11 @@ func TestLedgerEarmarkCountsAgainstCap(t *testing.T) {
 		run := testRun(t, 3)
 		ledger := openRun(t, run)
 		appendLedgerFixtureRow(t, run.Path, earmarkRow)
-		if _, err := ledger.reserve("item", 0); err != nil {
+		if _, err := ledger.reserve(t.Context(), "item", 0); err != nil {
 			t.Fatalf("reserve at cap with earmark: %v", err)
 		}
 		before := ledgerText(t, run.Path)
-		if _, err := ledger.reserve("item", 0); !errors.Is(err, ErrLedgerStop) {
+		if _, err := ledger.reserve(t.Context(), "item", 0); !errors.Is(err, ErrLedgerStop) {
 			t.Fatalf("reserve above cap with earmark = %v, want budget stop", err)
 		}
 		if ledgerText(t, run.Path) != before {
@@ -278,19 +283,19 @@ func TestLedgerRefusesUnavailableAllotment(t *testing.T) {
 func TestLedgerResumeSumsPriorRowsAndAttempts(t *testing.T) {
 	run := testRun(t, 3)
 	ledger := openRun(t, run)
-	first, err := ledger.reserve("item", 0)
+	first, err := ledger.reserve(t.Context(), "item", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.settle(first, &Usage{Prompt: 10, Completion: 2, Reasoning: 3}); err != nil {
+	if err := ledger.settle(t.Context(), first, &Usage{Prompt: 10, Completion: 2, Reasoning: 3}); err != nil {
 		t.Fatal(err)
 	}
 	second := openRun(t, run)
-	next, err := second.reserve("item", 0)
+	next, err := second.reserve(t.Context(), "item", 0)
 	if err != nil || next.Attempt != 2 {
 		t.Fatalf("next = %+v, %v", next, err)
 	}
-	if _, err := second.reserve("item", 0); !errors.Is(err, ErrLedgerStop) {
+	if _, err := second.reserve(t.Context(), "item", 0); !errors.Is(err, ErrLedgerStop) {
 		t.Fatalf("resume did not count prior spend: %v", err)
 	}
 	if n := len(ledgerRows(t, run.Path, "allot")); n != 1 {
@@ -305,7 +310,7 @@ func TestLedgerReplayCountsReservationWithoutSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, reserveErr := ledger.reserve("item", 0)
+	_, reserveErr := ledger.reserve(t.Context(), "item", 0)
 	if err := errors.Join(reserveErr, ledger.Close()); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +319,7 @@ func TestLedgerReplayCountsReservationWithoutSettle(t *testing.T) {
 	}
 	resumed := openRun(t, run)
 	before := ledgerText(t, run.Path)
-	if _, err := resumed.reserve("item", 0); !errors.Is(err, ErrLedgerStop) {
+	if _, err := resumed.reserve(t.Context(), "item", 0); !errors.Is(err, ErrLedgerStop) {
 		t.Fatalf("reserve after replay = %v, want budget stop", err)
 	}
 	if ledgerText(t, run.Path) != before {
@@ -325,11 +330,11 @@ func TestLedgerReplayCountsReservationWithoutSettle(t *testing.T) {
 func TestLedgerCapAcrossManifestsAndClosedAllotment(t *testing.T) {
 	run := testRun(t, 3)
 	ledger := openRun(t, run)
-	first, err := ledger.reserve("item", 0)
+	first, err := ledger.reserve(t.Context(), "item", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.settle(first, nil); err != nil {
+	if err := ledger.settle(t.Context(), first, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Complete(); err != nil {
@@ -337,10 +342,10 @@ func TestLedgerCapAcrossManifestsAndClosedAllotment(t *testing.T) {
 	}
 	run.RunID, run.Manifest = "run-2", strings.Repeat("a", 64)
 	second := openRun(t, run)
-	if _, err := second.reserve("item", 0); err != nil {
+	if _, err := second.reserve(t.Context(), "item", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.reserve("item", 0); err != nil {
+	if _, err := second.reserve(t.Context(), "item", 0); err != nil {
 		t.Fatal(err)
 	}
 	run.RunID, run.AllotmentUSD = "run-3", "0.00001"
@@ -354,20 +359,20 @@ func TestLedgerReserveRechecksCapAndProtectsSharedAllotment(t *testing.T) {
 	other := run
 	other.RunID = "other"
 	first := openRun(t, other)
-	prior, err := first.reserve("item", 0)
+	prior, err := first.reserve(t.Context(), "item", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	second := openRun(t, run)
 	// A provider may report more than the pinned output ceiling. Accounting
 	// must then protect the other run's allotment on the next reservation.
-	if err := first.settle(prior, &Usage{Completion: 25}); err != nil {
+	if err := first.settle(t.Context(), prior, &Usage{Completion: 25}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.reserve("item", 0); err != nil {
+	if _, err := second.reserve(t.Context(), "item", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.reserve("item", 0); !errors.Is(err, ErrLedgerStop) {
+	if _, err := second.reserve(t.Context(), "item", 0); !errors.Is(err, ErrLedgerStop) {
 		t.Fatalf("reserve above cap = %v", err)
 	}
 }
@@ -379,7 +384,7 @@ func TestLedgerConcurrentReservations(t *testing.T) {
 	errs := make(chan error, 4)
 	for _, ledger := range []*Ledger{a, a, b, b} {
 		wg.Go(func() {
-			_, err := ledger.reserve("same", 0)
+			_, err := ledger.reserve(t.Context(), "same", 0)
 			errs <- err
 		})
 	}

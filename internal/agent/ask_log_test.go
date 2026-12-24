@@ -81,7 +81,11 @@ func wantAskID(t *testing.T, rr *httptest.ResponseRecorder, logs string) string 
 }
 
 func TestAgentAskLogHTTPJourneys(t *testing.T) {
-	for _, route := range []string{"json", "sse", "responses"} {
+	forAskViews(t, testAgentAskLogHTTPJourneys)
+}
+
+func testAgentAskLogHTTPJourneys(t *testing.T, view bool) {
+	for _, route := range []string{"ask", "sse", "responses"} {
 		t.Run(route, func(t *testing.T) {
 			logs := captureAskLogs(t)
 			var access bytes.Buffer
@@ -94,22 +98,20 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 			}
 			store := &answerHTTPStore{answerTestStore: &answerTestStore{}}
 			s, stub := newAnswerHTTPServer(t, store, 2, replies...)
+			s.cfg.Agent.AskView = view
 			path, h := "/v1/agent/ask", s.AskHandler()
+			headers := map[string]string{}
+			body, _ := json.Marshal(AskRequest{Question: question, Domain: answerTestDomain})
+			logRoute := route
 			if route == "sse" {
 				s.cfg.Agent.Stream = true
 				stub.withStream(sseContent(final), sseDone)
-				path, h = "/v1/agent/ask", negotiatedAskStream(s)
+				headers["Accept"], logRoute = askSSE, "ask"
 			} else if route == "responses" {
 				path, h = responseTestPath, s.ResponsesHandler()
+				body, _ = json.Marshal(map[string]string{"input": question, "domain": answerTestDomain})
 			}
-			var request any = AskRequest{Question: question, Domain: answerTestDomain}
-			logRoute := "ask"
-			if route == "responses" {
-				request = responseFixtureRequest{Input: question, Domain: answerTestDomain}
-				logRoute = route
-			}
-			body, _ := json.Marshal(request)
-			rr := doReq(t, obs.RequestLogger(obs.LogTo(&access))(h), "POST", path, string(body), nil)
+			rr := doReq(t, obs.RequestLogger(obs.LogTo(&access))(h), "POST", path, string(body), headers)
 			if rr.Code != 200 {
 				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
 			}
@@ -129,7 +131,7 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 					t.Fatalf("answer tool lines = %d", len(calls))
 				}
 				wantLogFields(t, calls[0], map[string]any{
-					"ask_id": id, "route": logRoute, "step": float64(1), "call": float64(1),
+					"ask_id": id, "route": route, "step": float64(1), "call": float64(1),
 					"tool": "traverse", "arguments": `{"id":"a"}`, "refused": "tool_not_allowed", "outcome": "error",
 				})
 			}
@@ -337,7 +339,7 @@ func TestAgentAskLogPlanAndTimeout(t *testing.T) {
 			s.llm.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, tc.err
 			})
-			for _, h := range []http.Handler{s.AskHandler(), negotiatedAskStream(s)} {
+			for _, h := range []http.Handler{s.AskHandler(), s.streamHandler()} {
 				rr := postAsk(t, h, `{"question":"question before provider failure"}`)
 				records := logRecords(t, logs.String(), "agent ask")
 				if len(records) != 1 {
@@ -639,6 +641,10 @@ func TestAgentAskLogPreservesLiteralRedacted(t *testing.T) {
 }
 
 func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
+	forAskViews(t, testAgentAskLogRefusesUnexpectedFinalTools)
+}
+
+func testAgentAskLogRefusesUnexpectedFinalTools(t *testing.T, view bool) {
 	final := toolCallsReply(
 		scriptedCall{"final1", "list_features", `{"query":"one"}`},
 		scriptedCall{"final2", "search", `{"query":"two"}`},
@@ -660,8 +666,15 @@ func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
 				cfg.Agent.MaxSteps = 1
 			}
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			s.store = &askLogStore{}
 			rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)
+			if view && path == "plan" {
+				if rr.Code != 502 || !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+					t.Fatalf("tool rejection HTTP %d: %s", rr.Code, rr.Body)
+				}
+				return
+			}
 			var response AskResponse
 			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
@@ -694,6 +707,10 @@ func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
 }
 
 func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
+	forAskViews(t, testAgentAskLogStreamLengthOutcome)
+}
+
+func testAgentAskLogStreamLengthOutcome(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	const partial = "The partial answer."
 	stub := newLLMStub(t).withStream(sseContent(partial), sseFinish("length"),
@@ -701,9 +718,11 @@ func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
-	rr := postStream(t, negotiatedAskStream(s), "Find lamps.")
+	s.cfg.Agent.AskView = view
+	rr := postStream(t, s.AskHandler(), "Find lamps.")
 	events := parseSSE(t, rr.Body.String())
-	if rr.Code != 200 || len(events) != 4 || events[0].name != "comment" || events[1].name != "status" || events[2].name != "delta" || events[3].name != "done" {
+	if rr.Code != 200 || len(events) != 4 || events[0] != (sseEvent{name: "comment", data: "connected"}) ||
+		events[1].name != "status" || events[2].name != "delta" || events[3].name != "done" {
 		t.Fatalf("status = %d, unexpected SSE events: %+v", rr.Code, events)
 	}
 	var delta struct{ Text string }
@@ -734,7 +753,7 @@ func TestAgentAskLogAnswerOversizeResult(t *testing.T) {
 	s, stub := newAnswerHTTPServer(t, store, 2, toolCallReply("first", "list_documents", "{}"), contentReply("Finished."))
 	s.store = oversizeAnswerLogStore{store}
 	s.cfg.Agent.Log = config.AgentLogFull
-	rr := postResponse(s, validResponseInput)
+	rr := postResponse(s, fullResponseInput)
 	calls := logRecords(t, logs.String(), "agent tool call")
 	if rr.Code != 200 || len(calls) != 1 {
 		t.Fatalf("status = %d, tool lines = %d", rr.Code, len(calls))
@@ -748,6 +767,10 @@ func TestAgentAskLogAnswerOversizeResult(t *testing.T) {
 }
 
 func TestAgentAskLogFinalOutcomes(t *testing.T) {
+	forAskViews(t, testAgentAskLogFinalOutcomes)
+}
+
+func testAgentAskLogFinalOutcomes(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		outcome, raw string
 		reply        stubResponse
@@ -767,6 +790,7 @@ func TestAgentAskLogFinalOutcomes(t *testing.T) {
 			cfg := enabledCfg(stub.srv.URL)
 			cfg.Agent.MaxSteps = 1
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			s.llm.backoff = nil
 			rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)
 			records := logRecords(t, logs.String(), "agent ask")
@@ -774,6 +798,9 @@ func TestAgentAskLogFinalOutcomes(t *testing.T) {
 				t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
 			}
 			wantLogFields(t, records[0], map[string]any{"outcome": tc.outcome, "answer": tc.raw})
+			if tc.outcome != "truncated" && !strings.Contains(rr.Body.String(), NoAnswerText) {
+				t.Error("empty or failed turns must use the text answer fallback")
+			}
 		})
 	}
 }

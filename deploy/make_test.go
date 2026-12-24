@@ -70,8 +70,12 @@ exit 0
 	}
 	if opts.RepoDir == "" {
 		opts.RepoDir = repoRoot(t)
+		// Exercise mode repair only in the temporary checkouts created for it.
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	makeArgs := []string{"-C", opts.RepoDir, "DOCKER=" + stub, "ENV_FILE=" + opts.EnvFile}
+	makeArgs := []string{"-C", opts.RepoDir, "DOCKER=" + stub, "ENV_FILE=" + opts.EnvFile, "LOGGING_MODE_FILE=" + filepath.Join(dir, "logging.mode")}
 	if !opts.NoEdge {
 		makeArgs = append(makeArgs, "EDGE_HTPASSWD="+edgeFile)
 	}
@@ -170,7 +174,7 @@ func TestMakeUp(t *testing.T) {
 
 func TestMakeRepairsModesBeforeCompose(t *testing.T) {
 	files := map[string]modeFixture{"labels/template": {"public", 0644}}
-	for _, path := range []string{"Makefile", "scripts/repo-modes.sh", "scripts/edge-renew.sh"} {
+	for _, path := range []string{"Makefile", "scripts/repo-modes.sh", "scripts/edge-renew.sh", "deploy/aws/box/logging-mode.sh"} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), path))
 		if err != nil {
 			t.Fatal(err)

@@ -18,10 +18,9 @@ import (
 )
 
 const (
-	hierarchyResponseInput = `{"input":"What do the guides say?","domain":"guides","store":false,"include":["passages"]}`
-	hierarchyQuestion      = `{"question":"What do the guides say?","domain":"guides"}`
-	hierarchyChunkArgs     = `{"ids":["guide-a-c0","guide-b-c0","outside-c0"],"with_products":false}`
-	hierarchyLine          = "Domain scope: guides (includes subdomains: guide-a, guide-b)."
+	hierarchyQuestion  = `{"question":"What do the guides say?","domain":"guides"}`
+	hierarchyChunkArgs = `{"ids":["guide-a-c0","guide-b-c0","outside-c0"],"with_products":false}`
+	hierarchyLine      = "Domain scope: guides (includes subdomains: guide-a, guide-b)."
 )
 
 func withDomain(ctx context.Context, slug string) context.Context {
@@ -49,20 +48,14 @@ func (s *requestScopeStore) ResolveScope(ctx context.Context, slug string) (grap
 	return scope, s.resolveErr
 }
 
-const (
-	scopeChunkA       = "000000000000000000000000000000a1-c0"
-	scopeChunkB       = "000000000000000000000000000000b1-c0"
-	scopeChunkOutside = "000000000000000000000000000000c1-c0"
-)
-
 func scopeFixtureChunk(id string) graph.Chunk {
 	domain := strings.TrimSuffix(id, "-c0")
 	switch id {
-	case scopeChunkA:
+	case hierarchyResponseChunkA:
 		domain = "guide-a"
-	case scopeChunkB:
+	case hierarchyResponseChunkB:
 		domain = "guide-b"
-	case scopeChunkOutside:
+	case hierarchyResponseChunkOutside:
 		domain = "outside"
 	}
 	return graph.Chunk{ID: id, DocID: domain, Domain: domain, Text: "Passage from " + domain, DocumentTitle: "Manual " + domain}
@@ -99,6 +92,10 @@ func (s *requestScopeStore) ChunkDocuments(_ context.Context, scope graph.Scope,
 }
 
 func TestAskHierarchyJourneysAndWire(t *testing.T) {
+	forAskViews(t, testAskHierarchyJourneysAndWire)
+}
+
+func testAskHierarchyJourneysAndWire(t *testing.T, view bool) {
 	for _, mode := range []string{"in-process", "http", "plan", "stream", "stream-plan"} {
 		t.Run(mode, func(t *testing.T) {
 			plan := strings.Contains(mode, "plan")
@@ -129,15 +126,29 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 					cfg := enabledCfg(stub.srv.URL)
 					cfg.Agent.Stream = stream
 					s := NewServer(cfg, nil, nil)
+					s.cfg.Agent.AskView = view
 					store := &requestScopeStore{linked: linked}
 					s.store = store
 
+					if plan && view {
+						var rr *httptest.ResponseRecorder
+						if stream {
+							rr = doReq(t, s.streamHandler(), http.MethodPost, "/v1/agent/ask", hierarchyQuestion, nil)
+						} else {
+							rr = postAsk(t, s.AskHandler(), hierarchyQuestion)
+						}
+						if !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+							t.Fatalf("expected tool rejection, got HTTP %d: %s", rr.Code, rr.Body)
+						}
+						return
+					}
 					var resp AskResponse
 					switch {
 					case stream:
-						rr := doReq(t, negotiatedAskStream(s), http.MethodPost, "/v1/agent/ask", hierarchyQuestion, nil)
+						rr := doReq(t, s.streamHandler(), http.MethodPost, "/v1/agent/ask", hierarchyQuestion, nil)
 						events := parseSSE(t, rr.Body.String())
-						if rr.Code != http.StatusOK || len(events) < 5 || events[0].name != "comment" || events[1].name != "status" || events[2].name != "tool" || events[len(events)-1].name != "done" {
+						if rr.Code != http.StatusOK || len(events) < 5 || events[0] != (sseEvent{name: "comment", data: "connected"}) ||
+							events[1].name != "status" || events[2].name != "tool" || events[len(events)-1].name != "done" {
 							t.Fatalf("stream HTTP %d: %s", rr.Code, rr.Body)
 						}
 						if err := json.Unmarshal([]byte(events[len(events)-1].data), &resp); err != nil {
@@ -222,17 +233,25 @@ func TestAskHierarchyJourneysAndWire(t *testing.T) {
 	}
 }
 
+const (
+	hierarchyResponseChunkA       = "0000000000000000000000000000000a-c0"
+	hierarchyResponseChunkB       = "0000000000000000000000000000000b-c0"
+	hierarchyResponseChunkOutside = "0000000000000000000000000000000c-c0"
+	hierarchyResponseQuestion     = `{"input":"What do the guides say?","domain":"guides","include":["passages"]}`
+)
+
 func TestAnswerHierarchyKeepsScopeAfterRelink(t *testing.T) {
 	stub := newLLMStub(t,
-		toolCallReply("read", "get_chunks", answerJSON(t, map[string]any{"ids": []string{scopeChunkA, scopeChunkB, scopeChunkOutside}, "with_products": false})),
-		contentReply("Guide A [["+scopeChunkA+"]] and Guide B [["+scopeChunkB+"]]. Outside [["+scopeChunkOutside+"]]."),
+		toolCallReply("read", "get_chunks", fmt.Sprintf(`{"ids":[%q,%q,%q],"with_products":false}`,
+			hierarchyResponseChunkA, hierarchyResponseChunkB, hierarchyResponseChunkOutside)),
+		contentReply("Guide A [["+hierarchyResponseChunkA+"]] and Guide B [["+hierarchyResponseChunkB+"]]. Outside [["+hierarchyResponseChunkOutside+"]]."),
 	)
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.AnswerEnabled = true
 	s := NewServer(cfg, nil, nil)
 	store := &requestScopeStore{linked: true, relinkOnCards: true}
 	s.store = store
-	rr := postResponse(s, hierarchyResponseInput)
+	rr := postResponse(s, hierarchyResponseQuestion)
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 	stub.srv.Close()
 
@@ -245,7 +264,7 @@ func TestAnswerHierarchyKeepsScopeAfterRelink(t *testing.T) {
 	}
 	for i, p := range resp.Passages {
 		domain := []string{"guide-a", "guide-b"}[i]
-		if p.ChunkID != []string{scopeChunkA, scopeChunkB}[i] || p.DocumentID != domain || p.DocumentTitle != "Guide "+domain {
+		if p.ChunkID != fmt.Sprintf("%032x-c0", 10+i) || p.DocumentID != domain || p.DocumentTitle != "Guide "+domain {
 			t.Errorf("passage %d = %+v", i, p)
 		}
 	}
@@ -259,6 +278,10 @@ func TestAnswerHierarchyKeepsScopeAfterRelink(t *testing.T) {
 }
 
 func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
+	forAskViews(t, testRequestScopeLookupFailureBeforeProvider)
+}
+
+func testRequestScopeLookupFailureBeforeProvider(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name                string
 		err                 error
@@ -273,12 +296,13 @@ func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
 			cfg := enabledCfg(stub.srv.URL)
 			cfg.Agent.AnswerEnabled = true
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			store := &requestScopeStore{resolveErr: tc.err}
 			s.store = store
 			expectAnswerHTTP(t, postAsk(t, s.AskHandler(), hierarchyQuestion), tc.status, tc.askKind, "")
-			rr := doReq(t, negotiatedAskStream(s), http.MethodPost, "/v1/agent/ask", hierarchyQuestion, nil)
+			rr := doReq(t, s.streamHandler(), http.MethodPost, "/v1/agent/ask", hierarchyQuestion, nil)
 			expectAnswerHTTP(t, rr, tc.status, tc.askKind, "")
-			expectAnswerHTTP(t, postResponse(s, hierarchyResponseInput), tc.status, tc.answerKind, "")
+			expectAnswerHTTP(t, postResponse(s, hierarchyResponseQuestion), tc.status, tc.answerKind, "")
 			if _, err := s.AskWithProgress(t.Context(), AskRequest{Question: "What do the guides say?", Domain: "guides"}, nil); err == nil {
 				t.Error("in-process ask passed scope lookup failure")
 			}
@@ -291,23 +315,31 @@ func TestRequestScopeLookupFailureBeforeProvider(t *testing.T) {
 }
 
 func TestRequestScopeDeadlineBeforeProvider(t *testing.T) {
+	forAskViews(t, testRequestScopeDeadlineBeforeProvider)
+}
+
+func testRequestScopeDeadlineBeforeProvider(t *testing.T, view bool) {
 	stub := newLLMStub(t, contentReply("Unexpected provider call"))
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.AnswerEnabled = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.timeout = 20 * time.Millisecond
 	s.store = &requestScopeStore{beforeResolve: func(ctx context.Context) { <-ctx.Done() }}
 	for _, tc := range []struct {
 		name    string
 		handler http.Handler
-		body    string
 	}{
-		{"ask", s.AskHandler(), hierarchyQuestion},
-		{"stream", negotiatedAskStream(s), hierarchyQuestion},
-		{"responses", s.ResponsesHandler(), hierarchyResponseInput},
+		{"ask", s.AskHandler()},
+		{"stream", s.streamHandler()},
+		{"responses", s.ResponsesHandler()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rr := doReq(t, tc.handler, http.MethodPost, "/", tc.body, nil)
+			body := hierarchyQuestion
+			if tc.name == "responses" {
+				body = hierarchyResponseQuestion
+			}
+			rr := doReq(t, tc.handler, http.MethodPost, "/", body, nil)
 			expectAnswerHTTP(t, rr, http.StatusGatewayTimeout, "agent_timeout", "")
 			if got := rr.Header().Get("Content-Type"); got != "application/json" || rr.Flushed {
 				t.Fatalf("content type = %q, flushed = %t", got, rr.Flushed)
@@ -341,13 +373,13 @@ func TestEvalAgentLinkedParentStaysExact(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "stream":
-				negotiatedAskStream(s).ServeHTTP(rr, r)
+				s.streamHandler().ServeHTTP(rr, r)
 				events := parseSSE(t, rr.Body.String())
 				if rr.Code != http.StatusOK || len(events) == 0 || events[len(events)-1].name != "done" {
 					t.Fatalf("stream HTTP %d: %s", rr.Code, rr.Body)
 				}
 			case "responses":
-				r = httptest.NewRequestWithContext(ctx, http.MethodPost, responseTestPath, strings.NewReader(hierarchyResponseInput))
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, responseTestPath, strings.NewReader(hierarchyResponseQuestion))
 				s.ResponsesHandler().ServeHTTP(rr, r)
 				expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 			}

@@ -88,13 +88,7 @@ func scriptedVariantAnswer(t *testing.T, st *graph.Store, replies ...stubRespons
 
 func variantAnswer(t *testing.T, s *Server, req responseFixtureRequest) fullResponseResult {
 	t.Helper()
-	rr := postResponse(s, strings.TrimSuffix(answerJSON(t, req), "}")+`,"store":false,"include":["all"]}`)
-	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
-	var out fullResponseResult
-	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || out.Status != "completed" {
-		t.Fatalf("answer: %s (%v)", rr.Body, err)
-	}
-	return out
+	return performAnswerJourney(t, s, answerJSON(t, req))
 }
 
 func TestVariantAnswerContextR5(t *testing.T) {
@@ -149,7 +143,7 @@ func TestVariantProductBudgetR5(t *testing.T) {
 			}
 			seen := newSeenIndex()
 			seen.record("get_product", result)
-			marks := resolveResponseMarks("Use this [[kit.test:root]].", seen, config.MaxAnswerProducts)
+			marks := resolveAnswerMarks("Use this [[kit.test:root]].", seen, config.MaxAnswerProducts)
 			if !slices.Equal(marks.Products, []string{"kit.test:root"}) || marks.NotReturned != 0 {
 				t.Errorf("owner citation = %+v", marks)
 			}

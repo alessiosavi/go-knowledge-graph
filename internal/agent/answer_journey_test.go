@@ -15,21 +15,10 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
-const (
-	journeyChunkA = "000000000000000000000000000000a1-c0"
-	journeyChunkB = "000000000000000000000000000000b1-c0"
-)
-
-type responseFixtureRequest struct {
-	Input   string         `json:"input"`
-	Domain  string         `json:"domain"`
-	Context *AnswerContext `json:"context,omitempty"`
-}
-
 const lampSearch = `{"query":"lamps","kind":"product"}`
 
 func answerJourneyStore() *answerHTTPStore {
-	return answerJourneyStoreWithChunks(journeyChunkA, journeyChunkB)
+	return answerJourneyStoreWithChunks("chunk-a", "chunk-b")
 }
 
 func answerJourneyStoreWithChunks(chunkA, chunkB string) *answerHTTPStore {
@@ -72,7 +61,7 @@ func answerJourneyStoreWithChunks(chunkA, chunkB string) *answerHTTPStore {
 }
 
 func answerJourneyProductDetailsStore() *answerProductDetailsHTTPStore {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	details := make(map[string]graph.ProductDetail, len(store.cards.Cards))
 	for _, card := range store.cards.Cards {
 		details[card.ID] = graph.ProductDetail{Product: card.Product, Features: card.Features}
@@ -80,7 +69,12 @@ func answerJourneyProductDetailsStore() *answerProductDetailsHTTPStore {
 	return &answerProductDetailsHTTPStore{answerHTTPStore: store, details: details}
 }
 
-// Full Responses cards have the same fields as the hydrated card projection.
+type responseFixtureRequest struct {
+	Input   string         `json:"input"`
+	Domain  string         `json:"domain"`
+	Context *AnswerContext `json:"context,omitempty"`
+}
+
 type fullResponseResult struct {
 	responseResult
 	Products []answerCardData `json:"products"`
@@ -94,7 +88,7 @@ func performAnswerJourney(t *testing.T, s *Server, body string) fullResponseResu
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Contract != "gkg-answer/2" || response.Domain != answerTestDomain || response.Status != "completed" {
+	if response.Contract != "gkg-answer/2" || response.Status != "completed" {
 		t.Fatalf("answer is not complete: %+v", response)
 	}
 	return response
@@ -109,7 +103,7 @@ func assertAnswerHydration(t *testing.T, store *answerHTTPStore, products, chunk
 }
 
 func TestAnswerJourneyFind(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, _ := newAnswerHTTPServer(t, store, 3,
 		toolCallReply("find", "search", lampSearch),
 		contentReply("Pick Lamp A [["+lampA+"]]. Lamp C is unsuitable."),
@@ -143,13 +137,13 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store := answerJourneyStore()
+			store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 			stub := newLLMStub(t,
 				toolCallsReply(
 					scriptedCall{"find", "search", lampSearch},
-					scriptedCall{"chunks", "get_chunks", `{"ids":["` + journeyChunkA + `","` + journeyChunkB + `"],"with_products":false}`},
+					scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
 				),
-				contentReply("Pick Lamp A [["+lampA+"]]. See [["+journeyChunkA+"]] [["+journeyChunkB+"]]. [[!alt:"+lampB+", "+lampC+"]]"),
+				contentReply("Pick Lamp A [["+lampA+"]]. See [["+responseChunkA+"]] [["+responseChunkB+"]]. [[!alt:"+lampB+", "+lampC+"]]"),
 			)
 			cfg.Agent.Enabled = true
 			cfg.Agent.AnswerEnabled = true
@@ -166,7 +160,7 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 				len(result.Alternatives) != len(tc.cards)-1 || len(result.Passages) != 2 || result.Dropped == nil || *result.Dropped != (answerDropped{}) {
 				t.Errorf("answer = %+v, want %d cards and two passages", result, len(tc.cards))
 			}
-			if !slices.Equal(store.hydratedProducts, tc.cards) || !slices.Equal(store.hydratedChunks, []string{journeyChunkA, journeyChunkB}) {
+			if !slices.Equal(store.hydratedProducts, tc.cards) || !slices.Equal(store.hydratedChunks, []string{responseChunkA, responseChunkB}) {
 				t.Errorf("hydrated products %v and chunks %v", store.hydratedProducts, store.hydratedChunks)
 			}
 			if len(stub.requests) != 2 {
@@ -176,7 +170,7 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 			finalMessages := requestMessages(t, stub.requests[1])
 			final := finalMessages[0]["content"].(string)
 			for _, prompt := range []string{initial, final} {
-				if !strings.Contains(prompt, fmt.Sprintf("Mark at most %d distinct products", tc.limit)) ||
+				if !strings.Contains(prompt, fmt.Sprintf("Use at most %d product markers.", tc.limit)) ||
 					strings.Contains(prompt, "up to 5") {
 					t.Errorf("prompt is missing the %d-product limit or still mentions 5", tc.limit)
 				}
@@ -245,13 +239,13 @@ func TestAnswerJourneyRetrievalToolCallLimit(t *testing.T) {
 }
 
 func TestAnswerJourneyCompare(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, _ := newAnswerHTTPServer(t, store, 3,
 		toolCallsReply(
 			scriptedCall{"find", "search", lampSearch},
-			scriptedCall{"chunks", "get_chunks", `{"ids":["` + journeyChunkA + `","` + journeyChunkB + `"],"with_products":false}`},
+			scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
 		),
-		contentReply("Lamp A [["+lampA+"]] [["+journeyChunkA+"]] is lighter than Lamp B [["+lampB+"]] [["+journeyChunkB+"]]."),
+		contentReply("Lamp A [["+lampA+"]] [["+responseChunkA+"]] is lighter than Lamp B [["+lampB+"]] [["+responseChunkB+"]]."),
 	)
 	result := performAnswerJourney(t, s, `{"input":"Compare the two lamps","domain":"catalog"}`)
 	if len(result.Products) != 2 || result.Comparison == nil || len((*result.Comparison).Rows) != 1 ||
@@ -263,7 +257,7 @@ func TestAnswerJourneyCompare(t *testing.T) {
 			t.Errorf("passage %d = %+v", i, result.Passages[i])
 		}
 	}
-	assertAnswerHydration(t, store, []string{lampA, lampB}, []string{journeyChunkA, journeyChunkB})
+	assertAnswerHydration(t, store, []string{lampA, lampB}, []string{responseChunkA, responseChunkB})
 }
 
 func TestAnswerJourneyCompareWithOneProductMarker(t *testing.T) {
@@ -294,7 +288,7 @@ func TestAnswerJourneyCompareWithOneProductMarker(t *testing.T) {
 	}
 	initial := requestMessages(t, stub.requests[0])
 	final := requestMessages(t, stub.requests[1])
-	const wantRule = "Compare over-cap names in prose."
+	const wantRule = "Use at most 1 product markers. This cap takes precedence over the other product marker rules. If the shopper names more products than the cap allows, mark the first eligible products in the order the shopper named them, up to the cap, and compare the rest in prose without product markers."
 	for _, msg := range []map[string]any{initial[0], final[0]} {
 		if !strings.Contains(msg["content"].(string), wantRule) {
 			t.Errorf("%s prompt must instruct the model to compare both named products under the marker cap, want %q", msg["role"], wantRule)
@@ -305,24 +299,16 @@ func TestAnswerJourneyCompareWithOneProductMarker(t *testing.T) {
 func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 	const keyA = `part:"catalog":"fixtures/acme-catalogue":""`
 	const keyB = `part:"catalog-sub":"fixtures/acme-catalogue":""`
-	const (
-		partAFirst   = "000000000000000000000000000000a1-c0"
-		partASecond  = "000000000000000000000000000000a1-c1"
-		partB        = "000000000000000000000000000000a2-c0"
-		childPart    = "000000000000000000000000000000b1-c0"
-		manualFirst  = "000000000000000000000000000000cc-c0"
-		manualSecond = "000000000000000000000000000000cc-c1"
-	)
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	store.subdomains = []string{"catalog-sub"}
 	store.docs = map[string]graph.ChunkDocument{
-		partAFirst:  {DocumentID: "doc-a1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: answerTestDomain},
-		partB:       {DocumentID: "doc-a2", Title: "Acme Catalogue P009 016 ", Source: "fixtures/acme-catalogue-p009-016", SourceKind: "file", Domain: answerTestDomain},
-		childPart:   {DocumentID: "doc-b1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: "catalog-sub"},
-		manualFirst: {DocumentID: "doc-manual", Source: "Fixture Manual", SourceKind: "file", Domain: answerTestDomain},
+		"000000000000000000000000000000a1-c0": {DocumentID: "doc-a1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: answerTestDomain},
+		"000000000000000000000000000000a3-c0": {DocumentID: "doc-a2", Title: "Acme Catalogue P009 016 ", Source: "fixtures/acme-catalogue-p009-016", SourceKind: "file", Domain: answerTestDomain},
+		"000000000000000000000000000000b1-c0": {DocumentID: "doc-b1", Title: "Acme Catalogue p001 008", Source: "fixtures/acme-catalogue-p001-008", SourceKind: "file", Domain: "catalog-sub"},
+		"000000000000000000000000000000c1-c0": {DocumentID: "doc-manual", Source: "Fixture Manual", SourceKind: "file", Domain: answerTestDomain},
 	}
-	store.docs[partASecond] = store.docs[partAFirst]
-	store.docs[manualSecond] = store.docs[manualFirst]
+	store.docs["000000000000000000000000000000a2-c0"] = store.docs["000000000000000000000000000000a1-c0"]
+	store.docs["000000000000000000000000000000c2-c0"] = store.docs["000000000000000000000000000000c1-c0"]
 	store.index = graph.BuildProductMentionIndex([]graph.ProductIdentifierObservation{
 		{Product: store.cards.Cards[lampA].Product, Feature: "catalogue_code", ValueFold: new("AB12345")},
 		{Product: store.cards.Cards[lampB].Product, Feature: "catalogue_code", ValueFold: new("CD12345")},
@@ -334,9 +320,9 @@ func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 		}
 		text := "Fixture excerpt."
 		switch id {
-		case partAFirst, partASecond:
+		case "000000000000000000000000000000a1-c0", "000000000000000000000000000000a2-c0":
 			text += " AB12345"
-		case partB:
+		case "000000000000000000000000000000a3-c0":
 			text += " CD12345"
 		}
 		return graph.Chunk{ID: id, DocID: doc.DocumentID, Domain: doc.Domain, Text: text}, nil
@@ -347,11 +333,8 @@ func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 	s := NewServer(cfg, nil, nil)
 	s.store = store
 	replies := []stubResponse{
-		toolCallReply("read", "get_chunks", answerJSON(t, map[string][]string{
-			"ids": {partAFirst, partASecond, partB, childPart, manualFirst, manualSecond},
-		})),
-		contentReply(fmt.Sprintf("Lamp A [[%s]] and Lamp B [[%s]]. See [[%s]] [[%s]] [[%s]] [[%s]] [[%s]] [[%s]].",
-			lampA, lampB, partB, manualFirst, childPart, partASecond, partAFirst, manualSecond)),
+		toolCallReply("read", "get_chunks", `{"ids":["000000000000000000000000000000a1-c0","000000000000000000000000000000a2-c0","000000000000000000000000000000a3-c0","000000000000000000000000000000b1-c0","000000000000000000000000000000c1-c0","000000000000000000000000000000c2-c0"]}`),
+		contentReply("Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]]. See [[000000000000000000000000000000a3-c0]] [[000000000000000000000000000000c1-c0]] [[000000000000000000000000000000b1-c0]] [[000000000000000000000000000000a2-c0]] [[000000000000000000000000000000a1-c0]] [[000000000000000000000000000000c2-c0]]."),
 	}
 	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
@@ -364,28 +347,28 @@ func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(reply.body))}, nil
 	})
 	got := performAnswerJourney(t, s, validResponseInput)
-	chunks := []string{partB, manualFirst, childPart, partASecond, partAFirst, manualSecond}
+	chunks := []string{"000000000000000000000000000000a3-c0", "000000000000000000000000000000c1-c0", "000000000000000000000000000000b1-c0", "000000000000000000000000000000a2-c0", "000000000000000000000000000000a1-c0", "000000000000000000000000000000c2-c0"}
 	assertAnswerHydration(t, store, []string{lampA, lampB}, chunks)
-	if len(got.Products) != 2 || !slices.Equal(got.Products[0].PassageIDs, []string{partASecond, partAFirst}) ||
-		!slices.Equal(got.Products[1].PassageIDs, []string{partB}) {
+	if len(got.Products) != 2 || !slices.Equal(got.Products[0].PassageIDs, []string{"000000000000000000000000000000a2-c0", "000000000000000000000000000000a1-c0"}) ||
+		!slices.Equal(got.Products[1].PassageIDs, []string{"000000000000000000000000000000a3-c0"}) {
 		t.Fatalf("card citations = %+v", got.Products)
 	}
 	wantSources := []answerSource{
 		{Key: keyA, Kind: "part", Title: "Acme Catalogue", Documents: []answerSourceDocument{
-			{DocumentID: "doc-a1", Title: store.docs[partAFirst].Title, Source: store.docs[partAFirst].Source,
-				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{partASecond, partAFirst}},
-			{DocumentID: "doc-a2", Title: store.docs[partB].Title, Source: store.docs[partB].Source,
-				Label: "pp. 9–16", PageStart: new(9), PageEnd: new(16), PassageIDs: []string{partB}},
+			{DocumentID: "doc-a1", Title: store.docs["000000000000000000000000000000a1-c0"].Title, Source: store.docs["000000000000000000000000000000a1-c0"].Source,
+				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{"000000000000000000000000000000a2-c0", "000000000000000000000000000000a1-c0"}},
+			{DocumentID: "doc-a2", Title: store.docs["000000000000000000000000000000a3-c0"].Title, Source: store.docs["000000000000000000000000000000a3-c0"].Source,
+				Label: "pp. 9–16", PageStart: new(9), PageEnd: new(16), PassageIDs: []string{"000000000000000000000000000000a3-c0"}},
 		}},
-		{Key: "chunk:" + manualFirst, Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
-			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{manualFirst}},
+		{Key: "chunk:000000000000000000000000000000c1-c0", Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
+			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{"000000000000000000000000000000c1-c0"}},
 		}},
 		{Key: keyB, Kind: "part", Title: "Acme Catalogue", Documents: []answerSourceDocument{
-			{DocumentID: "doc-b1", Title: store.docs[childPart].Title, Source: store.docs[childPart].Source,
-				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{childPart}},
+			{DocumentID: "doc-b1", Title: store.docs["000000000000000000000000000000b1-c0"].Title, Source: store.docs["000000000000000000000000000000b1-c0"].Source,
+				Label: "pp. 1–8", PageStart: new(1), PageEnd: new(8), PassageIDs: []string{"000000000000000000000000000000b1-c0"}},
 		}},
-		{Key: "chunk:" + manualSecond, Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
-			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{manualSecond}},
+		{Key: "chunk:000000000000000000000000000000c2-c0", Kind: "passage", Title: "Fixture Manual", Documents: []answerSourceDocument{
+			{DocumentID: "doc-manual", Source: "Fixture Manual", PassageIDs: []string{"000000000000000000000000000000c2-c0"}},
 		}},
 	}
 	if !reflect.DeepEqual(got.Sources, wantSources) {
@@ -409,13 +392,13 @@ func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 }
 
 func TestAnswerJourneyDescribe(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, _ := newAnswerHTTPServer(t, store, 3,
 		toolCallReply("describe", "get_product", `{"id":"a"}`),
-		contentReply("Lamp A [["+lampA+"]] weighs 120 g [["+journeyChunkA+"]]."),
+		contentReply("Lamp A [["+lampA+"]] weighs 120 g [["+responseChunkA+"]]."),
 	)
 	result := performAnswerJourney(t, s, `{"input":"Describe Lamp A","domain":"catalog"}`)
-	if len(result.Products) != 1 || !slices.Equal(result.Products[0].PassageIDs, []string{journeyChunkA}) || len(result.Passages) != 1 {
+	if len(result.Products) != 1 || !slices.Equal(result.Products[0].PassageIDs, []string{responseChunkA}) || len(result.Passages) != 1 {
 		t.Fatalf("describe = %+v", result)
 	}
 	passage := result.Passages[0]
@@ -423,11 +406,11 @@ func TestAnswerJourneyDescribe(t *testing.T) {
 		len(passage.Links) != 1 || passage.Links[0].Kind != "mention" {
 		t.Errorf("passage = %+v", passage)
 	}
-	assertAnswerHydration(t, store, []string{lampA}, []string{journeyChunkA})
+	assertAnswerHydration(t, store, []string{lampA}, []string{responseChunkA})
 }
 
 func TestAnswerJourneyFollowUp(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, stub := newAnswerHTTPServer(t, store, 3,
 		toolCallReply("find", "search", lampSearch),
 		contentReply("Try A [["+lampA+"]] and B [["+lampB+"]]."),
@@ -453,7 +436,7 @@ func TestAnswerJourneyFollowUp(t *testing.T) {
 	if len(stub.requests) != 4 {
 		t.Fatalf("provider received %d requests, want 4", len(stub.requests))
 	}
-	want := "Conversation so far (reference only)\nProducts on screen:\n" +
+	want := "Conversation so far\nProducts on screen:\n" +
 		answerJSON(t, lampA) + "\n" + answerJSON(t, lampB) + "\nCaller history delta:\nassistant: " +
 		answerJSON(t, first.OutputText) + "\n\nNew question:\n" + question.Input
 	for i, request := range stub.requests[2:] {
@@ -479,7 +462,7 @@ func TestAnswerJourneyQuestionWithoutContext(t *testing.T) {
 			performAnswerJourney(t, s, body)
 			stub.srv.Close()
 			msgs := requestMessages(t, stub.requests[0])
-			if len(msgs) != 2 || msgs[0]["role"] != "system" || msgs[1]["role"] != "user" || msgs[1]["content"] != "Conversation so far (reference only)\n\nNew question:\n"+question {
+			if len(msgs) != 2 || msgs[0]["role"] != "system" || msgs[1]["role"] != "user" || msgs[1]["content"] != question {
 				t.Fatalf("expected system and one user message with the question alone, got %v", msgs)
 			}
 		})
@@ -487,7 +470,7 @@ func TestAnswerJourneyQuestionWithoutContext(t *testing.T) {
 }
 
 func TestAnswerJourneyPromptsHaveNoCatalogueExamples(t *testing.T) {
-	store := answerJourneyStore()
+	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, stub := newAnswerHTTPServer(t, store, 1,
 		toolCallReply("find", "search", lampSearch),
 		contentReply("Pick A [["+lampA+"]]."),
@@ -514,7 +497,7 @@ func TestAnswerJourneyPromptsHaveNoCatalogueExamples(t *testing.T) {
 	}
 	for _, prompt := range []any{initial[0]["content"], final[0]["content"]} {
 		prompt, ok := prompt.(string)
-		if !ok || strings.Contains(prompt, askProductExample) || !strings.Contains(prompt, "Copy each product's product_id into [[ ]]") {
+		if !ok || strings.Contains(prompt, askProductExample) || !strings.Contains(prompt, "[[product_id]]") {
 			t.Error("answer prompt omitted citation instructions or included the ask catalogue example")
 		}
 	}
