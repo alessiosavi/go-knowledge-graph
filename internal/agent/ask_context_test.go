@@ -185,3 +185,31 @@ func TestAgentStatusAskContext(t *testing.T) {
 		})
 	}
 }
+
+func TestAskFailureLogOff(t *testing.T) {
+	const echoed = "Earlier private fixture text"
+	for _, view := range []bool{false, true} {
+		for _, route := range instructionAskRoutes {
+			t.Run(fmt.Sprintf("view=%t/%s", view, route.name), func(t *testing.T) {
+				logs := captureAskLogs(t)
+				s, _, _ := newAskViewFixture(t, 2, stubResponse{status: 413, body: `{"error":{"message":"too long: ` + echoed + `"}}`})
+				s.cfg.Agent.AskView, s.cfg.Agent.Log = view, config.AgentLogOff
+				route.post(t, s, fmt.Sprintf(`{"question":"Find lamps","domain":%q}`, answerTestDomain))
+				if strings.Contains(logs.String(), echoed) {
+					t.Errorf("log level off shows the provider's error text: %s", logs)
+				}
+				message := "agent: ask failed"
+				if route.name != "json" {
+					message = "agent: ask stream failed"
+				}
+				records := logRecords(t, logs.String(), message)
+				if len(records) != 1 {
+					t.Fatalf("failure warnings = %d, want 1", len(records))
+				}
+				if got := records[0]; got["error_class"] != "agent_error" || got["upstream_status"] != float64(413) || got["ask_id"] == "" {
+					t.Errorf("failure warning = %v", got)
+				}
+			})
+		}
+	}
+}

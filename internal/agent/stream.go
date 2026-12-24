@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -175,8 +174,8 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 						}
 					default:
 						if res.err != nil {
-							slog.Warn("agent: ask stream failed", "err", res.err)
 							kind, detail := classifyStreamError(res.err)
+							s.warnAnswerFailure(r.Context(), "agent: ask stream failed", kind, res.err)
 							w.failureClass = kind
 							if askErr = writeEvent("error", errorBody{Error: kind, Detail: detail}); askErr == nil {
 								askErr = res.err

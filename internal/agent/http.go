@@ -7,7 +7,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 
@@ -291,7 +290,8 @@ func (s *Server) AskHandler() http.Handler {
 		}
 		resp, err := s.runAsk(ctx, req, stores, askEvents{})
 		if err != nil {
-			slog.Warn("agent: ask failed", "err", err)
+			kind, _ := classifyStreamError(err)
+			s.warnAnswerFailure(r.Context(), "agent: ask failed", kind, err)
 			writeAskError(w, err)
 			return err
 		}

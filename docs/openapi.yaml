@@ -3018,7 +3018,8 @@ components:
             Optional reference data for a stateless text answer when GET /v1/agent/status
             reports ask_context. Null is equivalent to omission. History can be supplied
             without a domain. Non-empty product_ids require a domain and store prefixes
-            bound to it.
+            bound to it. Text asks store nothing, so each request carries every earlier
+            turn it needs.
           anyOf:
             - $ref: "#/components/schemas/AgentResponseRequest/properties/context"
             - type: object
