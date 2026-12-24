@@ -551,8 +551,11 @@ differences** to find specs that vary across products and open **Sources**
 to read cited excerpts. Switch to **Data** to inspect, copy, or download the
 response as JSON.
 Tick **Use in follow-up** on up to ten cards to send them with the next question.
-The panel also sends recent turns from this conversation. **New conversation**
-clears the selections and history, as does changing the domain or mode.
+The panel also sends recent turns. When the server reports `ask_context: true`,
+**Answer (text)** and **Structured answer** share those turns and keep your
+selections when you switch modes. **New conversation**, changing the domain,
+and reloading the page clear the conversation. On older servers, switching
+modes also clears it.
 
 Open **Answer settings** in either mode to enter a **System prompt**
 (up to 32 KiB of UTF-8) and choose **Append** or **Replace**. Text mode also
