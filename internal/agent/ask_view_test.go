@@ -344,9 +344,9 @@ func TestAskViewUnresolvedMarkers(t *testing.T) {
 	for _, tc := range []struct{ name, reply, want string }{
 		{"internal token", "scopo [[chunk]].", "scopo."},
 		{"graph prefixes", "resistenza [[8c87aaaa95eb51ab/catalogue_code, 8c87aaaa95eb51ab/speed]] alta", "resistenza alta"},
-		{"label after product", "come il [[shop.example:7695|Test Helix]], il", "come il Test Helix, il"},
-		{"label before product", "il [[Test Helix|shop.example:7695]] e", "il Test Helix e"},
-		{"uppercase label", "putty [[PR0020PNF]] della", "putty PR0020PNF della"},
+		{"label after product", "come il [[shop.example:7695|Sample Kit]], il", "come il Sample Kit, il"},
+		{"label before product", "il [[Sample Kit|shop.example:7695]] e", "il Sample Kit e"},
+		{"uppercase label", "putty [[AB1234XY]] della", "putty AB1234XY della"},
 		{"feature key", "tessuti [[-intended_use]]. Viene", "tessuti. Viene"},
 		{"broken sequence", "uso [[], [[], [[],.", "uso."},
 		{"dangling brackets", "forcella [[],]. I", "forcella. I"},
