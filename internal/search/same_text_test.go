@@ -104,7 +104,7 @@ func TestSameTextNormalizationAndEligibility(t *testing.T) {
 		{ID: "case", Domain: "parent", Text: "dose: 1.5 mg.", DocumentDate: &recent},
 	}}
 	st.dense = []graph.ChunkSearchRow{st.lexical[3], st.lexical[4], first}
-	hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "dose", "chunk", 4,
+	hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "dose", "chunk", 8,
 		search.InScope(graph.Scope{Root: "parent", Domains: []string{"parent", "child"}}), search.InDateWindow(window))
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +136,9 @@ func TestSameTextDepthRankAndOverride(t *testing.T) {
 	st.dense = append(slices.Clone(st.lexical[1:25]), st.lexical[0])
 	legs := map[string]int{}
 	hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "passage", "chunk", 100, search.ObserveLegs(func(leg string, n int) { legs[leg] = n }))
-	if err != nil || len(hits) != 100 || st.textLimit != 200 || st.annDepth != 640 || st.underfills != 1 ||
-		legs["chunk_bm25"] != 200 || legs["chunk_dense"] != 25 {
+	// The 100 fetched passages hold 25 copies of one text.
+	if err != nil || len(hits) != 76 || st.textLimit != 100 || st.annDepth != 500 || st.underfills != 1 ||
+		legs["chunk_bm25"] != 100 || legs["chunk_dense"] != 25 {
 		t.Fatalf("hits=%d lexical depth=%d ANN depth=%d underfills=%d legs=%v err=%v", len(hits), st.textLimit, st.annDepth, st.underfills, legs, err)
 	}
 	refs, total := passageRefs(t, hits[0])
@@ -173,7 +174,7 @@ func TestSameTextMixedReservesGroupedPassage(t *testing.T) {
 	hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "exact entity", "auto", 2,
 		search.ReservePassage(func(h search.Hit) { reserved = h }))
 	if err != nil || len(hits) != 2 || hits[0].ID != "entity" || hits[1].ID != "first" || !reflect.DeepEqual(reserved, hits[1]) ||
-		st.entityLimit != 2 || st.textLimit != 50 || st.annDepth != 250 || st.underfills != 0 {
+		st.entityLimit != 2 || st.textLimit != 2 || st.annDepth != 10 || st.underfills != 0 {
 		t.Fatalf("hits=%+v reserved=%+v entity limit=%d text limit=%d ANN depth=%d underfills=%d err=%v", hits, reserved, st.entityLimit, st.textLimit, st.annDepth, st.underfills, err)
 	}
 	refs, total := passageRefs(t, reserved)
@@ -182,17 +183,32 @@ func TestSameTextMixedReservesGroupedPassage(t *testing.T) {
 	}
 }
 
-func TestSameTextRefillsFromLaterCandidates(t *testing.T) {
-	st := &repeatedPassageStore{}
-	for i := range 125 {
-		row := graph.ChunkSearchRow{ID: fmt.Sprint(i), Text: fmt.Sprintf("Sample %d.", i)}
-		if i < 26 {
-			row.Text = "Sample repeat."
-		}
-		st.lexical = append(st.lexical, row)
-	}
-	hits, err := search.Query(t.Context(), st, nil, "sample", "chunk", 100)
-	if err != nil || len(hits) != 100 || hits[1].ID != "26" || hits[99].ID != "124" {
-		t.Fatalf("hits=%d err=%v", len(hits), err)
+// Grouping keeps the ranking of an ungrouped search: every passage that search
+// shows stays reachable, and candidates below the cut fill the freed places.
+func TestSameTextKeepsUngroupedRanking(t *testing.T) {
+	row := func(id, text string) graph.ChunkSearchRow { return graph.ChunkSearchRow{ID: id, Text: text} }
+	for _, tc := range []struct {
+		name           string
+		lexical, dense []graph.ChunkSearchRow
+		limit          int
+		off, on        []string
+	}{
+		{"unique_texts", []graph.ChunkSearchRow{row("a", "A."), row("b", "B.")}, []graph.ChunkSearchRow{row("c", "C."), row("b", "B.")}, 1, []string{"a"}, []string{"a"}},
+		{"freed_place", []graph.ChunkSearchRow{row("a", "A."), row("b", "A.")}, []graph.ChunkSearchRow{row("a", "A."), row("c", "C.")}, 2, []string{"a", "b"}, []string{"a", "c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &repeatedPassageStore{lexical: tc.lexical, dense: tc.dense}
+			for group, want := range map[bool][]string{false: tc.off, true: tc.on} {
+				hits, err := search.Query(t.Context(), st, &denseQueryEmbedder{}, "sample", "chunk", tc.limit,
+					search.WithEvalLegOverrides(map[string]bool{"chunk_same_text": group}))
+				var ids []string
+				for _, hit := range hits {
+					ids = append(ids, hit.ID)
+				}
+				if err != nil || !slices.Equal(ids, want) {
+					t.Fatalf("group=%t hits=%v err=%v, want %v", group, ids, err, want)
+				}
+			}
+		})
 	}
 }

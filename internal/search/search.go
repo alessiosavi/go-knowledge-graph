@@ -162,15 +162,9 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 
 	// Complete required reads before optional probes compete for connections.
 	var chunkRows []graph.ChunkSearchRow
-	depth := limit
-	group, set := opt.legOverrides[ChunkSameTextLeg]
-	group = group || !set
 	if kind != "entity" {
-		if group {
-			depth = max(limit, 50, 2*min(limit, 100))
-		}
 		var err error
-		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, depth, opt.window)
+		chunkRows, err = st.ChunkTextSearchInWindow(ctx, q, opt.scope, limit, opt.window)
 		if err != nil {
 			opt.recordLeg("chunk_bm25", 0)
 			return nil, fmt.Errorf("search: chunk text leg: %w", err)
@@ -214,7 +208,7 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 		}
 		return topHits(entities, limit), nil
 	}
-	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, depth, group, opt)
+	chunks, denseUsed := chunkHits(ctx, chunkRows, vectors.chunk, vectors.future, q, limit, opt)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -383,7 +377,7 @@ func entityVectorRanks(ctx context.Context, st Store, vec []float64, limit int, 
 	return kept
 }
 
-func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDenseStore, future *QueryEmbedding, q string, limit, depth int, group bool, opt options) ([]Hit, bool) {
+func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDenseStore, future *QueryEmbedding, q string, limit int, opt options) ([]Hit, bool) {
 	byID := make(map[string]graph.ChunkSearchRow, len(recs))
 	lexical := make([]string, 0, len(recs))
 	for _, row := range recs {
@@ -392,7 +386,7 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 	}
 	var semantic []string
 	if dense != nil {
-		semantic = chunkDenseRanks(ctx, dense, future, depth, limit, opt, byID)
+		semantic = chunkDenseRanks(ctx, dense, future, limit, opt, byID)
 	}
 	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
@@ -404,7 +398,7 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 		})
 	}
 	hits = topHits(hits, len(hits))
-	if group {
+	if group, set := opt.legOverrides[ChunkSameTextLeg]; group || !set {
 		hits = groupSameText(hits, byID)
 	}
 	hits = hits[:min(limit, len(hits))]

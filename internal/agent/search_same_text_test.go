@@ -58,7 +58,7 @@ func TestAgentSameTextOpensSeventhPassage(t *testing.T) {
 		st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: doc + "-c0", DocID: doc, Title: fmt.Sprintf("Guide %d", i), Text: "Sample passage."})
 	}
 	s := &Server{store: st}
-	value, err := s.execTool(t.Context(), "search", json.RawMessage(`{"query":"sample","kind":"chunk","limit":1}`))
+	value, err := s.execTool(t.Context(), "search", json.RawMessage(`{"query":"sample","kind":"chunk","limit":7}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAgentSameTextDropsLastReferencesBeforeHits(t *testing.T) {
 				st.chunks = append(st.chunks, row)
 			}
 			s := &Server{store: st}
-			args := `{"query":"sample","kind":"chunk","limit":2}`
+			args := `{"query":"sample","kind":"chunk","limit":22}`
 			value, err := s.toolSearch(t.Context(), json.RawMessage(args))
 			if err != nil {
 				t.Fatal(err)

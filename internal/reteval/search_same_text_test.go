@@ -23,7 +23,7 @@ func (*repeatedGoldStore) ChunkTextSearchInWindow(_ context.Context, _ string, _
 func TestRetrievalCountsSameTextAtRepresentativeRank(t *testing.T) {
 	q := Question{Question: "sample passage", Kinds: []string{"chunk"}, Stratum: "global"}
 	g := resolvedGold{anchors: [][]string{{"wanted"}}, items: [][]string{{"wanted"}}}
-	got, err := runSearches(t.Context(), Deps{Store: &repeatedGoldStore{}}, q, g, []int{1, 2}, 2, graph.Scope{}, search.WithEvalLegOverrides(nil))
+	got, err := runSearches(t.Context(), Deps{Store: &repeatedGoldStore{}}, q, g, []int{1, 2}, 3, graph.Scope{}, search.WithEvalLegOverrides(nil))
 	if err != nil || len(got) != 1 {
 		t.Fatalf("results=%+v err=%v", got, err)
 	}
