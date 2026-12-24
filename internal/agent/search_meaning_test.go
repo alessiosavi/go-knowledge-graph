@@ -379,13 +379,11 @@ func TestAnswerMixedSearchMeaningWaitWithoutDensePassages(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		embedDelay  time.Duration
-		widening    bool
 		wantElapsed time.Duration
 		wantError   string
 	}{
 		{name: "400 ms embedding", embedDelay: 400 * time.Millisecond, wantElapsed: 400 * time.Millisecond},
 		{name: "embedding never replies", wantElapsed: 500 * time.Millisecond, wantError: "timeout"},
-		{name: "widening times out", embedDelay: time.Millisecond, widening: true, wantElapsed: 301 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -394,12 +392,7 @@ func TestAnswerMixedSearchMeaningWaitWithoutDensePassages(t *testing.T) {
 					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != 300*time.Millisecond {
 						t.Errorf("meaning budget = %s, want 300ms", time.Until(deadline))
 					}
-					if tc.widening {
-						<-ctx.Done()
-					}
-					return graph.ProductTextSearchResult{
-						Hits: []graph.ProductTextHit{meaningSearchHit("meaning-match", "Adjustable angle")}, Partial: tc.widening,
-					}, nil
+					return graph.ProductTextSearchResult{Hits: []graph.ProductTextHit{meaningSearchHit("meaning-match", "Adjustable angle")}}, nil
 				}
 				emb := &meaningSearchEmbedder{embed: func(ctx context.Context, q string) ([]float64, error) {
 					if tc.embedDelay == 0 {
@@ -434,14 +427,57 @@ func TestAnswerMixedSearchMeaningWaitWithoutDensePassages(t *testing.T) {
 				if wantMeaning := tc.wantError == ""; (hits["meaning-match"] == "meaning") != wantMeaning || st.textSearchCalled.Load() != wantMeaning {
 					t.Errorf("meaning hit = %q, index queried = %t, want meaning = %t", hits["meaning-match"], st.textSearchCalled.Load(), wantMeaning)
 				}
-				if out.MeaningError != tc.wantError || out.MeaningPartial != tc.widening {
-					t.Errorf("meaning_error = %q, meaning_partial = %t, want %q and %t", out.MeaningError, out.MeaningPartial, tc.wantError, tc.widening)
+				if out.MeaningError != tc.wantError {
+					t.Errorf("meaning_error = %q, want %q", out.MeaningError, tc.wantError)
 				}
 				if n := emb.calls.Load(); n != 1 {
 					t.Errorf("EmbedQuery calls = %d, want 1", n)
 				}
 			})
 		})
+	}
+}
+
+func TestAnswerMixedSearchWaitsOnceForStalledEmbedding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := mixedSearchFixture(1, 2)
+		st := &densePassageToolStore{productSearchToolStore: productSearchToolStore{
+			entities: fixture.entities, chunks: fixture.chunks, products: fixture.products,
+		}}
+		emb := &meaningSearchEmbedder{embed: func(ctx context.Context, _ string) ([]float64, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		s := &Server{store: st, emb: emb, cfg: config.Config{
+			Limits: config.LimitsConfig{ReadTimeoutMS: 1600}, ProductText: config.ProductTextConfig{Search: true, AutoTimeout: 100 * time.Millisecond},
+		}}
+		ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+		ctx = WithEvalSearchLegOverrides(ctx, map[string]bool{"chunk_dense": true})
+		start := time.Now()
+		out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","limit":4}`)
+		if elapsed := time.Since(start); elapsed != 900*time.Millisecond {
+			t.Errorf("elapsed = %s, want the 800ms dense wait and the 100ms meaning budget", elapsed)
+		}
+		if out.MeaningError != "timeout" || len(out.Hits) != 3 || emb.calls.Load() != 1 {
+			t.Errorf("got %+v after %d embedding calls, want title and passages, a timeout and one call", out, emb.calls.Load())
+		}
+	})
+}
+
+type missingMeaningIndexStore struct{ *productSearchToolStore }
+
+func (missingMeaningIndexStore) CheckProductTextIndex(context.Context) error {
+	return graph.ErrProductTextIndexUnavailable
+}
+
+func TestAnswerMixedSearchChecksMeaningIndexBeforeEmbedding(t *testing.T) {
+	st := missingMeaningIndexStore{mixedSearchFixture(1, 2)}
+	emb := &meaningSearchEmbedder{}
+	s := &Server{store: st, emb: emb, cfg: config.Config{ProductText: config.ProductTextConfig{Search: true}}}
+	ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+	out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","limit":4}`)
+	if out.MeaningError != "unavailable" || len(out.Hits) != 3 || emb.calls.Load() != 0 {
+		t.Errorf("got %+v after %d embedding calls, want title and passages, unavailable and no call", out, emb.calls.Load())
 	}
 }
 

@@ -536,7 +536,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 			if searchMeaning && len(out.Hits) < productLimit {
 				out.MeaningError = availability
 				if future != nil {
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit, regularKind)
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit, kind)
 				}
 			}
 		}

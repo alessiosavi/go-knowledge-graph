@@ -2,7 +2,6 @@ package graph
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -146,7 +145,6 @@ func (s *Store) SearchProductTexts(ctx context.Context, vec []float64, domain st
 	}
 	var coverageKey productTextCoverageKey
 	var checked productTextCoverageEntry
-	var wideningErr error
 	err = s.runReadTx(ctx, func(tx neo4j.ManagedTransaction) error {
 		manifest, err := txActiveProductManifest(ctx, tx)
 		if err != nil {
@@ -193,21 +191,10 @@ func (s *Store) SearchProductTexts(ctx context.Context, vec []float64, domain st
 		for k := firstProductTextCandidates; ; k = min(k*4, maxProductTextCandidates) {
 			if size > 0 {
 				params["k"] = k
-				next, err := txRows(ctx, tx, searchProductTextsQuery, params)
+				rows, err = txRows(ctx, tx, searchProductTextsQuery, params)
 				if err != nil {
-					if errors.Is(ctx.Err(), context.Canceled) {
-						return ctx.Err()
-					}
-					roundErr := fmt.Errorf("search product text vectors: %w", err)
-					if k == firstProductTextCandidates || errors.Is(err, context.Canceled) || !IsQueryTimeout(ctx, readError(ctx, err)) {
-						return roundErr
-					}
-					// Use the last completed round and let runReadTx close the failed transaction.
-					out.Partial = true
-					wideningErr = roundErr
-					break
+					return fmt.Errorf("search product text vectors: %w", err)
 				}
-				rows = next
 			}
 			out.Exhausted = k >= size
 			out.CandidatesTruncated = k == maxProductTextCandidates && !out.Exhausted
@@ -230,7 +217,7 @@ func (s *Store) SearchProductTexts(ctx context.Context, vec []float64, domain st
 			out.Partial = missing
 		}
 		if len(rows) == 0 {
-			return wideningErr
+			return nil
 		}
 		keys := releasedProductTextKeys(manifest)
 		for _, row := range rows {
@@ -255,14 +242,8 @@ func (s *Store) SearchProductTexts(ctx context.Context, vec []float64, domain st
 			}
 			out.Hits = append(out.Hits, hit)
 		}
-		return wideningErr
+		return nil
 	})
-	if wideningErr != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return out, ctx.Err()
-		}
-		return out, nil
-	}
 	if err == nil && !checked.expiresAt.IsZero() {
 		s.productTextCoverage.remember(coverageKey, checked)
 	}

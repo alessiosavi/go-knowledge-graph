@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,6 +15,7 @@ type QueryEmbedding struct {
 	emb      QueryEmbedder
 	query    string
 	once     sync.Once
+	started  atomic.Bool
 	done     chan struct{}
 	vec      []float64
 	err      error
@@ -59,6 +61,7 @@ func newQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string, tim
 
 func (f *QueryEmbedding) start() {
 	f.once.Do(func() {
+		f.started.Store(true)
 		var ctx context.Context
 		var cancel context.CancelFunc
 		if f.timeout == 0 {
@@ -89,6 +92,9 @@ func (f *QueryEmbedding) Space() string { return embeddingSpace(f.emb) }
 func (f *QueryEmbedding) EmbedQuery(ctx context.Context, _ string) ([]float64, error) {
 	return f.Wait(ctx)
 }
+
+// Started reports whether a search leg has already asked for the embedding.
+func (f *QueryEmbedding) Started() bool { return f.started.Load() }
 
 // WaitWithinVectorBudget uses the entity leg's share of the read deadline.
 func (f *QueryEmbedding) WaitWithinVectorBudget(ctx context.Context) ([]float64, error) {

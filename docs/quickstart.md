@@ -553,8 +553,10 @@ the `text_vec` index and backfills missing vectors as ingest load allows.
 1,500 ms budget including embedding (`GKG_PRODUCT_TEXT_SEARCH_TIMEOUT`) and a
 0.72 cosine similarity floor (`GKG_PRODUCT_TEXT_FLOOR`).
 In the ask agent's `search` with `kind=auto`, the meaning search budget
-defaults to 300 ms (`GKG_PRODUCT_TEXT_AUTO_TIMEOUT`), starts after the regular
-and title searches, and includes any remaining embedding wait.
+defaults to 300 ms (`GKG_PRODUCT_TEXT_AUTO_TIMEOUT`) and starts after the regular
+and title searches. It includes any remaining embedding wait. In answer mode
+without dense passage search, the embedding is awaited first, within its own
+share of the read deadline.
 In answer mode, mixed search gives products up to half the result limit and
 fills the remaining slots with passages. Outside answer mode, `agent.search_products`
 or `GKG_AGENT_SEARCH_PRODUCTS` caps product hits (default 3, valid integers 1–20,

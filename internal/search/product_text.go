@@ -51,10 +51,6 @@ func ReadProductMeaning(ctx context.Context, st ProductTextStore, vec []float64,
 	result, err := st.SearchProductTexts(ctx, vec, domain, limit, excludeIDs)
 	if err == nil {
 		err = ctx.Err()
-		// Optional widening can use up the read budget after gathering hits.
-		if result.Partial && errors.Is(err, context.DeadlineExceeded) {
-			err = nil
-		}
 	}
 	return result, err
 }
@@ -72,34 +68,31 @@ func FindProductsQuery(ctx context.Context, st ProductTextStore, emb QueryEmbedd
 		out.MeaningStatus = status
 		return out, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, cfg.SearchBudget())
+	ctx, cancel := context.WithTimeout(ctx, cfg.SearchBudget())
 	defer cancel()
 
 	degrade := func(err error) (ProductQueryResult, error) {
 		switch {
 		case errors.Is(err, graph.ErrProductTextIndexUnavailable):
 			out.MeaningStatus = "unavailable"
+		case graph.IsQueryTimeout(ctx, err):
+			out.MeaningStatus = "timeout"
 		case errors.Is(ctx.Err(), context.Canceled):
 			return out, ctx.Err()
-		case graph.IsQueryTimeout(readCtx, err):
-			out.MeaningStatus = "timeout"
 		default:
 			out.MeaningStatus = "error"
 			return out, fmt.Errorf("%w: %w", ErrProductMeaningUnavailable, err)
 		}
 		return out, nil
 	}
-	if err := st.CheckProductTextIndex(readCtx); err != nil {
+	if err := st.CheckProductTextIndex(ctx); err != nil {
 		return degrade(err)
 	}
-	vec, err := emb.EmbedQuery(readCtx, query)
+	vec, err := emb.EmbedQuery(ctx, query)
 	if err != nil {
 		return degrade(err)
 	}
-	result, err := ReadProductMeaning(readCtx, st, vec, req.Domain, limit, nil)
-	if err == nil && result.Partial {
-		err = ctx.Err()
-	}
+	result, err := ReadProductMeaning(ctx, st, vec, req.Domain, limit, nil)
 	if err != nil {
 		return degrade(err)
 	}
