@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { deepText, holdTextReply, page } from "./page.mjs";
+import { deepText, holdTextReply, keyStore, page } from "./page.mjs";
 
 const path = "/v1/agent/responses";
+const textPath = "/v1/agent/ask";
 const status = { enabled: true, answer: true };
+const contextStatus = { ...status, ask_context: true };
 const catalogue = { id: "d-catalogue", name: "Catalogue", products_bound: true };
 const manuals = { id: "d-manuals", name: "Manuals", products_bound: false };
 const secondStore = { id: "d-second", name: "Second", products_bound: true };
@@ -118,6 +120,28 @@ function textAskDomain(p) {
   const request = p.requests.findLast((r) => r.path === "/v1/agent/ask" && r.method === "POST");
   assert.ok(request, "missing text ask request");
   return JSON.parse(request.body).domain;
+}
+
+function textPost(p) {
+  const post = p.requests.findLast((request) => request.path === textPath && request.method === "POST");
+  assert.ok(post, "missing text ask request");
+  return post;
+}
+
+function exchange(question, summary) {
+  return [{ role: "user", text: question }, { role: "assistant", text: summary }];
+}
+
+function streamTextAnswer(p) {
+  let controller;
+  const body = new ReadableStream({ start(c) { controller = c; } });
+  p.replies.set(textPath, () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+  return {
+    send(name, data) {
+      controller.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`));
+    },
+    close() { controller.close(); },
+  };
 }
 
 test("agent status gates the structured mode selector", async () => {
@@ -705,6 +729,268 @@ test("new conversation, domain change, and mode change clear history and ticks",
   tick(checkboxes(p)[0]);
   await ask(p, "Compare this lamp.");
   assert.deepEqual(latestBody(p).context, { product_ids: ["shop.example:1125"] });
+});
+
+for (const stream of [false, true]) {
+  test(`shared conversation continues from text to structured and back with ${stream ? "streaming" : "JSON"} asks`, async () => {
+    const p = await page(undefined, { ...contextStatus, stream }, domains);
+    p.replies.set(path, answer());
+    const textAnswer = "The desk lamp fits.";
+    const first = stream ? streamTextAnswer(p) : null;
+    if (!stream) p.replies.set(textPath, { answer: textAnswer });
+    await ask(p, "What fits?");
+    assert.deepEqual(JSON.parse(textPost(p).body), { question: "What fits?", domain: "" });
+    assert.equal(textPost(p).headers.Accept, stream ? "text/event-stream" : "application/json");
+    if (stream) {
+      first.send("tool", { label: "Reading a product" });
+      first.send("delta", { text: "The desk " });
+      first.send("delta", { text: "lamp fits." });
+      await setImmediate();
+      assert.equal(deepText(get(p, "ask-live-answer")), textAnswer);
+      assert.equal(deepText(get(p, "ask-live-evidence")), "Reading a product");
+      assert.equal(get(p, "ask-new-conversation").hidden, true);
+      first.send("done", { answer: textAnswer });
+      first.close();
+      await setImmediate();
+      assert.equal(deepText(get(p, "ask-live-answer")), "");
+      assert.equal(deepText(get(p, "ask-live-evidence")), "");
+    }
+
+    assert.equal(get(p, "ask-new-conversation").hidden, false);
+    await mode(p, "structured");
+    assert.equal(deepText(result(p)), textAnswer);
+    await ask(p, firstQuestion);
+    assert.deepEqual(latestBody(p).context, { history: exchange("What fits?", textAnswer) });
+    const selected = checkboxes(p)[0];
+    tick(selected);
+    const previous = reading(p);
+    await mode(p, "text");
+    assert.equal(get(p, "ask-domain").value, catalogue.id);
+    assert.equal(reading(p), previous);
+    assert.equal(checkboxes(p)[0], selected);
+    assert.equal(selected.checked, true);
+    assert.equal(get(p, "ask-new-conversation").hidden, false);
+    assert.equal(get(p, "ask-context-note").textContent, "Follow-up: 1 product(s) selected (max 10) · 4 earlier turn(s)");
+
+    const followUp = "How bright is it?";
+    const finalAnswer = "It has two brightness settings.";
+    const last = stream ? streamTextAnswer(p) : null;
+    if (!stream) p.replies.set(textPath, { answer: finalAnswer });
+    await ask(p, followUp);
+    const priorHistory = [...exchange("What fits?", textAnswer), ...exchange(firstQuestion, firstSummary)];
+    assert.deepEqual(JSON.parse(textPost(p).body), {
+      question: followUp, domain: catalogue.id, context: { product_ids: [selected.value], history: priorHistory },
+    });
+    if (stream) {
+      last.send("done", { answer: finalAnswer });
+      last.close();
+      await setImmediate();
+    }
+    assert.equal(deepText(result(p)), finalAnswer);
+    await mode(p, "structured");
+    await ask(p, "Can I dim it?");
+    assert.deepEqual(latestBody(p).context.history, [...priorHistory, ...exchange(followUp, finalAnswer)]);
+  });
+
+  test(`a failed ${stream ? "streaming" : "JSON"} text ask leaves the previous answer and context available for retry`, async () => {
+    const p = await structured({ ...contextStatus, stream });
+    await ask(p);
+    const selected = checkboxes(p)[0];
+    tick(selected);
+    await mode(p, "text");
+    const previous = reading(p);
+    const context = { product_ids: [selected.value], history: exchange(firstQuestion, firstSummary) };
+    p.replies.set(textPath, () => new Response(JSON.stringify({
+      error: "invalid_context", detail: "The context was rejected.",
+    }), { status: 400 }));
+    await ask(p, "Failed question.");
+    assert.equal(get(p, "ask-status").textContent, "The context was rejected.");
+    assert.equal(get(p, "ask-status").className, "muted error");
+    assert.equal(reading(p), previous);
+    assert.equal(selected.checked, true);
+    assert.deepEqual(JSON.parse(textPost(p).body).context, context);
+
+    if (stream) {
+      const partial = streamTextAnswer(p);
+      await ask(p, "Incomplete stream.");
+      partial.send("delta", { text: "Unfinished prose" });
+      partial.send("error", { detail: "Stream failed." });
+      partial.close();
+      await setImmediate();
+      assert.equal(get(p, "ask-status").textContent, "Stream failed.");
+      assert.equal(deepText(get(p, "ask-live-answer")), "");
+      assert.equal(reading(p), previous);
+      assert.equal(selected.checked, true);
+    }
+    await mode(p, "structured");
+    await ask(p, "Try again.");
+    assert.deepEqual(latestBody(p).context, context);
+  });
+}
+
+test("shared mode keeps an automatic domain only while there is history or a selection", async () => {
+  const p = await structured(contextStatus);
+  await mode(p, "text");
+  assert.equal(get(p, "ask-domain").value, "");
+  await mode(p, "structured");
+  await ask(p);
+  await p.fire("ask-new-conversation", "click");
+  const selected = checkboxes(p)[0];
+  tick(selected);
+  await mode(p, "text");
+  assert.equal(get(p, "ask-domain").value, catalogue.id);
+  tick(selected, false);
+  assert.equal(get(p, "ask-domain").value, "");
+  assert.equal(get(p, "ask-new-conversation").hidden, true);
+
+  await mode(p, "structured");
+  tick(selected);
+  await mode(p, "text");
+  const pending = holdTextReply(p, textPath);
+  await ask(p, "A scoped question.");
+  assert.equal(JSON.parse(textPost(p).body).domain, catalogue.id);
+  tick(selected, false);
+  assert.equal(get(p, "ask-domain").value, catalogue.id);
+  pending.sendBody(JSON.stringify({ answer: "A scoped reply." }));
+  await setImmediate();
+  assert.equal(get(p, "ask-domain").value, catalogue.id);
+});
+
+test("new conversation and an explicit domain change clear shared context in text mode", async () => {
+  const p = await structured(contextStatus);
+  await ask(p);
+  const selected = checkboxes(p)[0];
+  tick(selected);
+  await mode(p, "text");
+  await p.fire("ask-new-conversation", "click");
+  assert.equal(selected.checked, false);
+  assert.equal(get(p, "ask-context-note").textContent, "");
+  assert.equal(get(p, "ask-new-conversation").hidden, true);
+  assert.equal(get(p, "ask-domain").value, "");
+  tick(selected);
+  assert.match(get(p, "ask-context-note").textContent, /Choose a domain to send products/);
+  p.replies.set(textPath, { answer: "Text reply." });
+  await ask(p, "Start over.");
+  assert.deepEqual(JSON.parse(textPost(p).body), { question: "Start over.", domain: "" });
+
+  get(p, "ask-domain").value = manuals.id;
+  await p.fire("ask-domain", "change");
+  assert.equal(get(p, "ask-context-note").textContent, "");
+  assert.equal(deepText(result(p)), "");
+  await ask(p, "New domain.");
+  assert.deepEqual(JSON.parse(textPost(p).body), { question: "New domain.", domain: manuals.id });
+  await mode(p, "structured");
+  assert.equal(get(p, "ask-domain").value, manuals.id);
+  await ask(p, "Tell me more.");
+  assert.deepEqual(latestBody(p).context, { history: exchange("New domain.", "Text reply.") });
+});
+
+for (const from of ["structured", "text JSON", "text stream"]) {
+  test(`switching during a pending ${from} ask aborts it and keeps earlier turns`, async () => {
+    const p = await structured({ ...contextStatus, stream: from === "text stream" });
+    await ask(p);
+    const selected = checkboxes(p)[0];
+    tick(selected);
+    const previous = reading(p);
+    const fromStructured = from === "structured";
+    if (!fromStructured) await mode(p, "text");
+    const stream = from === "text stream" ? streamTextAnswer(p) : null;
+    const held = stream ? null : holdTextReply(p, fromStructured ? path : textPath);
+    const lateAnswer = "Late answer must be ignored.";
+    await ask(p, "Slow question.");
+    if (held) assert.equal(held.bodyRequested, true);
+    else {
+      stream.send("delta", { text: "Draft" });
+      await setImmediate();
+      assert.equal(deepText(get(p, "ask-live-answer")), "Draft");
+    }
+    const { signal } = fromStructured ? requests(p).at(-1) : textPost(p);
+    assert.equal(get(p, "ask-mode").disabled, false);
+    assert.equal(get(p, "ask-submit").disabled, true);
+    await mode(p, fromStructured ? "text" : "structured");
+    assert.equal(signal.aborted, true);
+    assert.equal(get(p, "ask-submit").disabled, false);
+    assert.equal(get(p, "ask-submit").textContent, "Ask");
+    assert.equal(get(p, "ask-status").textContent, "");
+    assert.equal(reading(p), previous);
+    assert.equal(selected.checked, true);
+    assert.equal(deepText(get(p, "ask-live-answer")), "");
+    if (held) held.sendBody(JSON.stringify(fromStructured ? answer({ output_text: lateAnswer }) : { answer: lateAnswer }));
+    else {
+      stream.send("done", { answer: lateAnswer });
+      stream.close();
+    }
+    await setImmediate();
+    assert.equal(reading(p), previous);
+    await mode(p, "structured");
+    p.replies.set(path, answer());
+    await ask(p, "Follow up.");
+    assert.deepEqual(latestBody(p).context, {
+      product_ids: [selected.value], history: exchange(firstQuestion, firstSummary),
+    });
+  });
+}
+
+test("status losing ask_context clears shared history and restores legacy text behavior", async () => {
+  for (const ask_context of [false, undefined]) {
+    const p = await structured(contextStatus);
+    await ask(p);
+    const selected = checkboxes(p)[0];
+    tick(selected);
+    await mode(p, "text");
+    assert.equal(get(p, "ask-new-conversation").hidden, false);
+    assert.equal(selected.checked, true);
+    const pending = holdTextReply(p, textPath);
+    await ask(p, "Pending follow-up.");
+    assert.equal(pending.bodyRequested, true);
+    const { signal } = textPost(p);
+    p.replies.set("/v1/agent/status", { ...status, ask_context });
+    await p.fire("auth-save", "click");
+    assert.equal(get(p, "ask-context-note").textContent, "");
+    assert.equal(get(p, "ask-new-conversation").hidden, true);
+    assert.equal(selected.checked, false);
+    assert.equal(signal.aborted, true);
+    pending.sendBody(JSON.stringify({ answer: "Stale context." }));
+    await setImmediate();
+    assert.doesNotMatch(deepText(result(p)), /Stale context/);
+    p.replies.set(textPath, { answer: "Legacy text." });
+    await ask(p);
+    assert.deepEqual(JSON.parse(textPost(p).body), { question: firstQuestion, domain: "" });
+    await mode(p, "structured");
+    await ask(p);
+    assert.equal(Object.hasOwn(latestBody(p), "context"), false);
+  }
+});
+
+test("shared text history uses the same turn, character and byte bounds and disappears on reload", async () => {
+  const p = await page(undefined, contextStatus, domains);
+  const saved = [...p.storage];
+  for (let n = 1; n <= 4; n++) {
+    p.replies.set(textPath, { answer: `summary ${n}` });
+    await ask(p, `question ${n}`);
+  }
+  const longAnswer = "😀".repeat(1001);
+  p.replies.set(textPath, { answer: longAnswer });
+  await ask(p, "Long reply?");
+  assert.deepEqual(JSON.parse(textPost(p).body).context.history, [2, 3, 4].flatMap((n) => exchange(`question ${n}`, `summary ${n}`)));
+  await ask(p, "Next?");
+  const history = JSON.parse(textPost(p).body).context.history;
+  assert.deepEqual(history, [
+    { role: "user", text: "question 3" }, { role: "assistant", text: "summary 3" },
+    ...exchange("question 4", "summary 4"),
+    ...exchange("Long reply?", "😀".repeat(1000)),
+  ]);
+  p.replies.set(textPath, { answer: "short" });
+  await ask(p, "x".repeat(1100));
+  assert.deepEqual(JSON.parse(textPost(p).body).context.history, exchange("Next?", "😀".repeat(1000)));
+  await ask(p, "After the long question?");
+  assert.deepEqual(JSON.parse(textPost(p).body).context.history, exchange("x".repeat(1000), "short"));
+  assert.deepEqual([...p.storage], saved);
+  assert.deepEqual([...p.session], []);
+  const reloaded = await page(p.storage.get(keyStore), contextStatus, domains);
+  reloaded.replies.set(textPath, { answer: "Fresh page." });
+  await ask(reloaded);
+  assert.deepEqual(JSON.parse(textPost(reloaded).body), { question: firstQuestion, domain: "" });
 });
 
 for (const [action, reset, nextDomain] of [

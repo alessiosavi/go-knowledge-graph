@@ -101,11 +101,12 @@ export function holdTextReply(page, path) {
   let bodyRequested = false;
   const body = new Promise((resolve) => { sendBody = resolve; });
   // Once fetch returns the response, the test controls when the body arrives.
-  const response = Object.assign(new Response(), {
+  const response = Object.assign(new Response(null, { headers: { "Content-Type": "application/json" } }), {
     text() {
       bodyRequested = true;
       return body;
     },
+    async json() { return JSON.parse(await this.text()); },
   });
   page.replies.set(path, () => response);
   return { sendBody, get bodyRequested() { return bodyRequested; } };
@@ -141,6 +142,12 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
     elements.get(id).textContent = label;
   }
   const storage = new Map(key ? [[keyStore, key]] : []);
+  const session = new Map();
+  const browserStorage = (entries) => ({
+    getItem: (name) => entries.get(name) ?? null,
+    setItem: (name, value) => entries.set(name, value),
+    removeItem: (name) => entries.delete(name),
+  });
   const requests = [];
   const replies = new Map([["/v1/agent/status", agentStatus]]);
   if (domainReply !== undefined) replies.set("/v1/domains", domainReply);
@@ -166,11 +173,8 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
   };
   vm.runInNewContext(app, {
     document,
-    localStorage: {
-      getItem: (name) => storage.get(name) ?? null,
-      setItem: (name, value) => storage.set(name, value),
-      removeItem: (name) => storage.delete(name),
-    },
+    localStorage: browserStorage(storage),
+    sessionStorage: browserStorage(session),
     navigator: { clipboard },
     window: { matchMedia: (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" && motion.reduced }) },
     setTimeout: (fn, delay) => {
@@ -199,7 +203,7 @@ export async function page(key = savedKey, agentStatus = { enabled: true, stream
   });
   await setImmediate();
   return {
-    document, elements, storage, requests, replies, innerHTMLWrites, clipboard, motion, timers,
+    document, elements, storage, session, requests, replies, innerHTMLWrites, clipboard, motion, timers,
     runTimers() {
       for (const [id, { fn }] of [...timers]) {
         timers.delete(id);
