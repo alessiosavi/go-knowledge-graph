@@ -105,9 +105,9 @@ func TestEventProductTool(t *testing.T) {
 		reads              int
 		err                error
 	}{
-		{"trimmed ninth text", `{"id":"a","with_texts":true}`, "all_dates_ahead", true, true, 16, 1, nil},
-		{"later run with texts disabled", `{"id":"a","with_texts":false}`, "all_dates_past", true, true, 18, 1, nil},
-		{"selected keys", `{"id":"a","with_texts":true,"text_keys":["description_0"]}`, "all_dates_ahead", true, true, 16, 1, nil},
+		{"trimmed ninth text", `{"id":"a","with_texts":true}`, "it has not taken place yet", true, true, 16, 1, nil},
+		{"later run with texts disabled", `{"id":"a","with_texts":false}`, "this event is over", true, true, 18, 1, nil},
+		{"selected keys", `{"id":"a","with_texts":true,"text_keys":["description_0"]}`, "it has not taken place yet", true, true, 16, 1, nil},
 		{"no request date", `{"id":"a"}`, "", false, true, 0, 0, nil},
 		{"plain loop", `{"id":"a"}`, "", true, false, 16, 0, nil},
 		{"expiry on an ordinary product", `{"id":"b","with_texts":true}`, "", true, true, 16, 0, nil},
@@ -140,8 +140,8 @@ func TestEventProductTool(t *testing.T) {
 				if out.Event != nil {
 					t.Fatalf("unexpected event: %+v", out.Event)
 				}
-			} else if out.Event == nil || out.Event.Status != tc.status ||
-				string(out.Event.Dates) != fmt.Sprintf(`[{"date":"2026-04-17","key":"event_date","past":%t}]`, tc.status == "all_dates_past") {
+			} else if out.Event == nil || !strings.Contains(out.Event.Status, tc.status) ||
+				string(out.Event.Dates) != fmt.Sprintf(`[{"date":"2026-04-17","key":"event_date","past":%t}]`, tc.status == "this event is over") {
 				t.Fatalf("event = %+v, want %s on 2026-04-17", out.Event, tc.status)
 			}
 			if len(store.reads) != tc.reads {
@@ -196,8 +196,8 @@ func TestEventSearchWire(t *testing.T) {
 				}
 			}](t, string(evidence[0].Result))
 			if len(got.Hits) != 2 || got.Hits[0].Match != "title" || got.Hits[1].Match != "meaning" ||
-				got.Hits[0].Event == nil || got.Hits[0].Event.Status != "all_dates_past" ||
-				got.Hits[1].Event == nil || got.Hits[1].Event.Status != "all_dates_ahead" {
+				got.Hits[0].Event == nil || !strings.Contains(got.Hits[0].Event.Status, "this event is over") ||
+				got.Hits[1].Event == nil || !strings.Contains(got.Hits[1].Event.Status, "it has not taken place yet") {
 				t.Fatalf("edition evidence = %s", evidence[0].Result)
 			}
 			if len(store.reads) != 1 || !slices.Equal(store.reads[0], []string{"a", "b"}) {

@@ -66,25 +66,32 @@ func TestEventStatus(t *testing.T) {
 	}
 	dateFields := func(d Date) dateEvidence { return dateEvidence{d.Date, d.Key, d.Past} }
 	today := time.Date(2026, time.April, 17, 0, 30, 0, 0, time.FixedZone("fixture", 3600))
+	sentences := map[State]string{
+		NoDate:         "This record gives no readable date.",
+		AllDatesPast:   "As of 2026-04-16 this event is over: it has taken place.",
+		SomeDatesAhead: "As of 2026-04-16 some dates of this event are over and others are still to come.",
+		AllDatesAhead:  "As of 2026-04-16 this event is still to come: it has not taken place yet.",
+	}
 	for _, tc := range []struct {
-		name, title, text, status string
-		dates                     []dateEvidence
+		name, title, text string
+		state             State
+		dates             []dateEvidence
 	}{
-		{name: "no_date", text: "Born 12 June 1964", status: "no_date"},
-		{name: "all_dates_past", title: "Course 15 April 2026", status: "all_dates_past", dates: []dateEvidence{{"2026-04-15", "title", true}}},
-		{name: "today in UTC", title: "Course 16 April 2026", status: "all_dates_ahead", dates: []dateEvidence{{"2026-04-16", "title", false}}},
-		{name: "future with biography", text: "Born 12 June 1964. Starts 17 April 2026.", status: "all_dates_ahead", dates: []dateEvidence{{"2026-04-17", "event_date", false}}},
-		{name: "cutoff inclusive", text: "15 April 2016, 16 April 2016", status: "all_dates_past", dates: []dateEvidence{{"2016-04-16", "event_date", true}}},
-		{name: "both readings past", text: "03/04/2026", status: "all_dates_past", dates: []dateEvidence{{"03/04/2026", "event_date", true}}},
-		{name: "both readings upcoming", text: "05/06/2026", status: "all_dates_ahead", dates: []dateEvidence{{"05/06/2026", "event_date", false}}},
-		{name: "readings on both sides of today", text: "04/05/2026; 11/03/2026", status: "no_date"},
-		{name: "mixed", title: "Course 27 March 2026", text: "27 March 2026; 17 April 2026", status: "some_dates_ahead",
+		{name: "no date", text: "Born 12 June 1964", state: NoDate},
+		{name: "all dates past", title: "Course 15 April 2026", state: AllDatesPast, dates: []dateEvidence{{"2026-04-15", "title", true}}},
+		{name: "today in UTC", title: "Course 16 April 2026", state: AllDatesAhead, dates: []dateEvidence{{"2026-04-16", "title", false}}},
+		{name: "future with biography", text: "Born 12 June 1964. Starts 17 April 2026.", state: AllDatesAhead, dates: []dateEvidence{{"2026-04-17", "event_date", false}}},
+		{name: "cutoff inclusive", text: "15 April 2016, 16 April 2016", state: AllDatesPast, dates: []dateEvidence{{"2016-04-16", "event_date", true}}},
+		{name: "both readings past", text: "03/04/2026", state: AllDatesPast, dates: []dateEvidence{{"03/04/2026", "event_date", true}}},
+		{name: "both readings upcoming", text: "05/06/2026", state: AllDatesAhead, dates: []dateEvidence{{"05/06/2026", "event_date", false}}},
+		{name: "readings on both sides of today", text: "04/05/2026; 11/03/2026", state: NoDate},
+		{name: "mixed", title: "Course 27 March 2026", text: "27 March 2026; 17 April 2026", state: SomeDatesAhead,
 			dates: []dateEvidence{{"2026-03-27", "title", true}, {"2026-04-17", "event_date", false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Evaluate(today, tc.title, []Text{{Key: "event_date", Text: tc.text}})
-			if got.Status != tc.status || !slices.EqualFunc(got.Dates, tc.dates, func(d Date, want dateEvidence) bool { return dateFields(d) == want }) {
-				t.Errorf("event = %+v, want %s %+v", got, tc.status, tc.dates)
+			if got.State != tc.state || got.Status != sentences[tc.state] || !slices.EqualFunc(got.Dates, tc.dates, func(d Date, want dateEvidence) bool { return dateFields(d) == want }) {
+				t.Errorf("event = %+v, want %q %+v", got, sentences[tc.state], tc.dates)
 			}
 		})
 	}
@@ -99,7 +106,7 @@ func TestEventStatus(t *testing.T) {
 				texts = append(texts, Text{Key: "series", Text: fmt.Sprintf("%d April 2026", day)})
 			}
 			got := Evaluate(today, "", texts)
-			if got.Status != "some_dates_ahead" || len(got.Dates) != min(8, count) {
+			if got.State != SomeDatesAhead || len(got.Dates) != min(8, count) {
 				t.Fatalf("event = %+v", got)
 			}
 			for i, date := range got.Dates {

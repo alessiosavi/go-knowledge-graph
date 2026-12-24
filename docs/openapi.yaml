@@ -2904,13 +2904,14 @@ components:
             In structured runs, search and get_product evidence for courses and events
             includes an event field. The server compares dates in the title and record
             texts with the UTC request date. Today counts as ahead. Dates more than
-            10 years earlier are ignored. Status is all_dates_past, all_dates_ahead,
-            some_dates_ahead, or no_date. The dates array lists up to eight latest
-            distinct dates in ascending order, with the source key and a past boolean.
-            For all_dates_past or no_date, get_product includes later_editions with
-            up to five same-store events with similar titles, ordered by their first
-            date ahead. Each entry has a graph id, title and date. An empty array
-            means the lookup found none. If the lookup fails, the field is omitted.
+            10 years earlier are ignored. Status is an English sentence for the model:
+            the event is over, still to come, partly over, or has no readable date.
+            The dates array lists up to eight latest distinct dates in ascending
+            order, with the source key and a past boolean. For an event that is over
+            or has no date, get_product includes editions_still_to_come with up to
+            five same-store events with similar titles, ordered by their first date
+            ahead. Each entry has a graph id, title and date. An empty array means
+            the lookup found none. If the lookup fails, the field is omitted.
     AgentResponseRequest:
       type: object
       additionalProperties: false
@@ -2989,7 +2990,7 @@ components:
         products:
           type: array
           maxItems: 10
-          description: Product cards. Events with status all_dates_past are omitted.
+          description: Product cards. Events that are over are omitted.
           items:
             $ref: "#/components/schemas/AgentResponseProduct"
         warnings:
@@ -3006,7 +3007,7 @@ components:
             marker, so the list is normally empty. The two lists share a
             card limit, with products taking priority.
             A product cited in both roles appears in products only.
-            Events with status all_dates_past are omitted.
+            Events that are over are omitted.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         comparison:

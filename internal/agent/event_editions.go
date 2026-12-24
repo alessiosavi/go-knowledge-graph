@@ -20,7 +20,7 @@ const (
 type productDetailEvent struct {
 	eventdate.Result
 	// A completed lookup keeps the array even when no editions match.
-	LaterEditions []laterEdition `json:"later_editions,omitzero"`
+	LaterEditions []laterEdition `json:"editions_still_to_come,omitzero"`
 }
 
 type laterEdition struct {
@@ -35,7 +35,7 @@ func (s *Server) readProductEvent(ctx context.Context, today time.Time, product 
 		return nil
 	}
 	out := &productDetailEvent{Result: *event}
-	if event.Status == eventdate.AllDatesPast || event.Status == eventdate.NoDate {
+	if event.State == eventdate.AllDatesPast || event.State == eventdate.NoDate {
 		out.LaterEditions = s.readLaterEditions(ctx, today, product)
 	}
 	return out
@@ -108,7 +108,7 @@ func (s *Server) findLaterEditions(ctx context.Context, today time.Time, product
 			continue
 		}
 		event := eventdate.Evaluate(today, record.Title, record.Texts)
-		if event.Status != eventdate.AllDatesAhead && event.Status != eventdate.SomeDatesAhead {
+		if event.State != eventdate.AllDatesAhead && event.State != eventdate.SomeDatesAhead {
 			continue
 		}
 		for _, date := range event.Dates {

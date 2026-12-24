@@ -788,15 +788,16 @@ in both roles appears in `products` only.
 For courses and events, `search` hits and `get_product` records in tool evidence
 include an `event` field. The server compares dates in the title and record
 texts with the UTC request date. Today counts as ahead, and dates more than 10
-years earlier are ignored. Status is `all_dates_past`, `all_dates_ahead`,
-`some_dates_ahead`, or `no_date`. The field lists up to eight of the latest
-distinct dates in ascending order, each with its source key and a `past`
-boolean. Events with status `all_dates_past` are omitted from both card lists.
+years earlier are ignored. Its `status` is an English sentence for the model:
+the event is over, still to come, partly over, or has no readable date. The
+field lists up to eight of the latest distinct dates in ascending order, each
+with its source key and a `past` boolean. Events that are over are omitted
+from both card lists.
 
-For `all_dates_past` or `no_date`, `get_product` also reports `later_editions`.
-It lists up to five same-store events with similar titles and a date ahead,
-ordered by the first such date. Each entry has a graph `id`, `title` and `date`.
-An empty array means the lookup found none. If the lookup fails, the field is omitted.
+For an event that is over or has no date, `get_product` also reports
+`editions_still_to_come`: up to five same-store events with similar titles and
+a date ahead, ordered by the first such date. Each entry has a graph `id`,
+`title` and `date`. An empty array means the lookup found none. If the lookup fails, the field is omitted.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding

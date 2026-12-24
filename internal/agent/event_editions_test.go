@@ -81,7 +81,7 @@ func TestEventLaterEditions(t *testing.T) {
 	}
 	s, _ := newAnswerTestServer(t, store, 2)
 	event := callEventProduct(t, s, true)
-	got := decodeAnswerToolResult[[]editionEvidence](t, string(event["later_editions"]))
+	got := decodeAnswerToolResult[[]editionEvidence](t, string(event["editions_still_to_come"]))
 	want := []editionEvidence{
 		{"similar", "North Caffe Filter Brewing 18 April", "2026-04-18"},
 		{"later-first", title, "2026-04-19"},
@@ -103,15 +103,15 @@ func TestEventLaterEditionsAvailability(t *testing.T) {
 		name, date, wantStatus, wantList string
 		requestDate, wantSearch          bool
 	}{
-		{"none", "2026-04-15", `"all_dates_past"`, `[]`, true, true},
-		{"only past", "2026-04-15", `"all_dates_past"`, `[]`, true, true},
-		{"empty title word set", "2026-04-15", `"all_dates_past"`, `[]`, true, true},
-		{"search failure", "2026-04-15", `"all_dates_past"`, ``, true, true},
-		{"batch failure", "2026-04-15", `"all_dates_past"`, ``, true, true},
-		{"batch timeout", "2026-04-15", `"all_dates_past"`, ``, true, true},
-		{"future", "2026-04-17", `"all_dates_ahead"`, ``, true, false},
-		{"mixed", "2026-04-15; 2026-04-17", `"some_dates_ahead"`, ``, true, false},
-		{"missing date", "", `"no_date"`, `[{"id":"b","title":"Fixture course","date":"2026-04-17"}]`, true, true},
+		{"none", "2026-04-15", "this event is over", `[]`, true, true},
+		{"only past", "2026-04-15", "this event is over", `[]`, true, true},
+		{"empty title word set", "2026-04-15", "this event is over", `[]`, true, true},
+		{"search failure", "2026-04-15", "this event is over", ``, true, true},
+		{"batch failure", "2026-04-15", "this event is over", ``, true, true},
+		{"batch timeout", "2026-04-15", "this event is over", ``, true, true},
+		{"future", "2026-04-17", "it has not taken place yet", ``, true, false},
+		{"mixed", "2026-04-15; 2026-04-17", "others are still to come", ``, true, false},
+		{"missing date", "", "no readable date", `[{"id":"b","title":"Fixture course","date":"2026-04-17"}]`, true, true},
 		{"undated request", "2026-04-15", ``, ``, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,8 +156,8 @@ func TestEventLaterEditionsAvailability(t *testing.T) {
 			}
 			s, _ := newAnswerTestServer(t, store, 2)
 			event := callEventProduct(t, s, tc.requestDate)
-			if string(event["status"]) != tc.wantStatus || string(event["later_editions"]) != tc.wantList {
-				t.Errorf("event = %s, want status %s and later_editions %s", answerJSON(t, event), tc.wantStatus, tc.wantList)
+			if !strings.Contains(string(event["status"]), tc.wantStatus) || string(event["editions_still_to_come"]) != tc.wantList {
+				t.Errorf("event = %s, want status %s and editions_still_to_come %s", answerJSON(t, event), tc.wantStatus, tc.wantList)
 			}
 			if n := searches.Load(); (n == 1) != tc.wantSearch || n > 1 {
 				t.Errorf("title searches = %d, want lookup = %t", n, tc.wantSearch)
@@ -214,7 +214,7 @@ func TestEventLaterEditionsResponseWire(t *testing.T) {
 		Event        map[string]json.RawMessage `json:"event"`
 		TextsOmitted int                        `json:"texts_omitted"`
 	}](t, string(evidence[0].Result))
-	if got.TextsOmitted != 8 || string(got.Event["later_editions"]) != `[{"id":"b","title":"Fixture course","date":"2026-04-17"}]` {
+	if got.TextsOmitted != 8 || string(got.Event["editions_still_to_come"]) != `[{"id":"b","title":"Fixture course","date":"2026-04-17"}]` {
 		t.Errorf("fitted result lost later editions or did not drop all texts: %s", evidence[0].Result)
 	}
 	if string(got.Event["dates"]) != `[{"date":"2026-04-15","key":"event_date","past":true}]` {

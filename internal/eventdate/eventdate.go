@@ -20,12 +20,30 @@ func IsEvent(category, subcategory string) bool {
 	return false
 }
 
+type State uint8
+
 const (
-	AllDatesPast   = "all_dates_past"
-	AllDatesAhead  = "all_dates_ahead"
-	SomeDatesAhead = "some_dates_ahead"
-	NoDate         = "no_date"
+	NoDate State = iota
+	AllDatesPast
+	SomeDatesAhead
+	AllDatesAhead
 )
+
+// The model reads these sentences next to the dates. It translates a sentence
+// but copies or misreads a code word.
+func (s State) sentence(today time.Time) string {
+	day := today.Format(time.DateOnly)
+	switch s {
+	case AllDatesPast:
+		return "As of " + day + " this event is over: it has taken place."
+	case SomeDatesAhead:
+		return "As of " + day + " some dates of this event are over and others are still to come."
+	case AllDatesAhead:
+		return "As of " + day + " this event is still to come: it has not taken place yet."
+	default:
+		return "This record gives no readable date."
+	}
+}
 
 type Text struct {
 	Key, Text string
@@ -45,6 +63,7 @@ func (d Date) Compare(other Date) int {
 }
 
 type Result struct {
+	State  State  `json:"-"`
 	Status string `json:"status"`
 	Dates  []Date `json:"dates,omitempty"`
 }
@@ -77,16 +96,17 @@ func Evaluate(today time.Time, title string, texts []Text) Result {
 		add(text.Key, text.Text)
 	}
 	if len(found) == 0 {
-		return Result{Status: NoDate}
+		return Result{Status: NoDate.sentence(today)}
 	}
 	slices.SortStableFunc(found, func(a, b keyedDate) int { return a.first.Compare(b.first) })
-	out := Result{Status: SomeDatesAhead}
+	out := Result{State: SomeDatesAhead}
 	switch {
 	case found[len(found)-1].first.Before(today):
-		out.Status = AllDatesPast
+		out.State = AllDatesPast
 	case !found[0].first.Before(today):
-		out.Status = AllDatesAhead
+		out.State = AllDatesAhead
 	}
+	out.Status = out.State.sentence(today)
 	for _, date := range found[max(0, len(found)-8):] {
 		out.Dates = append(out.Dates, Date{
 			Date: date.text, Key: date.key, Past: date.first.Before(today), first: date.first,
