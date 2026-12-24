@@ -257,7 +257,7 @@ func TestResponsesReplaceCatalogueAtPreflightBoundary(t *testing.T) {
 	cfg := enabledCfg("http://mock.invalid")
 	cfg.Agent.AnswerNamedProducts = true
 	cfg.ProductText.Search = true
-	cfg.Agent.CompactTokens = 6260 // 18,780 bytes at the cold estimate.
+	cfg.Agent.CompactTokens = 6271 // 18,813 bytes at the cold estimate.
 	store := answerJourneyProductDetailsStore()
 	store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
 		return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil

@@ -55,7 +55,7 @@ func TestEvalAgentUnchainedByteGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The measured elapsed time is the only nondeterministic field.
-	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"e522ed8023cc287bea5c6e6020d8bf2ee7e90255f46d2cb99eacd07ea482d891","route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", reply, row.MS)
+	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"3cee737528651fe0d2f954f1aa2d3b1bf03b3978b0cfe91d9f19bc0be7017346","route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", reply, row.MS)
 	if output.String() != want {
 		t.Fatalf("output = %s\nwant %s", &output, want)
 	}
