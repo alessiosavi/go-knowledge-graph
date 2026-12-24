@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 	"testing/cryptotest"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
@@ -21,8 +22,7 @@ type termParityGolden struct {
 }
 
 func TestTermBaseWireAndReplyParity(t *testing.T) {
-	// Captured on origin/main (734b952). Hash the exact provider request
-	// bytes, including whitespace, as in the other prompt golden tests.
+	// Hash the exact provider request bytes, including whitespace.
 	data, err := os.ReadFile("testdata/term_base_parity.json")
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +47,7 @@ func TestTermBaseWireAndReplyParity(t *testing.T) {
 			cryptotest.SetGlobalRandom(t, 41)
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1,
 				toolCallReply("ordinary", "search", lampSearch), contentReply("The first lamp [["+lampA+"]]."))
+			s.clock = func() time.Time { return time.Date(2026, time.December, 24, 0, 0, 0, 0, time.UTC) }
 			if tc.active {
 				s.SetVocabulary(VocabularyStartup{active: map[string]vocabulary.Active{
 					answerTestDomain: {

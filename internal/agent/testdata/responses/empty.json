@@ -30,9 +30,9 @@
     "ms": 0
   },
   "usage": {
-    "input_tokens": 3641,
+    "input_tokens": 3830,
     "output_tokens": 0,
-    "total_tokens": 3641,
+    "total_tokens": 3830,
     "steps": 0,
     "tool_calls": 0,
     "estimated": true

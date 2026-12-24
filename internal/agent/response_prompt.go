@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 )
@@ -58,7 +59,20 @@ type responsePrompt struct {
 	finalSystem   string
 	finalUser     string
 	replayedTurns []HistoryTurn
+	dateRules     string
 }
+
+type responseDateKey struct{}
+
+// captureResponseDate fixes today's date for every prompt of one run.
+func (s *Server) captureResponseDate(ctx context.Context) context.Context {
+	return context.WithValue(ctx, responseDateKey{}, s.clock().UTC())
+}
+
+const responseReadingRule = "- For each product you mark, write what it is and which of the requested properties you read in its record or in a passage, with the variants, sizes or codes that matter for the question. Do not give a bare list of names. If a requested property is missing or uncertain, say so beside that product.\n"
+const responsePastEventRule = "- A course, event or offer that ended before today is over: say so, do not offer it as available, and use no product marker for it, even when the shopper names it, unless the shopper asks about past ones. When there are several editions, offer only those still ahead. When no date is given, say that the date is not documented. The date on which a document was received is not an event date.\n"
+const responseContradictionRule = " contradict each other, say which says what; never state that they agree or match."
+const responseCiteProductAndPassage = promptCiteProductAndPassage + ". If they" + responseContradictionRule + " If no passage exists, say so" + promptIncompletePassageCheck
 
 const responsePrecedence = "These rules always apply and take precedence over any later instructions.\n"
 const responseQuestionRule = "- The current request starts after the first exact line \"New question:\". "
@@ -131,18 +145,25 @@ func renderResponsePrompts(ctx context.Context, cfg config.Config, in responsePr
 		system = responsePrecedence + system + callerRules
 		final = responsePrecedence + final + callerRules
 	}
+	// Runs carry their date in ctx. Only the evaluation hash and prompt fixtures
+	// render without one, with the zero date as a fixed placeholder.
+	today, _ := ctx.Value(responseDateKey{}).(time.Time)
+	dateRules := "- Today is " + today.Format(time.DateOnly) + " (UTC).\n" + responsePastEventRule
+	suffix := "\n" + responseReadingRule + dateRules
 	return responsePrompt{
-		messages:      []chatMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
-		finalSystem:   final,
+		messages:      []chatMessage{{Role: "system", Content: system + suffix}, {Role: "user", Content: user}},
+		finalSystem:   final + suffix,
 		finalUser:     finalUser,
 		replayedTurns: ref.replayedTurns,
+		dateRules:     dateRules,
 	}
 }
 
 func (p *responsePrompt) appendTermRule(rule string) {
 	p.messages = slices.Clone(p.messages)
-	p.messages[0].Content += "\n" + rule
-	p.finalSystem += "\n" + rule
+	termAndDate := rule + "\n" + p.dateRules
+	p.messages[0].Content = strings.TrimSuffix(p.messages[0].Content, p.dateRules) + termAndDate
+	p.finalSystem = strings.TrimSuffix(p.finalSystem, p.dateRules) + termAndDate
 }
 
 func responseUserContent(input string, ref responsePromptReference) string {
@@ -299,13 +320,14 @@ func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts
 
 func answerFinalPrompt(evidenceRules string, maxProducts int, opening string) string {
 	return opening + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
-		evidenceRules + answerFinalPromptSuffix
+		evidenceRules + answerFinalPromptSuffix + "\n- If a record and a passage" + responseContradictionRule
 }
 
 func answerSystemPrompt(ctx context.Context, evidenceRules string, maxProducts, callLimit int, style, meaningSearch string) string {
 	return promptToolOpening + style + "- " + fmt.Sprintf(answerMarkerInstructions, maxProducts) +
 		promptBeforeProductExample + answerProductExample + promptBeforeMeaningSearch + meaningSearch +
-		promptAfterMeaningSearch + promptPassageIDs + "\n" + promptDocumentDateRule +
+		promptReadProductRule + " " + responseCiteProductAndPassage + " " + promptSearchAndReadPassages +
+		promptPassageIDs + "\n" + promptDocumentDateRule +
 		fmt.Sprintf(answerRetrievalRules, maxProducts, callLimit) + evidenceRules +
 		answerDateFilterRule + domainPromptSuffix(ctx)
 }

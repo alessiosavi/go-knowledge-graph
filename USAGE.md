@@ -739,6 +739,7 @@ Enable `GKG_AGENT_ENABLED=true` and `GKG_AGENT_ANSWER_ENABLED=true` to use
 `POST /v1/agent/responses`. The structured answer flag defaults to false.
 `GET /v1/agent/status` reports `answer: true` when both flags are on.
 The endpoint returns `501` when either flag is off.
+Structured answers use the UTC date at the start of the request and treat past events as over.
 
 ```sh
 curl -s http://localhost:8080/v1/agent/responses -H 'Content-Type: application/json' \
@@ -2279,6 +2280,11 @@ the arm and configured agent model. Its genesis is the SHA-256 of the header
 line including the newline. `--family A` is the default. Use `--family S`
 for smoke, probe or warm-up runs.
 
+Use `--today YYYY-MM-DD` to fix the UTC prompt date for the whole evaluation,
+including conversation turns on either route. Without it, each request uses its
+start date. The settings hash binds the date policy so a run can resume across
+midnight.
+
 Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`.
 With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
@@ -2308,7 +2314,7 @@ rows are kept and the interrupted question or turn is retried. Set a model
 output token limit at or below the LLM ledger's `output_ceiling_tokens`.
 An explicitly empty `--stop-file` exits with code 2. A stop path that names
 the output, the LLM ledger or the embedding ledger also exits with code 2,
-including when the paths are linked.
+including when an existing path is a link to it.
 
 Pass `--embed-ledger PATH`, `--embed-cap USD` and `--embed-price USD` together
 to meter query embeddings. Start with an existing empty file with mode

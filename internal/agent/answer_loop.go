@@ -91,7 +91,7 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req answerRequest, sto
 		responses:    responses,
 		view:         view,
 	}
-	ctx = ensureAnswerScope(ctx, req.Domain)
+	ctx = s.captureResponseDate(ensureAnswerScope(ctx, req.Domain))
 	var events askEvents
 	if view != nil {
 		events = view.events

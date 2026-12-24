@@ -24,6 +24,7 @@ func TestEvalResponsePromptsDeterministicCallerVariants(t *testing.T) {
 	for _, mode := range []string{"default", "append", "replace"} {
 		prompt := got[mode]
 		for _, system := range []string{prompt.System, prompt.FinalSystem} {
+			assertResponseDateRules(t, system, "0001-01-01")
 			if strings.Contains(system, `<caller_instructions nonce="`) != (mode != "default") ||
 				strings.Contains(system, "GitHub-flavoured Markdown") != (mode != "replace") ||
 				strings.Contains(system, answerLanguageRule) != (mode != "replace") {

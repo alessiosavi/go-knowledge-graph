@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
@@ -63,6 +64,11 @@ func WithEvalStore(store graphStore) EvalOption {
 // WithEvalVocabulary shares the startup snapshot across eval servers in a run.
 func WithEvalVocabulary(startup VocabularyStartup) EvalOption {
 	return func(s *Server) { s.SetVocabulary(startup) }
+}
+
+// WithEvalToday fixes the prompt date for every request through this eval server.
+func WithEvalToday(today time.Time) EvalOption {
+	return func(s *Server) { s.clock = func() time.Time { return today } }
 }
 
 // WithEvalTransport meters provider attempts and checks for a ledger stop

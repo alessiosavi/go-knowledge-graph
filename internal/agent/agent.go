@@ -64,7 +64,8 @@ const promptProductIDBeforeExample = `- To resolve a product code, SKU or refere
 const promptProductIDAfterExample = "), never a bare code.\n"
 const promptReadProductRule = `- For any question about a product: read its product record (get_product) AND what documents say about it (pages, mentions, or get_chunks with_products).`
 const promptCiteProductAndPassage = `Cite the record and at least one passage about that product`
-const promptCompareProductEvidence = `and say whether they agree; if no passage exists, say so — unless mentions_error, mentions_partial or pages_partial shows the check was incomplete; then say the passages could not be fully checked.`
+const promptCompareProductEvidence = `and say whether they agree; if no passage exists, say so` + promptIncompletePassageCheck
+const promptIncompletePassageCheck = ` — unless mentions_error, mentions_partial or pages_partial shows the check was incomplete; then say the passages could not be fully checked.`
 const promptBilingualSearch = `Documents may be Italian and product data English: search with Italian and English keywords`
 const promptBilingualSameStep = `, as two searches in the same step.`
 const promptAfterBilingualSearch = ` For product names and attributes, also search in English (product data is English), e.g. 'adesivo universale' → 'universal adhesive'. Search can return product hits (kind product) with an id for get_product. Pass a product page's chunk_ids to get_chunks to read its passages. If the passages you rely on list products and the question is about a product, call get_product on that product before answering, even when search returned no product hits.`
@@ -176,6 +177,7 @@ type Server struct {
 	llm           *client
 	maxSteps      int
 	timeout       time.Duration
+	clock         func() time.Time // Only the prompt date uses this clock.
 	metrics       *obs.Metrics
 	conversations conversation.ConversationStore
 	vocabulary    VocabularyStartup
@@ -190,6 +192,7 @@ func NewServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder) 
 		llm:      newClient(cfg.Agent),
 		maxSteps: clampSteps(cfg.Agent.MaxSteps),
 		timeout:  agentTimeout(cfg.Agent),
+		clock:    time.Now,
 	}
 	if store != nil {
 		s.store = store

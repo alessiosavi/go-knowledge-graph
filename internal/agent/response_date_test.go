@@ -1,0 +1,106 @@
+package agent
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
+)
+
+const wantPastEventRule = "- A course, event or offer that ended before today is over: say so, do not offer it as available, and use no product marker for it, even when the shopper names it, unless the shopper asks about past ones. When there are several editions, offer only those still ahead. When no date is given, say that the date is not documented. The date on which a document was received is not an event date.\n"
+const wantReadingRule = "- For each product you mark, write what it is and which of the requested properties you read in its record or in a passage, with the variants, sizes or codes that matter for the question. Do not give a bare list of names. If a requested property is missing or uncertain, say so beside that product.\n"
+const wantContradictionRule = " contradict each other, say which says what; never state that they agree or match."
+
+func TestResponseDateRules(t *testing.T) {
+	for _, mode := range []instructionsMode{"", instructionsAppend, instructionsReplace} {
+		for _, conversation := range []bool{false, true} {
+			for _, domain := range []bool{false, true} {
+				for _, tradeTerm := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/conversation=%t/domain=%t/trade-term=%t", mode, conversation, domain, tradeTerm), func(t *testing.T) {
+						ctx, cfg, in := responsePromptFixture(t)
+						in.mode = mode
+						if mode == "" {
+							in.instructions = ""
+						}
+						if !conversation {
+							in.reference = responsePromptReference{catalogue: in.reference.catalogue}
+						}
+						if !domain {
+							ctx = t.Context()
+						}
+						prompt := renderResponsePrompts(ctx, cfg, in, "0000000000000000")
+						if tradeTerm {
+							prompt.appendTermRule(termRule(vocabulary.Decision{Phrase: "fixture term"}, TermRetrievalFailed))
+						}
+						for _, system := range []string{prompt.messages[0].Content, prompt.finalSystem} {
+							assertResponseDateRules(t, system, "0001-01-01")
+							if !strings.HasSuffix(system, "- Today is 0001-01-01 (UTC).\n"+wantPastEventRule) {
+								t.Error("the date and event rules must be at the end of the prompt")
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestResponseDateCapturedOncePerRequest(t *testing.T) {
+	for _, route := range []string{"responses", "ask"} {
+		t.Run(route, func(t *testing.T) {
+			// Local time is already the 25th while the first request starts on the 24th UTC.
+			beforeMidnight := time.Date(2026, 12, 25, 0, 59, 59, 0, time.FixedZone("fixture", 3600))
+			now := beforeMidnight
+			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1,
+				toolCallReply("read", "get_product", `{"id":"a"}`), contentReply("One lamp."),
+				contentReply("Another lamp."))
+			s.cfg.Agent.AskView = true
+			calls := 0
+			s.clock = func() time.Time {
+				calls++
+				start := now
+				now = beforeMidnight.Add(time.Second) // Midnight passes during the first request.
+				return start
+			}
+			for i := 1; i <= 2; i++ {
+				if route == "responses" {
+					checkResponse(t, postResponse(s, validResponseInput))
+				} else {
+					reply := postAsk(t, s.AskHandler(), `{"question":"Find lamps","domain":"catalog"}`)
+					expectAnswerHTTP(t, reply, http.StatusOK, "", "")
+				}
+				if calls != i {
+					t.Errorf("after request %d the clock was read %d times", i, calls)
+				}
+			}
+			stub.srv.Close()
+			dates := []string{"2026-12-24", "2026-12-24", "2026-12-25"}
+			if len(stub.requests) != len(dates) {
+				t.Fatalf("provider calls = %d, want initial, budget-final and new request", len(stub.requests))
+			}
+			for i, req := range stub.requests {
+				system := requestMessages(t, req)[0]["content"].(string)
+				assertResponseDateRules(t, system, dates[i])
+				if strings.Contains(system, "Do not request more tools.") != (i == 1) {
+					t.Errorf("provider turn %d has the wrong budget-final rule", i+1)
+				}
+			}
+		})
+	}
+}
+
+func assertResponseDateRules(t *testing.T, system, today string) {
+	t.Helper()
+	date := "- Today is " + today + " (UTC).\n"
+	for _, rule := range []string{date, wantPastEventRule, wantReadingRule, wantContradictionRule} {
+		if got := strings.Count(system, rule); got != 1 {
+			t.Errorf("prompt contains %d copies of %q, want 1", got, rule)
+		}
+	}
+	if strings.Count(system, "- Today is ") != 1 || strings.Contains(strings.ReplaceAll(system, wantContradictionRule, ""), "agree") {
+		t.Error("prompt has a duplicated date or asks the model to claim agreement")
+	}
+}

@@ -9,12 +9,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
-// The v1 answer route has no instruction mode. TestAnswerV1PromptGolden
-// separately pins both of its provider requests, including with history.
 func TestConversationPromptGolden(t *testing.T) {
 	const fixture = "testdata/conversation_prompts.sha256"
 	const history = `,"context":{"history":[{"role":"user","text":"Keep the small lamp."},{"role":"assistant","text":"I will keep it."}]}`
@@ -42,6 +41,7 @@ func TestConversationPromptGolden(t *testing.T) {
 					}
 				}
 				s, stub := newAnswerHTTPServer(t, store, 1, toolCallReply("c1", "get_product", `{"id":"a"}`), contentReply("One lamp."))
+				s.clock = func() time.Time { return time.Time{} }
 				s.cfg.ProductText.Search, s.cfg.Agent.AnswerNamedProducts = true, tc.catalogue
 				checkResponse(t, postResponse(s, responseBody(`,"instructions":"Use short paragraphs.","instructions_mode":"`+string(mode)+`"`+tc.fields)))
 				initial, final := callerPromptRequestDigests(t, stub)

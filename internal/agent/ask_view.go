@@ -79,10 +79,15 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 	if err != nil {
 		return AskResponse{}, err
 	}
-	if o := evalObservation(ctx); o != nil && (run.Outcome == outcomeNoAnswer || run.Outcome == outcomeFinalTurnFailed) {
-		o.Unanswered = string(run.Outcome)
+	resp := answerResponse(view.render(run), view.evidence, run.Steps)
+	if o := evalObservation(ctx); o != nil && resp.Answer == NoAnswerText {
+		reason := outcomeNoAnswer
+		if run.Outcome == outcomeFinalTurnFailed {
+			reason = run.Outcome
+		}
+		o.Unanswered = string(reason)
 	}
-	return answerResponse(view.render(run), view.evidence, run.Steps), nil
+	return resp, nil
 }
 
 // modelToolResult removes display metadata before serializing or sizing a tool
