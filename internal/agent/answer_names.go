@@ -29,7 +29,7 @@ func answerCatalogueWithGuidance(rows string) string {
 	return rows + answerNamedProductsFooter
 }
 
-func (s *Server) answerNamedProductRows(ctx context.Context, question string) (string, []graph.Product) {
+func (s *Server) answerNamedProductRows(ctx context.Context, question string) string {
 	ctx, cancel := context.WithTimeout(ctx, productSearchTimeout)
 	defer cancel()
 	domain := requestScope(ctx).Root
@@ -56,21 +56,21 @@ func (s *Server) answerNamedProductRows(ctx context.Context, question string) (s
 	}
 	if found.err != nil {
 		slog.WarnContext(ctx, "agent: named products lookup unavailable", "err", found.err)
-		return "", nil
+		return ""
 	}
 	rows, shown := renderAnswerNamedProductRows(found.matches)
 	if o != nil {
 		for _, name := range found.matches {
 			o.NamedProducts.Names = append(o.NamedProducts.Names, name.Span)
 		}
-		o.NamedProducts.Shown = len(shown)
+		o.NamedProducts.Shown = shown
 		o.NamedProducts.Block = answerCatalogueWithGuidance(rows)
 		o.NamedProducts.BlockBytes = len(o.NamedProducts.Block)
 	}
-	return rows, shown
+	return rows
 }
 
-func renderAnswerNamedProductRows(matches graph.ProductNameMatches) (string, []graph.Product) {
+func renderAnswerNamedProductRows(matches graph.ProductNameMatches) (string, int) {
 	type group struct {
 		header string
 		lines  []string
@@ -88,7 +88,7 @@ func renderAnswerNamedProductRows(matches graph.ProductNameMatches) (string, []g
 		remaining -= len(header) + len(first)
 	}
 	if len(groups) == 0 {
-		return "", nil
+		return "", 0
 	}
 	// Keep the first row for every retained name before fitting more. A
 	// group can only extend its ranked prefix, even if a later row is smaller.
@@ -113,13 +113,13 @@ func renderAnswerNamedProductRows(matches graph.ProductNameMatches) (string, []g
 	var block strings.Builder
 	block.Grow(answerNamedProductsBudget - len(answerNamedProductsFooter) - remaining)
 	block.WriteString(answerNamedProductsHeading)
-	var shown []graph.Product
-	for i, group := range groups {
+	shown := 0
+	for _, group := range groups {
 		block.WriteString(group.header)
 		for _, line := range group.lines {
 			block.WriteString(line)
 		}
-		shown = append(shown, matches[i].Products[:len(group.lines)]...)
+		shown += len(group.lines)
 	}
 	return block.String(), shown
 }

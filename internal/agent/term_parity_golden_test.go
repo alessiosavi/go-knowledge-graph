@@ -41,7 +41,6 @@ func TestTermBaseWireAndReplyParity(t *testing.T) {
 		{name: "responses/unapplied/replace", route: "responses", mode: "replace", active: true},
 		{name: "responses/stored/append", route: "responses", mode: "append", active: true, stored: true},
 		{name: "responses/stored/replace", route: "responses", mode: "replace", active: true, stored: true},
-		{name: "answer", route: "answer", active: true},
 		{name: "ask", route: "ask", active: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,8 +74,6 @@ func TestTermBaseWireAndReplyParity(t *testing.T) {
 					delete(req, "context")
 				}
 				reply = termPost(s, t.Context(), req)
-			case "answer":
-				reply = postAnswer(t, s, body)
 			case "ask":
 				reply = postAsk(t, s.AskHandler(), body)
 			}

@@ -54,7 +54,7 @@ func parseSSE(t *testing.T, body string) []sseEvent {
 func postStream(t *testing.T, h http.Handler, question string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"question": question})
-	return doReq(t, h, http.MethodPost, "/v1/agent/ask/stream", string(body), map[string]string{"Content-Type": "application/json"})
+	return doReq(t, h, http.MethodPost, "/v1/agent/ask", string(body), map[string]string{"Content-Type": "application/json", "Accept": askSSE})
 }
 
 // TestStreamHandlerFramingAndDone drives one full ask through the stream
@@ -75,7 +75,7 @@ func testStreamHandlerFramingAndDone(t *testing.T, view bool) {
 	stub.withStream(sseContent("done "), sseContent("answer"), sseFinish("stop"), sseDone)
 	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.Stream, cfg.Agent.AskView = true, view })
 
-	rr := postStream(t, s.StreamHandler(), "who is Ada "+fx.token+"?")
+	rr := postStream(t, s.AskHandler(), "who is Ada "+fx.token+"?")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200; body %s", rr.Code, rr.Body.String())
 	}
@@ -86,7 +86,7 @@ func testStreamHandlerFramingAndDone(t *testing.T, view bool) {
 		t.Errorf("X-Accel-Buffering = %q, want no", got)
 	}
 
-	events := parseSSE(t, rr.Body.String())
+	events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 	if len(events) == 0 || events[0] != (sseEvent{name: "status", data: `{"label":"Working"}`}) {
 		t.Fatalf("events = %+v, want opening Working status", events)
 	}
@@ -154,7 +154,7 @@ func TestStreamHandlerDisabled(t *testing.T) {
 func testStreamHandlerDisabled(t *testing.T, view bool) {
 	s := NewServer(config.Config{}, nil, nil)
 	s.cfg.Agent.AskView = view
-	rr := postStream(t, s.StreamHandler(), "anything")
+	rr := postStream(t, s.AskHandler(), "anything")
 	if rr.Code != http.StatusNotImplemented {
 		t.Fatalf("code = %d, want 501", rr.Code)
 	}
@@ -176,7 +176,7 @@ func TestStreamHandlerInvalidQuestion(t *testing.T) {
 func testStreamHandlerInvalidQuestion(t *testing.T, view bool) {
 	s := NewServer(enabledCfg("http://127.0.0.1:1"), nil, nil)
 	s.cfg.Agent.AskView = view
-	rr := doReq(t, s.StreamHandler(), http.MethodPost, "/v1/agent/ask/stream", `{}`, map[string]string{"Content-Type": "application/json"})
+	rr := doReq(t, s.streamHandler(), http.MethodPost, "/v1/agent/ask", `{}`, map[string]string{"Content-Type": "application/json", "Accept": askSSE})
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", rr.Code)
 	}
@@ -209,14 +209,14 @@ func testStreamHandlerTimeout(t *testing.T, view bool) {
 	s.llm.backoff = nil
 
 	start := time.Now()
-	rr := postStream(t, s.StreamHandler(), "hang?")
+	rr := postStream(t, s.AskHandler(), "hang?")
 	elapsed := time.Since(start)
 	close(release)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("code = %d, want 200 (SSE headers precede the error)", rr.Code)
 	}
-	events := parseSSE(t, rr.Body.String())
+	events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 	if len(events) == 0 {
 		t.Fatalf("no SSE events in %q", rr.Body.String())
 	}
@@ -241,8 +241,8 @@ func testStreamHandlerProviderError(t *testing.T, view bool) {
 	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
-	rr := postStream(t, s.StreamHandler(), "anything")
-	events := parseSSE(t, rr.Body.String())
+	rr := postStream(t, s.AskHandler(), "anything")
+	events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 	if len(events) == 0 {
 		t.Fatalf("no SSE events in %q", rr.Body.String())
 	}
@@ -300,8 +300,8 @@ func testStreamHandlerProviderErrorsRedactAPIKey(t *testing.T, view bool) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(tc.body)}, nil
 			})
 
-			rr := postStream(t, s.StreamHandler(), "anything")
-			events := parseSSE(t, rr.Body.String())
+			rr := postStream(t, s.AskHandler(), "anything")
+			events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 			if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
 				t.Fatalf("got %d SSE events, want status then error", len(events))
 			}
@@ -346,8 +346,8 @@ func testStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T, view bool) {
 			Body:       io.NopCloser(bytes.NewReader(encoded)),
 		}, nil
 	})
-	rr := postStream(t, s.StreamHandler(), "anything")
-	events := parseSSE(t, rr.Body.String())
+	rr := postStream(t, s.AskHandler(), "anything")
+	events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 	if len(events) != 2 || events[0].name != "status" || events[1].name != "error" {
 		t.Fatalf("got %d SSE events, want status then error", len(events))
 	}
@@ -373,8 +373,8 @@ func testStreamHandlerStreamFlagOff(t *testing.T, view bool) {
 	)
 	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.AskView = view })
 
-	rr := postStream(t, s.StreamHandler(), "q "+fx.token)
-	events := parseSSE(t, rr.Body.String())
+	rr := postStream(t, s.AskHandler(), "q "+fx.token)
+	events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 	if len(events) != 4 || events[0].name != "status" || events[1].name != "tool" || events[2].name != "delta" || events[3].name != "done" {
 		t.Fatalf("events = %+v, want status, tool, delta, done with provider streaming off", events)
 	}
@@ -437,11 +437,11 @@ func testStreamHandlerMaxTurns(t *testing.T, view bool) {
 				cfg.Agent.AskView = view
 			})
 
-			rr := postStream(t, s.StreamHandler(), "loop forever?")
+			rr := postStream(t, s.AskHandler(), "loop forever?")
 			if rr.Code != http.StatusOK {
 				t.Fatalf("code = %d, want 200; body %s", rr.Code, rr.Body.String())
 			}
-			events := parseSSE(t, rr.Body.String())
+			events := parseSSE(t, strings.TrimPrefix(rr.Body.String(), ": connected\n\n"))
 			if len(events) == 0 {
 				t.Fatalf("no SSE events in %q", rr.Body.String())
 			}
@@ -544,8 +544,8 @@ func testStreamHandlerLiveClientWriteError(t *testing.T, view bool) {
 		failFlushAt int
 		wantFlushes int
 	}{
-		{"status_write", 1, 0, 1},
-		{"delta_write", 2, 0, 2},
+		{"status_write", 2, 0, 1},
+		{"delta_write", 3, 0, 2},
 		{"initial_flush", 0, 1, 1},
 		{"status_flush", 0, 2, 2},
 		{"delta_flush", 0, 3, 3},
@@ -556,8 +556,8 @@ func testStreamHandlerLiveClientWriteError(t *testing.T, view bool) {
 			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
 			s.cfg.Agent.AskView = view
 			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), failWriteAt: tc.failWriteAt, failFlushAt: tc.failFlushAt}
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
-			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.StreamHandler())
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask", strings.NewReader(`{"question":"Find lamps."}`))
+			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.streamHandler())
 			h.ServeHTTP(w, req)
 			if req.Context().Err() != nil || w.Code != http.StatusOK {
 				t.Fatalf("request context = %v, status = %d", req.Context().Err(), w.Code)
@@ -570,7 +570,7 @@ func testStreamHandlerLiveClientWriteError(t *testing.T, view bool) {
 				t.Fatalf("ask lines = %d, want 1", len(records))
 			}
 			wantLogFields(t, records[0], map[string]any{
-				"ask_id": w.Header().Get(askIDHeaderTest), "route": "ask_stream", "outcome": "client_write_error",
+				"ask_id": w.Header().Get(askIDHeaderTest), "route": "ask", "outcome": "client_write_error",
 			})
 		})
 	}
@@ -602,8 +602,8 @@ func testStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T, view bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w := &cancelOnDoneWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
-	s.StreamHandler().ServeHTTP(w, req)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/ask", strings.NewReader(`{"question":"Find lamps."}`))
+	s.streamHandler().ServeHTTP(w, req)
 	records := logRecords(t, logs.String(), "agent ask")
 	if len(records) != 1 {
 		t.Fatalf("ask lines = %d, want 1", len(records))
@@ -636,7 +636,7 @@ func testStreamHandlerClientCanceled(t *testing.T, view bool) {
 	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
-	front := httptest.NewServer(s.StreamHandler())
+	front := httptest.NewServer(s.streamHandler())
 	t.Cleanup(front.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -673,7 +673,7 @@ func testStreamHandlerClientCanceled(t *testing.T, view bool) {
 			t.Fatalf("cancel log = %s, response headers = %v", data, resp.Header)
 		}
 		wantLogFields(t, records[0], map[string]any{
-			"ask_id": resp.Header.Get(askIDHeaderTest), "route": "ask_stream", "outcome": "canceled",
+			"ask_id": resp.Header.Get(askIDHeaderTest), "route": "ask", "outcome": "canceled",
 			"question": "cancel me",
 		})
 	case <-time.After(2 * time.Second):
@@ -706,7 +706,7 @@ func testStreamHandlerHeartbeat(t *testing.T, view bool) {
 	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
-	front := httptest.NewServer(s.StreamHandler())
+	front := httptest.NewServer(s.streamHandler())
 	t.Cleanup(front.Close)
 
 	body, _ := json.Marshal(map[string]string{"question": "slow one"})
@@ -781,15 +781,15 @@ func TestStreamBearerPolicy(t *testing.T) {
 	apiCfg.Server.APIKey = "sekret"
 	rest := api.NewServer(apiCfg, nil, nil)
 	agentSrv := NewServer(config.Config{}, nil, nil)
-	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
+	rest.Mount("POST /v1/agent/ask", agentSrv.AskHandler())
 	h := rest.Handler()
 
 	rr := postStream(t, h, "hi")
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("without token: code = %d, want 401", rr.Code)
 	}
-	rr = doReq(t, h, http.MethodPost, "/v1/agent/ask/stream", `{"question":"hi"}`, map[string]string{
-		"Authorization": "Bearer sekret",
+	rr = doReq(t, h, http.MethodPost, "/v1/agent/ask", `{"question":"hi"}`, map[string]string{
+		"Authorization": "Bearer sekret", "Accept": askSSE,
 	})
 	if rr.Code != http.StatusNotImplemented {
 		t.Errorf("with token (disabled agent): code = %d, want the handler's 501", rr.Code)

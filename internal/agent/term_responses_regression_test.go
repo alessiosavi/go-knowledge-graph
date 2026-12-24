@@ -346,7 +346,7 @@ func TestTermParentCancellationPropagates(t *testing.T) {
 		cancel()
 		return ctx.Err()
 	}
-	_, err := s.runStructuredAnswer(parent, AnswerRequest{Domain: answerTestDomain, Question: termJourneyPhrase}, []string{startup.active[answerTestDomain].Scope.Store}, &responseRunState{}, nil)
+	_, err := s.runStructuredAnswer(parent, answerRequest{Domain: answerTestDomain, Question: termJourneyPhrase}, []string{startup.active[answerTestDomain].Scope.Store}, &responseRunState{}, nil)
 	stub.srv.Close()
 	if !errors.Is(err, context.Canceled) || len(stub.requests) != 0 || sim.passReads != 1 {
 		t.Fatalf("cancellation error=%v; provider requests=%d; passage reads=%d", err, len(stub.requests), sim.passReads)

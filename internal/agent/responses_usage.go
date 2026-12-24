@@ -20,7 +20,7 @@ type responseRunState struct {
 }
 
 func recordResponseProviderCall(ctx context.Context) {
-	if answer := answerMode(ctx); answer != nil && answer.responses != nil {
+	if answer := answerMode(ctx); answer != nil {
 		answer.responses.providerCalls++
 	}
 }

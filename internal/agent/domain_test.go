@@ -61,7 +61,7 @@ func TestAskInvalidDomain(t *testing.T) {
 		handler http.Handler
 	}{
 		{"/v1/agent/ask", s.AskHandler()},
-		{"/v1/agent/ask/stream", s.StreamHandler()},
+		{"/v1/agent/ask", s.streamHandler()},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			rr := doReq(t, route.handler, http.MethodPost, route.path, `{"question":"Quillon?","domain":"BAD"}`, nil)
@@ -130,7 +130,7 @@ func TestAskScopeEnforced(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					s.StreamHandler().ServeHTTP(rr, r)
+					s.streamHandler().ServeHTTP(rr, r)
 					for _, line := range strings.Split(rr.Body.String(), "\n") {
 						if strings.HasPrefix(line, "data: ") {
 							var out AskResponse

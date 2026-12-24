@@ -19,7 +19,6 @@ type markResult struct {
 	NotReturned                    int
 	Spans                          [][2]int
 	json                           bool
-	responses                      bool
 	passages                       []passageMarker
 }
 
@@ -28,8 +27,8 @@ type passageMarker struct {
 	chunkID string
 }
 
-func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses bool) markResult {
-	result := markResult{responses: responses}
+func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int) markResult {
+	var result markResult
 	if seen == nil {
 		seen = newSeenIndex()
 	}
@@ -89,16 +88,12 @@ func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses
 			return ok
 		},
 	}
-	if responses {
-		result.Spans, result.json = answermarks.ScanResponseMarkers(text, resolver, func(start int, citation answermarks.Citation, alternative bool) {
-			if citation.ChunkID != "" {
-				result.passages = append(result.passages, passageMarker{start: start, chunkID: citation.ChunkID})
-			}
-			cite(citation, alternative)
-		})
-	} else {
-		result.Spans = answermarks.Scan(text, resolver, cite)
-	}
+	result.Spans, result.json = answermarks.ScanResponseMarkers(text, resolver, func(start int, citation answermarks.Citation, alternative bool) {
+		if citation.ChunkID != "" {
+			result.passages = append(result.passages, passageMarker{start: start, chunkID: citation.ChunkID})
+		}
+		cite(citation, alternative)
+	})
 
 	// A match anywhere takes precedence before either card list is capped.
 	result.Alternatives = slices.DeleteFunc(result.Alternatives, func(id string) bool {
@@ -120,11 +115,9 @@ func (m markResult) summary(text string) string {
 		out, _ := cutSummarySpans(text, m.Spans)
 		return out
 	}
-	if m.responses {
-		// Cleaning must leave something to read.
-		if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.ContainsFunc(cleaned, summaryWordRune) {
-			return cleaned
-		}
+	// Cleaning must leave something to read.
+	if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.ContainsFunc(cleaned, summaryWordRune) {
+		return cleaned
 	}
 	return cleanSummary(text, m.Spans)
 }

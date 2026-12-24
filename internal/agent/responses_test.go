@@ -120,6 +120,35 @@ func TestResponsesStrictDecoding(t *testing.T) {
 	checkResponse(t, postResponse(s, " \t\r\n"+responseBody(`,"instructions":"null"`)+"\r\n\t "))
 }
 
+func TestAgentContextTypeErrors(t *testing.T) {
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1)
+	s.cfg.Agent.AskView = true
+	for _, tc := range []struct{ name, context, pointer, wireType string }{
+		{"context", `"earlier"`, "/context", "agent.responseHTTPContext"},
+		{"history", `{"history":"earlier"}`, "/context/history", "agent.responseHTTPHistory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantDetail := `Go ` + tc.wireType + ` within "` + tc.pointer + `"`
+			ask := `{"question":"Find lamps","domain":"catalog","context":` + tc.context + `}`
+			for _, result := range []struct {
+				name string
+				w    *httptest.ResponseRecorder
+			}{
+				{"responses", postResponse(s, responseBody(`,"context":`+tc.context))},
+				{"ask", postAsk(t, s.AskHandler(), ask)},
+			} {
+				t.Run(result.name, func(t *testing.T) {
+					var body errorBody
+					if err := json.Unmarshal(result.w.Body.Bytes(), &body); err != nil || result.w.Code != http.StatusBadRequest ||
+						body.Error != "invalid_request" || !strings.HasSuffix(body.Detail, wantDetail) {
+						t.Errorf("HTTP %d %s, want HTTP 400 invalid_request with detail ending in %q", result.w.Code, result.w.Body, wantDetail)
+					}
+				})
+			}
+		})
+	}
+}
+
 func responseWithNullStringsAtBodyCap() string {
 	body := responseBody(`,"instructions":"literal \"null\" and \u006eull"`)
 	return body + strings.Repeat(" ", responseBodyCap-len(body))
@@ -457,36 +486,30 @@ func TestResponsesGoldens(t *testing.T) {
 	}
 }
 
-func TestResponseCardDetailsMatchAnswer(t *testing.T) {
+func TestResponseCardDetailsFromRecord(t *testing.T) {
 	store := answerJourneyStore()
 	card := store.cards.Cards[lampA]
 	card.Brand, card.Category, card.Subcategory = "Fixture", "Lighting", "Desk lamps"
 	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
 	store.cards.Cards[lampA] = card
-	search := toolCallReply("find", "search", lampSearch)
-	reply := contentReply("Try Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]].")
-	v1, _ := newAnswerHTTPServer(t, store, 2, search, reply)
-	v2, _ := newAnswerHTTPServer(t, store, 2, search, reply)
-	answer := postAnswer(t, v1, validAnswerQuestion)
-	expectAnswerHTTP(t, answer, http.StatusOK, "", "")
-	var old struct {
-		Products []map[string]json.RawMessage `json:"products"`
+	s, _ := newAnswerHTTPServer(t, store, 2,
+		toolCallReply("find", "search", lampSearch), contentReply("Try Lamp A [["+lampA+"]]."))
+	out := checkResponse(t, postResponse(s, responseBody(`,"include":["products.details"]`)))
+	var products []struct {
+		ProductID   string `json:"product_id"`
+		Brand       string `json:"brand"`
+		Category    string `json:"category"`
+		Subcategory string `json:"subcategory"`
+		ProductType string `json:"product_type"`
+		Link        string `json:"link"`
 	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &old); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(out["products"], &products); err != nil || len(products) != 1 {
+		t.Fatalf("products = %s (%v), want one product card", out["products"], err)
 	}
-	out := checkResponse(t, postResponse(v2, responseBody(`,"include":["products.details"]`)))
-	var got []map[string]json.RawMessage
-	if err := json.Unmarshal(out["products"], &got); err != nil || len(old.Products) != 2 || len(got) != 2 {
-		t.Fatalf("product details v1 = %v, v2 = %s (%v)", old.Products, out["products"], err)
-	}
-	for _, product := range old.Products {
-		for _, field := range []string{"features", "features_omitted", "texts", "texts_omitted", "passage_ids"} {
-			delete(product, field)
-		}
-	}
-	if !reflect.DeepEqual(old.Products, got) {
-		t.Errorf("card details differ: v1 %s; v2 %s", answerJSON(t, old.Products), out["products"])
+	got := products[0]
+	if got.ProductID != lampA || got.Brand != card.Brand || got.Category != card.Category || got.Subcategory != card.Subcategory ||
+		got.ProductType != *card.ProductType || got.Link != card.Link {
+		t.Errorf("card details = %s, want the record for %s", out["products"], lampA)
 	}
 }
 

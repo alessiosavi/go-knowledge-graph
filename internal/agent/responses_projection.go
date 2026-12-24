@@ -132,7 +132,7 @@ func (m *markResult) filterProducts(keep func(string) bool) {
 	m.Alternatives = slices.DeleteFunc(m.Alternatives, drop)
 }
 
-func responseStatus(answer AnswerResponse) string {
+func responseStatus(answer answerData) string {
 	if answer.Complete {
 		return "completed"
 	}
@@ -142,7 +142,7 @@ func responseStatus(answer AnswerResponse) string {
 	return "failed"
 }
 
-func logAnswerProjection(log *obs.AgentAskLog, answer AnswerResponse, includeAlternatives bool) {
+func logAnswerProjection(log *obs.AgentAskLog, answer answerData, includeAlternatives bool) {
 	if !log.Enabled() {
 		return
 	}
@@ -194,7 +194,7 @@ func logStoredResponseProjection(log *obs.AgentAskLog, rendered json.RawMessage,
 
 func (d answerDropped) markerCount() int { return d.NotReturned + d.NotFound }
 
-func projectResponse(answer AnswerResponse, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
+func projectResponse(answer answerData, id, conversationID string, createdAt int64, requested []string, resolved map[string]string, includes map[string]bool, run responseRunState) responseResult {
 	out := responseResult{
 		Contract: "gkg-answer/2", ID: id, Object: "agent.response", CreatedAt: createdAt,
 		Status: responseStatus(answer), Domain: answer.Domain, ConversationID: conversationID, OutputText: answer.Summary,

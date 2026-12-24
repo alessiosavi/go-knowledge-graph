@@ -184,14 +184,14 @@ func TestRound2DuplicateSSEUsage(t *testing.T) {
 	}
 }
 
-func TestRound2LegacyAlternatives(t *testing.T) {
+func TestRound2ResponseAlternatives(t *testing.T) {
 	logs := captureAskLogs(t)
 	search := toolCallReply("c1", "search", lampSearch).body
 	final := contentReply("An alternative [[!alt:" + lampA + "]].").body
 	s := newAskSummaryServer(t, 2, search, final)
-	rr := postAnswer(t, s, validAnswerQuestion)
+	rr := postResponse(s, fullResponseInput)
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
-	var out AnswerResponse
+	var out responseResult
 	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}

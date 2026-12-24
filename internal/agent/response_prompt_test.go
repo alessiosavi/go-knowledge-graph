@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -191,8 +190,8 @@ func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
 	for _, productID := range []string{"shop.example:comma,id", "shop.example:[bracket]", "shop.example:thin\u2009space"} {
 		t.Run(productID, func(t *testing.T) {
 			seen := newSeenIndex()
-			seen.recordProducts([]graph.Product{{ID: graphID, ProductID: productID}})
-			if marks := resolveResponseMarks("[["+productID+"]]", seen, 1); len(marks.Products) != 0 {
+			seen.addProduct(graphID, productID)
+			if marks := resolveAnswerMarks("[["+productID+"]]", seen, 1); len(marks.Products) != 0 {
 				t.Fatalf("fixture must require the graph ID to resolve, got %v", marks.Products)
 			}
 			ctx, cfg, in := responsePromptFixture(t)
@@ -208,7 +207,7 @@ func TestResponsePromptsReplayMarkerForDelimitedProductID(t *testing.T) {
 			if !ok {
 				t.Fatalf("ledger did not expose a graph ID for the product marker: %q", ledger)
 			}
-			if marks := resolveResponseMarks("[["+markerID+"]]", seen, 1); len(marks.Products) != 1 || marks.Products[0] != productID {
+			if marks := resolveAnswerMarks("[["+markerID+"]]", seen, 1); len(marks.Products) != 1 || marks.Products[0] != productID {
 				t.Errorf("ledger marker ID %q resolved to %v, want %q", markerID, marks.Products, productID)
 			}
 		})
@@ -306,62 +305,36 @@ Name "Lamp A": 1 products
 	}
 }
 
-func TestResponseFirstRequestIdentityWithV1(t *testing.T) {
-	for _, named := range []bool{false, true} {
-		for _, meaning := range []bool{false, true} {
-			for _, tc := range []struct {
-				name          string
-				question      string
-				contextWindow int
-				maxTokens     *int
-				generation    string
-			}{
-				{name: "defaults"},
-				{name: "leading combining accent", question: " \u0301Night Light "},
-				{name: "explicit limits and generation", contextWindow: 32768, maxTokens: new(1024),
-					generation: `,"generation":{"temperature":0.4,"top_p":0.8,"top_k":20,"reasoning_effort":"high"}`},
-				{name: "implicit Responses output reserve", contextWindow: 32768},
-			} {
-				t.Run(fmt.Sprintf("named=%t/meaning=%t/%s", named, meaning, tc.name), func(t *testing.T) {
-					store := answerJourneyStore()
-					product := store.cards.Cards[lampA].Product
-					product.Title, product.Domain = "Night Light", answerTestDomain
-					store.matchNames = scanNamedProducts([]graph.Product{product})
-					s, stub := newAnswerHTTPServer(t, store, 2, contentReply("One lamp."), contentReply("One lamp."))
-					s.cfg.Agent.AnswerNamedProducts = named
-					s.cfg.ProductText.Search = meaning
-					s.cfg.Agent.ContextWindowTokens, s.cfg.Agent.MaxTokens = tc.contextWindow, tc.maxTokens
-					s.cfg.Agent.TopKEnabled, s.cfg.Agent.ReasoningEfforts = true, []string{"high"}
-					question := tc.question
-					if question == "" {
-						question = "  Find Night Light  "
-					}
-					v1 := fmt.Sprintf(`{"question":%q,"domain":"catalog","max_products":2%s}`, question, tc.generation)
-					v2 := fmt.Sprintf(`{"input":%q,"domain":"catalog","max_products":2%s}`, question, tc.generation)
-					expectAnswerHTTP(t, postAnswer(t, s, v1), 200, "", "")
-					checkResponse(t, postResponse(s, v2))
-					stub.srv.Close()
-					if len(stub.requestBodies) != 2 {
-						t.Fatalf("provider requests = %d, want one from each route", len(stub.requestBodies))
-					}
-					before, after := stub.requestBodies[0], stub.requestBodies[1]
-					if got := bytes.Contains(before, []byte("Catalogue lookup: products whose names")); got != named {
-						t.Fatalf("catalogue match rendered = %t, want %t", got, named)
-					}
-					if tc.contextWindow > 0 && tc.maxTokens == nil {
-						// Responses reserves a default output allowance for a known context window.
-						reserve := []byte(fmt.Sprintf(`,"max_tokens":%d`, defaultResponseOutputTokens))
-						if !bytes.Contains(after, reserve) {
-							t.Fatalf("missing Responses output reserve %s", reserve)
-						}
-						after = bytes.Replace(after, reserve, nil, 1)
-					}
-					if !bytes.Equal(before, after) {
-						t.Fatalf("first provider request bytes differ (v1: %d bytes, max_tokens=%v; v2: %d bytes, max_tokens=%v)",
-							len(before), stub.requests[0]["max_tokens"], len(after), stub.requests[1]["max_tokens"])
-					}
-				})
-			}
+func TestResponseFirstProviderRequest(t *testing.T) {
+	store := answerJourneyStore()
+	product := store.cards.Cards[lampA].Product
+	product.Title, product.Domain = "Night Light", answerTestDomain
+	store.matchNames = scanNamedProducts([]graph.Product{product})
+	s, stub := newAnswerHTTPServer(t, store, 2, contentReply("One lamp."))
+	s.cfg.Agent.AnswerNamedProducts = true
+	s.cfg.ProductText.Search = true
+	s.cfg.Agent.ContextWindowTokens, s.cfg.Agent.MaxTokens = 32768, new(1024)
+	s.cfg.Agent.TopKEnabled, s.cfg.Agent.ReasoningEfforts = true, []string{"high"}
+	checkResponse(t, postResponse(s, `{"input":"  Find Night Light  ","domain":"catalog","max_products":2,`+
+		`"generation":{"temperature":0.4,"top_p":0.8,"top_k":20,"reasoning_effort":"high"}}`))
+	stub.srv.Close()
+	if len(stub.requests) != 1 {
+		t.Fatalf("provider requests = %d, want one", len(stub.requests))
+	}
+	req := stub.requests[0]
+	messages := requestMessages(t, req)
+	if system := messages[0]["content"].(string); !strings.Contains(system, wantResponseMeaningQuery) {
+		t.Error("first system message is missing the meaning search guidance")
+	}
+	user := messages[1]["content"].(string)
+	if !strings.Contains(user, "Catalogue lookup: products whose names") || !strings.Contains(user, lampA) {
+		t.Errorf("first user message is missing the catalogue match: %s", user)
+	}
+	for field, want := range map[string]any{
+		"temperature": 0.4, "top_p": 0.8, "top_k": 20.0, "reasoning_effort": "high", "max_tokens": 1024.0,
+	} {
+		if got := req[field]; got != want {
+			t.Errorf("%s = %v, want %v", field, got, want)
 		}
 	}
 }

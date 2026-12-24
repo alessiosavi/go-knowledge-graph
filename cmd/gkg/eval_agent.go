@@ -117,9 +117,7 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD [--route ask|responses] [--snapshot ID] [--provider-arm DS|GM]")
 		fmt.Fprintln(stderr, "The default route is ask. The structured responses route requires --snapshot.")
 		fmt.Fprintln(stderr, "Question rows with turns require --route responses.")
-		fmt.Fprintln(stderr, "The structured arm runs POST /v1/agent/responses, the successor to POST /v1/agent/answer, deprecated since 2026-12-11.")
-		fmt.Fprintln(stderr, "The streaming ask arm sends Accept: text/event-stream to POST /v1/agent/ask, the successor to /v1/agent/ask/stream.")
-		fmt.Fprintln(stderr, "/v1/agent/ask/stream has been deprecated since 2026-12-11 (gkg E1) and will be removed after seven consecutive days without recorded calls on every gkg box.")
+		fmt.Fprintln(stderr, "For streaming text answers, use an ask question row with sse set to true.")
 		fs.PrintDefaults()
 	}
 	var opt evalAgentOptions

@@ -209,49 +209,24 @@ func TestTermNoneWireParity(t *testing.T) {
 }
 
 func TestTermLegacyWireAndReplyParity(t *testing.T) {
-	for _, route := range []string{"answer", "ask"} {
-		t.Run(route, func(t *testing.T) {
-			run := func(active bool) ([][]byte, []byte) {
-				s, stub, sim, startup := newTermStepServer(t, toolCallReply("ordinary", "search", lampSearch), contentReply("Ordinary answer."))
-				if active {
-					s.SetVocabulary(startup)
-				}
-				body := `{"question":"` + termJourneyPhrase + `","domain":"catalog"}`
-				var w *httptest.ResponseRecorder
-				if route == "answer" {
-					w = postAnswer(t, s, body)
-				} else {
-					w = postAsk(t, s.AskHandler(), body)
-				}
-				expectAnswerHTTP(t, w, http.StatusOK, "", "")
-				stub.srv.Close()
-				if sim.passReads != 0 || len(stub.requestBodies) != 2 {
-					t.Fatalf("passage reads=%d provider calls=%d", sim.passReads, len(stub.requestBodies))
-				}
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
-					t.Fatal(err)
-				}
-				if trace := fields["trace"]; trace != nil {
-					var tr answerTrace
-					if err := json.Unmarshal(trace, &tr); err != nil {
-						t.Fatal(err)
-					}
-					tr.MS = 0
-					fields["trace"], _ = json.Marshal(tr)
-				}
-				raw, err := json.Marshal(fields)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return stub.requestBodies, raw
-			}
-			before, reply := run(false)
-			after, activeReply := run(true)
-			if !slices.EqualFunc(before, after, bytes.Equal) || !bytes.Equal(reply, activeReply) {
-				t.Fatalf("legacy wire or reply changed: %s vs %s", reply, activeReply)
-			}
-		})
+	run := func(active bool) ([][]byte, []byte) {
+		s, stub, sim, startup := newTermStepServer(t, toolCallReply("ordinary", "search", lampSearch), contentReply("Ordinary answer."))
+		if active {
+			s.SetVocabulary(startup)
+		}
+		body := `{"question":"` + termJourneyPhrase + `","domain":"catalog"}`
+		w := postAsk(t, s.AskHandler(), body)
+		expectAnswerHTTP(t, w, http.StatusOK, "", "")
+		stub.srv.Close()
+		if sim.passReads != 0 || len(stub.requestBodies) != 2 {
+			t.Fatalf("passage reads=%d provider calls=%d", sim.passReads, len(stub.requestBodies))
+		}
+		return stub.requestBodies, w.Body.Bytes()
+	}
+	before, reply := run(false)
+	after, activeReply := run(true)
+	if !slices.EqualFunc(before, after, bytes.Equal) || !bytes.Equal(reply, activeReply) {
+		t.Fatalf("legacy wire or reply changed: %s vs %s", reply, activeReply)
 	}
 }
 

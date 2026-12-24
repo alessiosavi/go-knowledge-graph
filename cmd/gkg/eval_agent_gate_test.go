@@ -30,7 +30,7 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 		{"budget_final_success", `{"contract":"gkg-answer/2","status":"completed","warnings":["budget_final"]}`, "", 200, false},
 		{"http", `{"error":"invalid_request"}`, "invalid_request", 400, false},
 		{"timeout", `{"error":"timeout"}`, "timeout", 504, false},
-		{"legacy contract", `{"contract":"gkg-answer/1","complete":true}`, "decode", 200, true},
+		{"unknown contract", `{"contract":"unknown","complete":true}`, "decode", 200, true},
 		{"decode", `{"invalid":`, "decode", 200, true},
 		{"empty", "", "decode", 200, true},
 	} {
@@ -59,10 +59,29 @@ func TestEvalAgentFailedAnswerPersistsBeforeStop(t *testing.T) {
 	}
 }
 
-func TestEvalAgentRejectsLegacyAnswerRoute(t *testing.T) {
+func TestEvalAgentHelp(t *testing.T) {
 	var stderr strings.Builder
-	if code := runEvalAgent([]string{"--route", "answer"}, &stderr); code != 2 || !strings.Contains(stderr.String(), "use --route responses") {
-		t.Fatalf("exit %d, stderr %q, want a refusal naming the successor", code, stderr.String())
+	if code := run([]string{"eval-agent", "--help"}, io.Discard, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr %q, want help and exit 0", code, stderr.String())
+	}
+	for _, line := range []string{
+		"usage: gkg eval-agent --questions A.jsonl --out answers.jsonl --arm DS|GM --manifest SHA --ledger L --ledger-genesis SHA --run-id R --allotment USD",
+		"The structured responses route requires --snapshot.",
+		"Question rows with turns require --route responses.",
+	} {
+		if !strings.Contains(stderr.String(), line) {
+			t.Errorf("help missing %q", line)
+		}
+	}
+}
+
+func TestEvalAgentRejectsLegacyAnswerRoute(t *testing.T) {
+	t.Setenv("GKG_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	var stderr strings.Builder
+	args := []string{"eval-agent", "--route", "answer", "--questions", "A.jsonl", "--out", "answers.jsonl",
+		"--arm", "DS", "--manifest", "SHA", "--ledger", "L", "--ledger-genesis", "SHA", "--run-id", "R", "--allotment", "1"}
+	if code := run(args, io.Discard, &stderr); code != 2 || stderr.String() != "gkg eval-agent: --route answer was retired; use --route responses\n" {
+		t.Fatalf("exit %d, stderr %q, want exit 2 with route migration guidance", code, stderr.String())
 	}
 }
 

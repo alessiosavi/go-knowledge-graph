@@ -70,7 +70,7 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 		events: events, evidence: make([]EvidenceItem, 0, s.maxSteps),
 		documents: make(map[string]string), titles: make(map[string]string),
 	}
-	run, err := s.runStructuredAnswer(ctx, AnswerRequest{
+	run, err := s.runStructuredAnswer(ctx, answerRequest{
 		Question: req.Question, Domain: req.Domain, Generation: req.Generation, Context: req.context,
 	}, stores, &responseRunState{
 		instructions: req.instructions, instructionsMode: req.instructionsMode,
@@ -156,7 +156,7 @@ func (v *askViewRun) recordTerm(evidence TermEvidence, round []chatMessage, pass
 }
 
 func (v *askViewRun) render(run answerRun) string {
-	text, marks := run.Text, run.resolveMarks(true)
+	text, marks := run.Text, run.resolveMarks()
 	if marks.json {
 		return marks.summary(text)
 	}

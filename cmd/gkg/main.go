@@ -640,7 +640,6 @@ func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *g
 		agentSrv.SetVocabulary(vocabulary[0])
 	}
 	agentSrv.SetConversationStore(state)
-	agentSrv.SetDeprecatedRouteStore(st)
 	rest.SetEmbedder(emb)
 	mcpSrv.SetEmbedder(emb)
 	rest.SetMetrics(metrics)
@@ -650,12 +649,10 @@ func newAPIServer(state conversation.ConversationStore, cfg config.Config, st *g
 	rest.SetReady(func(ctx context.Context) error { return st.Ping(ctx) })
 	rest.Mount("/mcp", mcpSrv.HTTPHandler())
 	rest.Mount("POST /v1/agent/ask", agentSrv.AskHandler())
-	rest.Mount("POST /v1/agent/answer", agentSrv.AnswerHandler())
 	rest.Mount("POST "+api.ResponsesPath, agentSrv.ResponsesHandler())
 	rest.Mount("GET "+api.ResponsesPath+"/{id}", agentSrv.GetResponseHandler())
 	rest.Mount("DELETE "+api.ResponsesPath+"/{id}", agentSrv.DeleteResponseHandler())
 	rest.Mount("DELETE "+api.ResponsesPath, agentSrv.DeleteResponseHandler())
-	rest.Mount("POST /v1/agent/ask/stream", agentSrv.StreamHandler())
 	rest.Mount("GET /v1/agent/status", agentSrv.StatusHandler())
 	return rest
 }

@@ -167,9 +167,7 @@ func testAgentAskLogEarlyRejections(t *testing.T, view bool) {
 		handler                            func(*Server) http.Handler
 	}{
 		{"ask disabled", "/v1/agent/ask", askJSON, "ask", "agent_disabled", http.StatusNotImplemented, (*Server).AskHandler},
-		{"answer disabled", "/v1/agent/answer", askJSON, "answer", "agent_disabled", http.StatusNotImplemented, (*Server).AnswerHandler},
 		{"responses disabled", responseTestPath, askJSON, "responses", "agent_disabled", http.StatusNotImplemented, (*Server).ResponsesHandler},
-		{"stream disabled", "/v1/agent/ask/stream", askSSE, "ask_stream", "agent_disabled", http.StatusNotImplemented, (*Server).StreamHandler},
 		{"negotiated stream disabled", "/v1/agent/ask", askSSE, "ask", "agent_disabled", http.StatusNotImplemented, (*Server).AskHandler},
 		{"unacceptable accept", "/v1/agent/ask", "text/plain", "ask", "not_acceptable", http.StatusNotAcceptable, (*Server).AskHandler},
 	} {
@@ -247,7 +245,7 @@ func TestAgentAskLogDeliveryAndUsage(t *testing.T) {
 func testAgentAskLogDeliveryAndUsage(t *testing.T, view bool) {
 	const usage = `{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}`
 	for _, tc := range []struct{ route, delivery string }{
-		{"ask", "json"}, {"answer", "json"}, {"ask", "sse"}, {"ask/stream", "sse"},
+		{"ask", "json"}, {"responses", "json"}, {"ask", "sse"},
 	} {
 		t.Run(tc.route+"/"+tc.delivery, func(t *testing.T) {
 			logs := captureAskLogs(t)
@@ -260,13 +258,12 @@ func testAgentAskLogDeliveryAndUsage(t *testing.T, view bool) {
 				stub.withStream(sseContent("Fixture output."), "data: {\"usage\":"+usage+"}\n\n", sseDone)
 				headers["Accept"] = askSSE
 			}
-			switch tc.route {
-			case "answer":
-				h = s.AnswerHandler()
-			case "ask/stream":
-				h = s.StreamHandler()
+			body := `{"question":"Fixture input","domain":"catalog"}`
+			if tc.route == "responses" {
+				h = s.ResponsesHandler()
+				body = `{"input":"Fixture input","domain":"catalog","store":false}`
 			}
-			rr := doReq(t, h, http.MethodPost, "/v1/agent/"+tc.route, `{"question":"Fixture input","domain":"catalog"}`, headers)
+			rr := doReq(t, h, http.MethodPost, "/v1/agent/"+tc.route, body, headers)
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
 			}

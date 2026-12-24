@@ -170,16 +170,15 @@ type graphStore interface {
 
 // Server owns the ask loop and its HTTP surface.
 type Server struct {
-	cfg              config.Config
-	store            graphStore
-	emb              search.QueryEmbedder
-	llm              *client
-	maxSteps         int
-	timeout          time.Duration
-	metrics          *obs.Metrics
-	conversations    conversation.ConversationStore
-	deprecatedRoutes *deprecatedRouteRecorder
-	vocabulary       VocabularyStartup
+	cfg           config.Config
+	store         graphStore
+	emb           search.QueryEmbedder
+	llm           *client
+	maxSteps      int
+	timeout       time.Duration
+	metrics       *obs.Metrics
+	conversations conversation.ConversationStore
+	vocabulary    VocabularyStartup
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search
@@ -356,7 +355,6 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	turn.Tools, turn.ToolChoice = modelTools[answer != nil], "auto"
 	var transcript toolTranscript
 	var plain plainAskPrompts
-	finalPrompt := planFinalPrompt
 	var responsesPrompt responsePrompt
 	if answer == nil {
 		plain = buildPlainAskPrompts(ctx, s.cfg, ask)
@@ -368,14 +366,10 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			evidence: make([]EvidenceItem, 0, s.maxSteps), bytes: len(ask.instructions), limitToolResults: ask.instructions != "",
 		}
 	} else {
-		if response == nil {
-			turn.Messages, finalPrompt = s.structuredAnswerPrompts(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit())
-		} else if turn, responsesPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn); err != nil {
+		turn, responsesPrompt, err = s.buildResponsesRequest(ctx, ask.Question, answer, s.cfg.Agent.ToolCallLimit(), turn)
+		if err != nil {
 			return AskResponse{}, err
 		}
-	}
-
-	if response != nil {
 		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}
@@ -423,6 +417,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		}
 		return s.budgetFinalAnswer(ctx, final, transcript.evidence, steps, events.stream)
 	}
+	finalPrompt := planFinalPrompt
 	if plain.finalSystem != "" {
 		turn.Messages[0].Content = plain.finalSystem
 		finalPrompt = ""
@@ -690,8 +685,7 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidenc
 		if answer.view == nil && staticAuthFailure(err) {
 			return AskResponse{}, err
 		}
-		if response := answer.responses; err != nil && response != nil &&
-			response.conversation != nil && response.conversation.parent != nil {
+		if response := answer.responses; err != nil && response.conversation != nil && response.conversation.parent != nil {
 			if response.conversation.checkpoint != nil {
 				if errors.Is(err, errResponseTokenBudget) {
 					return AskResponse{}, errCompactionFailed

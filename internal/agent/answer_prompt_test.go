@@ -110,7 +110,7 @@ func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
 	const question = "A dimmable desk lamp"
 	s, stub := newAnswerTestServer(t, nil, 2, contentReply("Here is a lamp."), contentReply("Here is a lamp."))
 	s.cfg.ProductText.Search = true
-	if _, err := s.runAnswer(t.Context(), AnswerRequest{
+	if _, err := runTestStructuredAnswer(s, t.Context(), answerRequest{
 		Question: question,
 		Domain:   answerTestDomain,
 		Context:  &AnswerContext{History: []HistoryTurn{{Role: "user", Text: "Find a garden hose."}}},
@@ -124,7 +124,7 @@ func TestMeaningSearchPromptUsesCurrentQuestionInAnswerMode(t *testing.T) {
 	if len(stub.requests) != 2 {
 		t.Fatalf("provider received %d requests, want one for Answer and one for Ask", len(stub.requests))
 	}
-	const answerRule = `the shopper's current question (everything after the first line that is exactly "New question:" when conversation context is present, otherwise the whole message) copied word for word as the query`
+	const answerRule = conversationProductQuerySource + " copied word for word as the query"
 	const askRule = "the user's message copied word for word as the query"
 	for i, tc := range []struct{ mode, want, unexpected string }{
 		{"Answer", answerRule, askRule},
@@ -218,7 +218,7 @@ func TestAnswerPromptCitationExample(t *testing.T) {
 
 	seen := newSeenIndex()
 	seen.addProduct("graph1", "shop.example:123")
-	marks := resolveMarks(answerMarkerExample, seen, config.MaxAnswerProducts)
+	marks := resolveAnswerMarks(answerMarkerExample, seen, config.MaxAnswerProducts)
 	if !slices.Equal(marks.Products, []string{"shop.example:123"}) ||
 		len(marks.Alternatives) != 0 || marks.NotReturned != 0 {
 		t.Errorf("marks = %+v, want product shop.example:123 with no alternatives or dropped tokens", marks)

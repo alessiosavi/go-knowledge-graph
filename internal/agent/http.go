@@ -55,7 +55,7 @@ func (w *askHTTPWriter) finish(ctx context.Context, log *obs.AgentAskLog, route 
 	if w.writeErr != nil {
 		err = w.writeErr
 	}
-	if route == obs.AgentRouteAsk || route == obs.AgentRouteAskStream {
+	if route == obs.AgentRouteAsk {
 		if o := evalObservation(ctx); o != nil {
 			o.Err = err
 		}
@@ -137,7 +137,7 @@ func (w *askHTTPWriter) rejectBody(status int, class, detail string) {
 
 // decodeAskQuestion decodes and validates the ask request body, writing the
 // JSON error response itself when the request is unusable.
-func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, *answerHTTPContext, bool) {
+func (s *Server) decodeAskQuestion(w *askHTTPWriter, r *http.Request) (AskRequest, *responseHTTPContext, bool) {
 	var body struct {
 		AskRequest
 		Instructions     json.RawMessage `json:"instructions"`
@@ -192,7 +192,7 @@ func (s *Server) decodeAskInstructions(req *AskRequest, instructions, mode json.
 	return nil
 }
 
-func (s *Server) decodeAskContext(raw json.RawMessage) (*answerHTTPContext, error) {
+func (s *Server) decodeAskContext(raw json.RawMessage) (*responseHTTPContext, error) {
 	if raw == nil || jsontext.Value(raw).Kind() == jsontext.KindNull {
 		return nil, nil
 	}
@@ -209,7 +209,7 @@ func (s *Server) decodeAskContext(raw json.RawMessage) (*answerHTTPContext, erro
 	if err := rejectJSONNulls(raw, "/context"); err != nil {
 		return nil, err
 	}
-	return input.answerContext(), nil
+	return &input, nil
 }
 
 // Decode individual ask fields with the stricter Responses decoder.
@@ -229,7 +229,7 @@ func decodeAskField(raw json.RawMessage, field string, dst any, opts ...jsonv2.O
 
 // prepareHTTPAsk resolves scope and validates caller context before sending a reply.
 // With product IDs, it also supplies the domain binding to the run.
-func (s *Server) prepareHTTPAsk(w *askHTTPWriter, ctx context.Context, req *AskRequest, input *answerHTTPContext) (context.Context, []string, error) {
+func (s *Server) prepareHTTPAsk(w *askHTTPWriter, ctx context.Context, req *AskRequest, input *responseHTTPContext) (context.Context, []string, error) {
 	scope, err := s.resolveRequestScope(ctx, req.Domain)
 	if err != nil {
 		writeAskError(w, err)
@@ -302,7 +302,7 @@ func (s *Server) AskHandler() http.Handler {
 		}
 		return writeJSON(w, http.StatusOK, resp)
 	})
-	streamHandler := s.streamHandler(obs.AgentRouteAsk, true)
+	streamHandler := s.streamHandler()
 	reject := s.loggedHTTPAsk(obs.AgentRouteAsk, "create", func(w *askHTTPWriter, _ *http.Request) error {
 		writeError(w, http.StatusNotAcceptable, "not_acceptable", "supported response types are application/json and text/event-stream")
 		return errAskRejected
@@ -332,26 +332,21 @@ func writeAskError(w http.ResponseWriter, err error) {
 
 // StatusHandler serves GET /v1/agent/status: the UI's capability probe
 // (enabled, answer, stream, ask_context, and generation capabilities), behind the same bearer policy.
-// "stream" reports whether the ask stream endpoint will run the provider
+// "stream" reports whether the ask SSE handler will run the provider
 // calls streamed: the agent must be enabled, streaming on, and streaming
 // not memoized unsupported for this process.
 func (s *Server) StatusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		unsupported, _ := s.llm.streamState()
-		routes, err := s.deprecatedRoutes.status(r.Context())
 		body := map[string]any{
-			"enabled":           s.cfg.Agent.Enabled,
-			"answer":            s.answerEnabled(),
-			"generation":        s.generationCapabilities(),
-			"stream":            s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
-			"deprecated_routes": routes,
-			"vocabulary":        s.vocabularyStatus(),
+			"enabled":    s.cfg.Agent.Enabled,
+			"answer":     s.answerEnabled(),
+			"generation": s.generationCapabilities(),
+			"stream":     s.cfg.Agent.Enabled && s.cfg.Agent.Stream && !unsupported,
+			"vocabulary": s.vocabularyStatus(),
 		}
 		if s.cfg.Agent.Enabled && s.cfg.Agent.AskView {
 			body["ask_context"] = true
-		}
-		if err != nil {
-			body["deprecated_routes_error"] = "unavailable"
 		}
 		writeJSON(w, http.StatusOK, body)
 	})
