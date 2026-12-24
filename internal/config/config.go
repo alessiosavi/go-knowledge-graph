@@ -270,8 +270,6 @@ type AgentConfig struct {
 	CompactTokens       int           `yaml:"compact_tokens"`
 	ContextWindowTokens int           `yaml:"context_window_tokens"` // zero when the model window is unknown
 	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search before applying the result limit
-
-	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
 
 // SearchProductSlots also supplies the default for callers using a literal Config.
@@ -484,10 +482,19 @@ func defaults() Config {
 	}
 }
 
+const (
+	removedAgentField = "answer_named_products"
+	removedAgentEnv   = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
+	removedAgentError = "agent." + removedAgentField + " / " + removedAgentEnv + " was removed; delete it from the configuration"
+)
+
 // Load returns the effective configuration: defaults, then the YAML file at
 // path when non-empty, then environment overrides. A non-empty path that
 // cannot be read or parsed is an error; an empty document keeps the defaults.
 func Load(path string) (Config, error) {
+	if _, ok := os.LookupEnv(removedAgentEnv); ok {
+		return Config{}, errors.New(removedAgentError)
+	}
 	cfg := defaults()
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -497,6 +504,14 @@ func Load(path string) (Config, error) {
 		dec := yaml.NewDecoder(strings.NewReader(string(data)))
 		dec.KnownFields(true)
 		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+			var fields *yaml.LoadErrors
+			if errors.As(err, &fields) {
+				for _, field := range fields.Errors {
+					if field.Message == "field "+removedAgentField+" not found in type config.AgentConfig" {
+						return Config{}, fmt.Errorf("config: parse %s: %s", path, removedAgentError)
+					}
+				}
+			}
 			return Config{}, fmt.Errorf("config: parse %s: %w", path, err)
 		}
 	}

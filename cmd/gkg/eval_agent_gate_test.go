@@ -217,9 +217,6 @@ func TestEvalAgentSettingsHashBindsAnswerInputs(t *testing.T) {
 			t.Fatalf("changed settings must change the hash: %q, %v", got, err)
 		}
 	}
-	named := cfg
-	named.Agent.AnswerNamedProducts = true
-	check(named, opt, questions)
 	exact := opt
 	exact.exactScope = true
 	check(cfg, exact, questions)

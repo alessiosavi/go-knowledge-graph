@@ -170,48 +170,6 @@ func BenchmarkResponsesNullScanAtBodyCap(b *testing.B) {
 	}
 }
 
-func TestResponsesCatalogueIsReferenceOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		call        *scriptedCall
-		wantProduct bool
-	}{
-		{name: "normal"},
-		{name: "budget final", call: &scriptedCall{"unrelated", "get_chunks", `{"ids":["chunk-a"],"with_products":false}`}},
-		{name: "after qualifying read", call: &scriptedCall{"open", "get_product", `{"id":"a"}`}, wantProduct: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := answerJourneyStore()
-			store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
-				return graph.ProductNameMatches{{Span: "Lamp A", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
-			}
-			var replies []stubResponse
-			if tc.call != nil {
-				replies = append(replies, toolCallsReply(*tc.call))
-			}
-			replies = append(replies, contentReply("Try Lamp A [["+lampA+"]]."))
-			s, stub := newAnswerHTTPServer(t, store, 1, replies...)
-			s.cfg.Agent.AnswerNamedProducts = true
-			out := checkResponse(t, postResponse(s, `{"input":"Lamp A","domain":"catalog","instructions_mode":"replace","include":["tool_calls"]}`))
-			stub.srv.Close()
-			if len(stub.requests) != len(replies) || !strings.Contains(requestMessages(t, stub.requests[0])[1]["content"].(string), lampA) {
-				t.Fatal("expected catalogue candidate in the first user message")
-			}
-			if tc.call != nil {
-				messages := requestMessages(t, stub.requests[1])
-				system, user := messages[0]["content"].(string), messages[1]["content"].(string)
-				if stub.requests[1]["tools"] != nil || strings.Contains(user, answerNamedProductsGuidance) ||
-					!strings.Contains(user, lampA) || !strings.Contains(system, answerNamedProductsSystemRule) {
-					t.Error("budget-final turn must carry guarded catalogue rows with no retrieval directive or tools")
-				}
-			}
-			if got := strings.Contains(string(out["products"]), lampA); got != tc.wantProduct {
-				t.Errorf("products = %s, want candidate on card = %t", out["products"], tc.wantProduct)
-			}
-		})
-	}
-}
-
 func TestResponsesPromptAndCap(t *testing.T) {
 	for _, mode := range []string{"append", "replace"} {
 		t.Run(mode, func(t *testing.T) {

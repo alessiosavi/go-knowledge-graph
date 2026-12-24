@@ -16,7 +16,6 @@ import (
 
 func TestEvalResponsePromptsDeterministicCallerVariants(t *testing.T) {
 	var cfg config.Config
-	cfg.Agent.AnswerNamedProducts = true
 	got := EvalResponsePrompts(cfg)
 	if !maps.Equal(got, EvalResponsePrompts(cfg)) || len(got) != 3 {
 		t.Fatal("eval must bind stable default, append and replace prompt variants")
@@ -29,9 +28,6 @@ func TestEvalResponsePromptsDeterministicCallerVariants(t *testing.T) {
 				strings.Contains(system, answerLanguageRule) != (mode != "replace") {
 				t.Errorf("unexpected eval caller layer for %s", mode)
 			}
-		}
-		if !strings.Contains(prompt.User, answerNamedProductsHeading) || !strings.Contains(prompt.FinalUser, answerNamedProductsHeading) {
-			t.Errorf("missing eval catalogue fixture for %s", mode)
 		}
 	}
 }

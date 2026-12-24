@@ -948,9 +948,27 @@ func TestAgentSearchProductsYAMLAndEnv(t *testing.T) {
 	}
 }
 
-func TestAgentAnswerNamedProductsConfig(t *testing.T) {
-	testAgentOptIn(t, "GKG_AGENT_ANSWER_NAMED_PRODUCTS", "answer_named_products",
-		func(c config.AgentConfig) bool { return c.AnswerNamedProducts })
+func TestRemovedNamedProductsSetting(t *testing.T) {
+	const field = "answer_named_products"
+	const key = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
+	const want = "agent." + field + " / " + key + " was removed; delete it from the configuration"
+	for _, value := range []string{"true", "false", ""} {
+		t.Run("yaml="+value, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("agent:\n  "+field+": "+value+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load YAML error = %v, want %q", err, want)
+			}
+		})
+		t.Run("env="+value, func(t *testing.T) {
+			t.Setenv(key, value)
+			if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Load environment error = %v, want %q", err, want)
+			}
+		})
+	}
 }
 
 func TestAgentAskViewConfig(t *testing.T) {

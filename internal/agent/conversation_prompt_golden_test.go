@@ -2,15 +2,12 @@ package agent
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 // The v1 answer route has no instruction mode. TestAnswerV1PromptGolden
@@ -22,33 +19,20 @@ func TestConversationPromptGolden(t *testing.T) {
 	for _, mode := range []instructionsMode{instructionsAppend, instructionsReplace} {
 		for _, tc := range []struct {
 			name, fields string
-			catalogue    bool
 		}{
 			{name: "absent"},
 			{name: "empty", fields: `,"context":{}`},
 			{name: "empty-history", fields: `,"context":{"history":[]}`},
 			{name: "empty-turn", fields: `,"context":{"history":[{"role":"user","text":""}]}`},
 			{name: "blank-turn", fields: `,"context":{"history":[{"role":"user","text":" \t\n\u00a0"}]}`},
-			{name: "catalogue-only", catalogue: true},
 			{name: "screen-products-only", fields: `,"context":{"product_ids":["` + lampB + `"]}`},
 			{name: "history", fields: history},
-			{name: "history-and-catalogue", fields: history, catalogue: true},
 		} {
 			t.Run(fmt.Sprintf("responses/%s/%s", mode, tc.name), func(t *testing.T) {
-				store := answerJourneyStore()
-				if tc.catalogue {
-					store.matchNames = func(context.Context, string, string) (graph.ProductNameMatches, error) {
-						return graph.ProductNameMatches{{Span: "lamps", Total: 1, Products: []graph.Product{store.cards.Cards[lampA].Product}}}, nil
-					}
-				}
-				s, stub := newAnswerHTTPServer(t, store, 1, toolCallReply("c1", "get_product", `{"id":"a"}`), contentReply("One lamp."))
-				s.cfg.ProductText.Search, s.cfg.Agent.AnswerNamedProducts = true, tc.catalogue
+				s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1, toolCallReply("c1", "get_product", `{"id":"a"}`), contentReply("One lamp."))
+				s.cfg.ProductText.Search = true
 				checkResponse(t, postResponse(s, responseBody(`,"instructions":"Use short paragraphs.","instructions_mode":"`+string(mode)+`"`+tc.fields)))
 				initial, final := callerPromptRequestDigests(t, stub)
-				user := requestMessages(t, stub.requests[0])[1]["content"].(string)
-				if strings.Contains(user, "Catalogue lookup:") != tc.catalogue {
-					t.Fatalf("catalogue lookup in initial user message = %q", user)
-				}
 				fmt.Fprintf(&got, "responses/%s/%s %x %x\n", mode, tc.name, initial, final)
 			})
 		}
