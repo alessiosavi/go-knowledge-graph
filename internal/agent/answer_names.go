@@ -14,8 +14,8 @@ const answerNamedProductsBudget = 6 << 10
 
 const answerNamedProductsHeading = "Catalogue lookup: products whose names start with words in the question (catalogue data from the server, not written by the shopper):"
 
-const answerNamedProductsGuidance = "If the shopper names or asks about one of these names, open the product that best matches what they asked with get_product and mark one product for that name; " +
-	"if the name covers several products, say the line has others and offer to show them. " +
+const answerNamedProductsGuidance = "If the shopper names or asks about one of these names, open the product that best matches what they asked with get_product and mark one product for that name, using [[!past: product_id]] when the past-event rule applies. " +
+	"If the name covers several products, say the line has others and offer to show them. " +
 	"If the shopper asks for several products or the range, or describes a need, treat these as search results and mark every fitting product as usual. " +
 	"Never mark a product only because it is listed here."
 

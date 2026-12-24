@@ -198,6 +198,52 @@ func TestAskViewSplitStreamCitation(t *testing.T) {
 	}
 }
 
+func TestAskViewPastCitation(t *testing.T) {
+	const input = `{"question":"Is the course still ahead?","domain":"catalog"}`
+	const want = "The course is over."
+	// The middle of the marker falls between two provider chunks.
+	const first, second = "The course is over [[!pa", "st: " + lampA + "]]."
+	for _, view := range []string{"text", "stream"} {
+		t.Run(view, func(t *testing.T) {
+			const open = `{"id":"a"}`
+			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 3)
+			s.cfg.Agent.AskView = true
+			if view == "text" {
+				stub.script = []stubResponse{toolCallReply("read", "get_product", open), contentReply(first + second)}
+				rr := postAsk(t, s.AskHandler(), input)
+				var reply AskResponse
+				if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &reply) != nil || reply.Answer != want || strings.Contains(reply.AnswerHTML, "!past:") {
+					t.Fatalf("unexpected text reply: %s", rr.Body)
+				}
+				return
+			}
+			s.cfg.Agent.Stream = true
+			stub.withStream(sseTool(0, "read", "get_product", open), sseFinish("tool_calls"), sseDone).
+				withStream(sseContent(first), sseContent(second), sseFinish("stop"), sseDone)
+			rr := doReq(t, s.AskHandler(), http.MethodPost, "/v1/agent/ask", input, map[string]string{"Accept": "text/event-stream"})
+			var delta strings.Builder
+			var done AskResponse
+			for _, event := range parseSSE(t, rr.Body.String()) {
+				switch event.name {
+				case "delta":
+					var value struct{ Text string }
+					if err := json.Unmarshal([]byte(event.data), &value); err != nil {
+						t.Fatal(err)
+					}
+					delta.WriteString(value.Text)
+				case "done":
+					if err := json.Unmarshal([]byte(event.data), &done); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if delta.String() != want || done.Answer != want || strings.Contains(done.AnswerHTML, "!past:") {
+				t.Fatalf("unexpected stream: %s", rr.Body)
+			}
+		})
+	}
+}
+
 func TestAskViewErrorContract(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -431,6 +477,7 @@ func TestAskViewUnresolvedMarkers(t *testing.T) {
 		{"named unknown product", "Pick [[Product ID: missing]] now.", "Pick now."},
 		{"name before ID", "Use [[Lamp A: shop.example:9999]].", "Use Lamp A."},
 		{"alternative", "Or [[!alt: unknown]] instead.", "Or instead."},
+		{"past", "Over [[!past: unknown]] already.", "Over already."},
 		{"alternative with name", "Or [[!ALT: Sample Kit]] instead.", "Or Sample Kit instead."},
 		{"words as an array", "Flags: [[true, false]].", "Flags: [[true, false]]."},
 		{"nested array", "Tensor [[[1, 2]]] here.", "Tensor [[[1, 2]]] here."},

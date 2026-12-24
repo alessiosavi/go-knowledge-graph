@@ -175,6 +175,42 @@ func TestResponsePrefixRecoveryJourney(t *testing.T) {
 	}
 }
 
+func TestResponsePastCitationIsNotReplayed(t *testing.T) {
+	const output = "Course A is over. Course B is still ahead."
+	s, stub := newAnswerTestServer(t, answerJourneyProductDetailsStore(), 3,
+		toolCallsReply(scriptedCall{"read-a", "get_product", `{"id":"a"}`}, scriptedCall{"read-b", "get_product", `{"id":"b"}`}),
+		contentReply("Course A[["+lampA+"]][[!past: "+lampA+"]] is over. Course B[["+lampB+"]] is still ahead."),
+		contentReply("Course B is still ahead."),
+	)
+	s.cfg.Agent.AnswerEnabled = true
+	store := conversation.NewMemory(conversation.MemoryOptions{})
+	s.SetConversationStore(store)
+	first := checkResponse(t, postResponse(s, responseBody(`,"max_products":1,"context":{"product_ids":["`+lampA+`"]},"include":["all"]`)))
+	id := responseID(t, first)
+	var cards []answerCardData
+	if got := string(first["output_text"]); got != answerJSON(t, output) {
+		t.Errorf("response text = %s, want %q", got, output)
+	}
+	if err := json.Unmarshal(first["products"], &cards); err != nil || len(cards) != 1 || cards[0].ProductID != lampB {
+		t.Errorf("products on screen = %s, want %s", first["products"], lampB)
+	}
+	turn := requireCompactionReplay(t, store, id, 1).Turns[0]
+	if turn.Output != output || !slices.Equal(turn.Cards, []string{lampB}) || !slices.Equal(turn.Evidence.CitedProducts, []string{lampB}) ||
+		len(turn.ContextProductIDs) != 0 || len(turn.Evidence.Products) != 1 || turn.Evidence.Products[0].ID != lampB {
+		t.Errorf("stored turn = %+v, want only the upcoming product carried forward", turn)
+	}
+	checkResponse(t, postResponse(s, `{"input":"When is the course on screen?","domain":"catalog","previous_response_id":`+string(first["id"])+
+		`,"context":{"product_ids":["`+lampB+`"]}}`))
+	stub.srv.Close()
+	if len(stub.requests) != 3 {
+		t.Fatalf("got %d provider requests, want 3", len(stub.requests))
+	}
+	prompt := requestMessages(t, stub.requests[2])[1]["content"].(string)
+	if strings.Contains(prompt, lampA) || !strings.Contains(prompt, "Products on screen:\n"+answerJSON(t, lampB)) {
+		t.Errorf("follow-up includes the past product or misses the current card: %s", prompt)
+	}
+}
+
 const responseTestPath = "/v1/agent/responses"
 
 func responseStateHTTP(s *Server) http.Handler {

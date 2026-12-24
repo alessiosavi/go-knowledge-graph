@@ -142,9 +142,12 @@ func GoldPass(row Row, gold Gold) bool {
 		}
 	}
 	cited := make(map[string]bool)
-	answermarks.ScanResponse(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence, returned), func(marker answermarks.Citation, _ bool) {
+	answermarks.ScanResponse(row.PreCleaningReply, evidenceResolver(row.VisibleEvidence, returned), func(marker answermarks.Citation, kind answermarks.Kind) {
 		if returned[marker.ChunkID] {
 			cited[marker.ChunkID] = true
+		}
+		if kind == answermarks.Past && marker.ProductID != "" {
+			cited[marker.ProductID] = true
 		}
 	})
 	for _, group := range gold.CiteGroups {

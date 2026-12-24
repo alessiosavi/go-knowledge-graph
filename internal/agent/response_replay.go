@@ -210,6 +210,9 @@ func (s *seenIndex) responseEvidence(turn conversation.Turn, result answerResult
 			aliases[owner] = append(aliases[owner], id)
 		}
 	}
+	for _, id := range result.pastProducts {
+		delete(products, id)
+	}
 	for _, id := range slices.Sorted(maps.Keys(products)) {
 		evidence.Products = append(evidence.Products, conversation.ProductRef{ID: id, Aliases: aliases[id]})
 	}

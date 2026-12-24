@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/answermarks"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/yuin/goldmark/v2/util"
@@ -246,8 +247,8 @@ var (
 	// One token: a graph or chunk ID or a prefix of one, a product ID (host:id),
 	// each with or without a label before it, or a lowercase "label:value".
 	askIDToken = regexp.MustCompile(`^(?:(?i:(?:[\w-]+:)*(?:[[:xdigit:]]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+:))\S*|[a-z][a-z0-9-]*:[^\s/]\S*)$`)
-	// The signs and labels a marker may start with: "!alt:", "?", "product id:".
-	askMarkerSign = regexp.MustCompile(`(?i)^(?:!alt:|\?)\s*`)
+	// A marker may start with a sign followed by an ID label.
+	askMarkerSign = regexp.MustCompile(`(?i)^(?:` + answermarks.AlternativePrefix + `|` + answermarks.PastPrefix + `|\?)\s*`)
 	askNamedID    = regexp.MustCompile(`(?i)^(?:product|chunk|passage|graph|document)[ _]id\s*:`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
 	askFieldToken = regexp.MustCompile(`^[a-z_-]*$`)

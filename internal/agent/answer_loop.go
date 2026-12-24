@@ -139,12 +139,13 @@ func loopResponse(ctx context.Context, answer *answerLoopState, reply chatReply,
 }
 
 type answerResult struct {
-	answer    answerData
-	requested []string
-	resolved  map[string]string
-	scope     []string
-	context   *AnswerContext
-	seen      *seenIndex
+	answer       answerData
+	requested    []string
+	resolved     map[string]string
+	scope        []string
+	context      *AnswerContext
+	seen         *seenIndex
+	pastProducts []string
 }
 
 func (s *Server) executeAnswer(ctx context.Context, req answerRequest, input *responseHTTPContext, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
@@ -204,6 +205,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 	result.requested = responseRequestedProducts(state, req.Context)
 	capture := state != nil && state.save
 	marks := run.resolveMarks()
+	result.pastProducts = marks.pastProducts
 
 	var cards graph.ProductCards
 	var docs map[string]graph.ChunkDocument

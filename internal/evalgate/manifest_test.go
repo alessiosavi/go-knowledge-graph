@@ -43,3 +43,30 @@ func TestEvalGateGoldDistinctEligibleAndReturnedCitations(t *testing.T) {
 		t.Fatal("raw-reply marker for an unreturned passage earned credit")
 	}
 }
+
+func TestEvalGateGoldPastProductCitation(t *testing.T) {
+	const product = "fixture:course"
+	const graphID = "11111111111111111111111111111111"
+	const entry = `{"row_id":"q","absolute":true,"expect":"no_cards","alternatives":"none","cite_groups":[["` + product + `"]]}`
+	gold, err := LoadGold(strings.NewReader(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := Row{
+		PreCleaningReply: `{"answer":"The course is over [[!past: product id: ` + graphID + `]]."}`,
+		VisibleEvidence:  []byte(`[{"tool":"get_product","visible":"{\"id\":\"` + graphID + `\",\"product_id\":\"` + product + `\"}"}]`),
+		Response:         Response{OutputText: "The course is over."},
+	}
+	if !GoldPass(row, gold["q"]) {
+		t.Error("resolved past citation with no card failed")
+	}
+	row.Response.Products = []Card{{ProductID: product}}
+	if GoldPass(row, gold["q"]) {
+		t.Error("a returned past course card passed no_cards")
+	}
+	row.Response.Products = nil
+	row.VisibleEvidence = nil
+	if GoldPass(row, gold["q"]) {
+		t.Error("an unknown past product earned citation credit")
+	}
+}

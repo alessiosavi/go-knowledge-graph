@@ -2979,6 +2979,11 @@ components:
             marker, so the list is normally empty. The two lists share a
             card limit, with products taking priority.
             A product cited in both roles appears in products only.
+            `[[!past: product_id]]` cites a product whose event is over. It
+            suppresses that product in both card lists, even if another
+            marker cites it, and does not count toward the card limit. The
+            marker is removed from rendered text and the product is omitted
+            from the stored turn's product references.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         comparison:

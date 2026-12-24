@@ -783,7 +783,11 @@ verdict. `alternatives` contains cards for products the model marks with
 normally empty. Both lists use the same card shape with released feature
 evidence. Each list keeps its first-citation order and the lists share the
 effective product limit, with `products` taking priority. A product cited
-in both roles appears in `products` only.
+in both roles appears in `products` only. `[[!past: product_id]]` cites a
+product whose event is over. When it appears anywhere in the answer, that
+product is omitted from both card lists and uses none of the card limit.
+The marker is removed from the rendered text, and the product is omitted
+from the stored turn's product references.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding

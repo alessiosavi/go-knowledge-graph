@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,9 +11,36 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/vocabulary"
 )
 
-const wantPastEventRule = "- A course, event or offer that ended before today is over: say so, do not offer it as available, and use no product marker for it, even when the shopper names it, unless the shopper asks about past ones. When there are several editions, offer only those still ahead. When no date is given, say that the date is not documented. The date on which a document was received is not an event date.\n"
+const wantPastEventRule = "- For each course or event you name, write its date and say whether it is over or still ahead. When no date is given, say that the date is not documented. The date on which a document was received is not an event date.\n" +
+	"- A course, event or offer that is over: say so and do not offer it as available. Mark it [[!past: product_id]], never [[product_id]], even when the shopper names it, unless the shopper asks about past ones. When the edition you found is over, search once more for a later edition before you answer, and offer only editions still ahead.\n"
 const wantReadingRule = "- For each product you mark, write what it is and which of the requested properties you read in its record or in a passage, with the variants, sizes or codes that matter for the question. Do not give a bare list of names. If a requested property is missing or uncertain, say so beside that product.\n"
-const wantContradictionRule = " contradict each other, say which says what; never state that they agree or match."
+const wantContradictionRule = " contradict each other, say which says what; never state that they agree or match, or that one confirms the other."
+
+func TestResponseDateLine(t *testing.T) {
+	for _, tc := range []struct{ day, line string }{
+		{"2025-10-15", "- Today is 2025-10-15 (UTC). Over: every date in 2024 or an earlier year, and every date in 2025 before 15 October. Still ahead: every date in 2025 after 15 October, and every date in 2026 or a later year. Compare the year first, then the month, then the day."},
+		{"2026-01-01", "- Today is 2026-01-01 (UTC). Over: every date in 2025 or an earlier year, and every date in 2026 before 1 January. Still ahead: every date in 2026 after 1 January, and every date in 2027 or a later year. Compare the year first, then the month, then the day."},
+		{"2026-12-31", "- Today is 2026-12-31 (UTC). Over: every date in 2025 or an earlier year, and every date in 2026 before 31 December. Still ahead: every date in 2026 after 31 December, and every date in 2027 or a later year. Compare the year first, then the month, then the day."},
+		{"0001-01-01", "- Today is 0001-01-01 (UTC). Over: every date in 0 or an earlier year, and every date in 1 before 1 January. Still ahead: every date in 1 after 1 January, and every date in 2 or a later year. Compare the year first, then the month, then the day."},
+	} {
+		t.Run(tc.day, func(t *testing.T) {
+			ctx, cfg, in := responsePromptFixture(t)
+			if tc.day != "0001-01-01" {
+				day, err := time.Parse(time.DateOnly, tc.day)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx = context.WithValue(ctx, responseDateKey{}, day)
+			}
+			prompt := renderResponsePrompts(ctx, cfg, in, "0000000000000000")
+			for _, system := range []string{prompt.messages[0].Content, prompt.finalSystem} {
+				if !strings.HasSuffix(system, tc.line+"\n"+wantPastEventRule) {
+					t.Errorf("prompt must end with %q followed by the past-event rules", tc.line)
+				}
+			}
+		})
+	}
+}
 
 func TestResponseDateRules(t *testing.T) {
 	for _, mode := range []instructionsMode{"", instructionsAppend, instructionsReplace} {
@@ -37,8 +65,12 @@ func TestResponseDateRules(t *testing.T) {
 						}
 						for _, system := range []string{prompt.messages[0].Content, prompt.finalSystem} {
 							assertResponseDateRules(t, system, "0001-01-01")
-							if !strings.HasSuffix(system, "- Today is 0001-01-01 (UTC).\n"+wantPastEventRule) {
+							if !strings.HasSuffix(system, wantPastEventRule) {
 								t.Error("the date and event rules must be at the end of the prompt")
+							}
+							if !strings.Contains(system, "unless the shopper excludes them or the past-event rule calls for [[!past: product_id]].") ||
+								strings.Contains(system, "events that are over stay unmarked") {
+								t.Error("the named-product rules must allow past citations")
 							}
 						}
 					})
@@ -94,7 +126,7 @@ func TestResponseDateCapturedOncePerRequest(t *testing.T) {
 
 func assertResponseDateRules(t *testing.T, system, today string) {
 	t.Helper()
-	date := "- Today is " + today + " (UTC).\n"
+	date := "- Today is " + today + " (UTC). Over: "
 	for _, rule := range []string{date, wantPastEventRule, wantReadingRule, wantContradictionRule} {
 		if got := strings.Count(system, rule); got != 1 {
 			t.Errorf("prompt contains %d copies of %q, want 1", got, rule)
