@@ -27,14 +27,6 @@ type passageMarker struct {
 	chunkID string
 }
 
-func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
-	return resolveAnswerMarks(text, seen, maxProducts, false)
-}
-
-func resolveResponseMarks(text string, seen *seenIndex, maxProducts int) markResult {
-	return resolveAnswerMarks(text, seen, maxProducts, true)
-}
-
 func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses bool) markResult {
 	var result markResult
 	if seen == nil {

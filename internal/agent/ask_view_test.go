@@ -65,6 +65,8 @@ func TestAskViewTextAndEvidence(t *testing.T) {
 		{"keyword punctuation", "None.", "None."},
 		{"keyword cited", "NONE [[" + viewDocA + "-c0]]", "NONE"},
 		{"keyword cited with unresolved marker", "NONE [[chunk]]\n[[" + viewDocA + "-c0]]", "NONE"},
+		{"keyword cited before punctuation", "NONE[[" + viewDocA + "-c0]]:", "NONE:"},
+		{"keyword cited with code", "NONE [[" + viewDocA + "-c0]] `[[" + viewDocA + "-c0]]`", "NONE"},
 		{"product marker", "The item [[fixture.invalid:lamp]] fits.", "The item fits."},
 		{"grouped passages", "Read both[[" + viewDocA + "-c0, " + viewDocB + "-c0]].",
 			"Read both [Guide \"A\" \\[quick\\] \\*start\\* #1] [Notes]."},
@@ -351,6 +353,10 @@ func TestAskViewUnresolvedMarkers(t *testing.T) {
 		{"truncated at end", "testo [[aaaa0000aaaa", "testo"},
 		{"truncated before newline", "testo [[aaaa0000aaaa altro\nFatto.", "testo altro\nFatto."},
 		{"nested brackets", "precisione [[shop.example:7695-text], [-text-feature]].", "precisione."},
+		{"numbers", "The matrix is [[1, 0], [0, 1]].", "The matrix is [[1, 0], [0, 1]]."},
+		{"lowercase code", "Use SKU [[ab-1234]] here.", "Use SKU ab-1234 here."},
+		{"unclosed prose at end", "The filing says [[consult the clerk first", "The filing says consult the clerk first"},
+		{"table cells", "| A | B |\n|---|---|\n| [[Alpha | Beta]] |", "| A | B |\n|---|---|\n| [[Alpha | Beta]] |"},
 		{"question prefix", "Read the manual [[? " + viewDocA + "-c0]].", "Read the manual."},
 		{"multiple labels", "See [[? First Label, chunk | Second Label]].", "See First Label, Second Label."},
 		{"inline code", "Keep `[[chunk]]`.", "Keep `[[chunk]]`."},
@@ -386,8 +392,8 @@ func TestResponsesKeepsUnresolvedMarkerText(t *testing.T) {
 func TestAskViewTitleMarkdown(t *testing.T) {
 	const marker = "[[" + viewDocB + "-c0]]"
 	for _, tc := range []struct{ name, reply, title, display, html string }{
-		{"paragraph", marker + ": 350", "Notes", `\[Notes]`, "[Notes]: 350"},
-		{"list", "- " + marker + ": 350", "Notes", `\[Notes]`, "[Notes]: 350"},
+		{"paragraph", marker + ": 350\n\nUse it with water.", "Notes", `\[Notes]`, "[Notes]: 350"},
+		{"list", "- " + marker + ": 350\n\nUse it with water.", "Notes", `\[Notes]`, "[Notes]: 350"},
 		{"inline link", marker + "(https://example.invalid/x)", "Notes", `\[Notes]`, "[Notes](https://example.invalid/x)"},
 		{"reference", "See the notes " + marker + ".\n\n[Notes]: https://example.invalid/manual", "Notes", `\[Notes]`, "See the notes [Notes]."},
 		{"adjacent label", "See the notes " + marker + "[Guide].", "Notes", `\[Notes]`, "[Notes][Guide]"},

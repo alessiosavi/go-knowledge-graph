@@ -153,14 +153,17 @@ func (v *askViewRun) render(run answerRun) string {
 	slices.SortFunc(edits, func(a, b askMarkerEdit) int { return cmp.Compare(a.start, b.start) })
 	singleWord := false
 	if len(marks.passages) != 0 {
-		spans := make([][2]int, 0, len(edits))
-		for _, edit := range edits {
-			if edit.label == "" {
-				spans = append(spans, [2]int{edit.start, edit.end})
+		visible := make([]byte, 0, len(text))
+		for i, next := 0, 0; i < len(text); i++ {
+			for next < len(edits) && edits[next].end <= i {
+				next++
+			}
+			cut := next < len(edits) && edits[next].label == "" && i >= edits[next].start
+			if !cut && literal[i] != plainOmit {
+				visible = append(visible, text[i])
 			}
 		}
-		withoutMarks, _ := cutSummarySpans(text, spans)
-		word := strings.TrimFunc(withoutMarks, func(r rune) bool { return !summaryWordRune(r) })
+		word := strings.TrimFunc(string(visible), func(r rune) bool { return !summaryWordRune(r) })
 		singleWord = !strings.ContainsFunc(word, func(r rune) bool { return !summaryWordRune(r) })
 	}
 
@@ -186,7 +189,7 @@ func (v *askViewRun) render(run answerRun) string {
 			doc := v.documents[pending[0].chunkID]
 			pending = pending[1:]
 			title := strings.TrimSpace(v.titles[doc])
-			if title == "" || emitted[doc] || literal[edit.start] == plainKeep || (singleWord && !bindsNext) {
+			if title == "" || emitted[doc] || literal[edit.start] == plainKeep || singleWord {
 				continue
 			}
 			if prev, _ := utf8.DecodeLastRuneInString(out.String()); out.Len() != 0 && !unicode.IsSpace(prev) {
@@ -197,7 +200,9 @@ func (v *askViewRun) render(run answerRun) string {
 		}
 		if start == out.Len() {
 			// Retain the gap for the shared marker spacing and ID cleanup.
-			remove = append(remove, [2]int{start, start})
+			if n := len(remove); n == 0 || remove[n-1][0] != start {
+				remove = append(remove, [2]int{start, start})
+			}
 			if start > 0 && out.String()[start-1] == ' ' && last < len(text) && text[last] == ' ' {
 				last++
 			}
@@ -212,18 +217,23 @@ type askMarkerEdit struct {
 	label      string
 }
 
-var askInternalMarkerToken = regexp.MustCompile(`^(?:[[:xdigit:]]{12}|[a-z0-9_./:-]*$)`)
+var (
+	askGraphIDToken = regexp.MustCompile(`^[[:xdigit:]]{12}`)
+	// Field and tool names carry no digits; a lowercase product code usually does.
+	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
+)
 
 // unresolvedAskMarkers removes citation debris left by the structured resolver
 // while keeping readable labels and Markdown literals in the text view.
 func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
-	internal := func(token string) bool {
-		if askInternalMarkerToken.MatchString(token) {
+	isID := func(token string) bool {
+		if token == "" || askGraphIDToken.MatchString(token) {
 			return true
 		}
 		_, err := productobs.ProductStoreFromID(token)
 		return err == nil
 	}
+	noLetter := func(label string) bool { return !strings.ContainsFunc(label, unicode.IsLetter) }
 	var edits []askMarkerEdit
 	for i, pos := 0, 0; pos < len(text); {
 		limit := len(text)
@@ -255,24 +265,29 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 		edit := askMarkerEdit{start: start, end: pos}
 		switch {
 		case strings.HasPrefix(rest[end:], "]]"):
+			if line := text[strings.LastIndexByte(text[:start], '\n')+1 : start]; strings.Contains(tail, "|") &&
+				strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
+				continue // The bar separates table cells here.
+			}
 			var labels []string
 			for part := range strings.FieldsFuncSeq(tail, func(r rune) bool { return r == '|' || r == ',' }) {
 				// Models sometimes nest single brackets inside a group.
 				part = strings.TrimSpace(strings.TrimPrefix(strings.Trim(part, "[] \t"), "?"))
-				if !internal(part) {
+				if !isID(part) && !askFieldToken.MatchString(part) {
 					labels = append(labels, part)
 				}
 			}
+			if slices.ContainsFunc(labels, noLetter) {
+				continue // Numbers are an array or a note, not a citation.
+			}
 			edit.end += end + 2
 			edit.label = strings.Join(labels, ", ")
-		case pos+end == len(text) && !strings.ContainsAny(tail, "[],"):
-			edit.end = len(text)
 		default:
 			end := strings.IndexFunc(tail, func(r rune) bool { return r == ']' || r == ',' || r == '[' || unicode.IsSpace(r) })
 			if end < 0 {
 				end = len(tail)
 			}
-			if internal(tail[:end]) {
+			if isID(tail[:end]) {
 				edit.end += end
 			}
 			// Stray brackets and separators from truncated citation lists.
