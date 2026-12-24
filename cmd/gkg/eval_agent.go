@@ -203,10 +203,13 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			closeGraph()
 			return nil, nil, err
 		}
-		// Serve preloads this index too: without it the first question can lose its title hits.
-		if err := st.WarmProductLinks(ctx); err != nil {
-			closeGraph()
-			return nil, nil, err
+		// Serve preloads this index too: without it the first question can lose
+		// its title hits. Unguarded runs keep their start as it was.
+		if opt.stopFile != "" || opt.embedLedger != "" {
+			if err := st.WarmProductLinks(ctx); err != nil {
+				closeGraph()
+				return nil, nil, err
+			}
 		}
 		return st, closeGraph, nil
 	}

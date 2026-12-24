@@ -151,7 +151,14 @@ func TestEvalAgentSafety(t *testing.T) {
 				manifest: f.manifest, runID: f.runID, ledger: f.ledger, genesis: f.genesis, allotment: f.allotment,
 				snapshotID: "synthetic", stopFile: filepath.Join(dir, "stop.json")}
 			if tc.name == "marker-write-failure" {
-				opt.stopFile = filepath.Join(dir, "missing-directory", "stop.json")
+				if os.Geteuid() == 0 {
+					t.Skip("root can write to a read-only folder")
+				}
+				locked := filepath.Join(dir, "read-only")
+				if err := os.Mkdir(locked, 0500); err != nil {
+					t.Fatal(err)
+				}
+				opt.stopFile = filepath.Join(locked, "stop.json")
 			}
 			if tc.name == "unflagged-429" {
 				opt.stopFile = ""
@@ -418,6 +425,15 @@ func TestEvalAgentExistingStopFile(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := runEvalAgent([]string{"--stop-file", path}, &stderr); code != 5 ||
 		!strings.Contains(stderr.String(), "stop file already exists") {
+		t.Fatalf("exit=%d stderr=%s", code, &stderr)
+	}
+}
+
+func TestEvalAgentStopFolderMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "stop.json")
+	var stderr bytes.Buffer
+	if code := runEvalAgent([]string{"--stop-file", path}, &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), "stop file folder") {
 		t.Fatalf("exit=%d stderr=%s", code, &stderr)
 	}
 }

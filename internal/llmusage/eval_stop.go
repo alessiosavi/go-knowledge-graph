@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,7 +33,7 @@ func (s *RateLimitStop) Error() string {
 
 func latchRateLimit(req *http.Request, resp *http.Response, source, code string) {
 	var err error = &RateLimitStop{At: time.Now().UTC(), ID: requestID(req.Context()),
-		Source: source, Status: resp.StatusCode, Code: code, RetryAfter: resp.Header.Get("Retry-After")}
+		Source: source, Status: resp.StatusCode, Code: code, RetryAfter: retryAfterHint(resp.Header.Get("Retry-After"))}
 	dispatchMu.Lock()
 	defer dispatchMu.Unlock()
 	// A request admitted before a budget stop can still report a rate limit.
@@ -40,6 +41,18 @@ func latchRateLimit(req *http.Request, resp *http.Response, source, code string)
 	if !errors.As(checkLedger(), &first) {
 		ledgerStop.Store(&err)
 	}
+}
+
+// retryAfterHint keeps the two forms the header may have, seconds or a date,
+// so no other provider text reaches the stop file.
+func retryAfterHint(header string) string {
+	if _, err := strconv.ParseUint(header, 10, 32); err == nil {
+		return header
+	}
+	if _, err := http.ParseTime(header); err == nil {
+		return header
+	}
+	return ""
 }
 
 func rateLimitCode(raw json.RawMessage) string {
@@ -81,6 +94,11 @@ func CheckEvalStopFile(path, command string, stderr io.Writer) int {
 		return 5
 	} else if !os.IsNotExist(err) {
 		fmt.Fprintf(stderr, "%s: inspect stop file: %v\n", command, err)
+		return 2
+	}
+	// Without its folder the marker could not be written after a rate limit.
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || !info.IsDir() {
+		fmt.Fprintf(stderr, "%s: the stop file folder does not exist: %s\n", command, filepath.Dir(path))
 		return 2
 	}
 	return 0

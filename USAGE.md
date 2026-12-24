@@ -2306,7 +2306,9 @@ million estimated tokens, using one token per UTF-8 byte as the upper bound.
 Each query reserves its cost before sending and records the result afterward.
 Earlier reservations, including unsettled ones, count against the cumulative
 cap. Exceeding the cap exits `4`. A missing or damaged embedding ledger exits
-`2`. Either safeguard adds `embed_calls` and `embed_errors` to answer rows.
+`2`, as does a stop file whose folder does not exist. Either safeguard adds
+`embed_calls` and `embed_errors` to answer rows and loads the product link
+index before the first question, as `gkg serve` does.
 
 ```sh
 gkg eval-agent --questions A.jsonl --out answers-paid.jsonl \

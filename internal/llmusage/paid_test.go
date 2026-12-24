@@ -256,3 +256,14 @@ func TestReviewEmbeddingSendsAfterLatchWhileReserving(t *testing.T) {
 		t.Fatal("embedding did not complete after unlock")
 	}
 }
+
+func TestRetryAfterHint(t *testing.T) {
+	const date = "Wed, 21 Oct 2026 07:28:00 GMT"
+	for header, want := range map[string]string{
+		"": "", "120": "120", date: date, "-5": "", "try later: account 42": "", "12 s": "",
+	} {
+		if got := retryAfterHint(header); got != want {
+			t.Errorf("retryAfterHint(%q) = %q, want %q", header, got, want)
+		}
+	}
+}
