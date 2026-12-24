@@ -120,11 +120,13 @@ func (m markResult) summary(text string) string {
 		out, _ := cutSummarySpans(text, m.Spans)
 		return out
 	}
-	spans := m.Spans
 	if m.responses {
-		text, spans = replaceLeftoverLabels(text, spans)
+		// Cleaning must not turn a reply into an empty one.
+		if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.TrimSpace(cleaned) != "" {
+			return cleaned
+		}
 	}
-	return cleanSummary(text, spans)
+	return cleanSummary(text, m.Spans)
 }
 
 // replaceLeftoverLabels handles citation groups the resolver could not match.

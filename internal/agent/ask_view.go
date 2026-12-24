@@ -14,7 +14,6 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
-	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
 	"github.com/yuin/goldmark/v2/util"
 )
 
@@ -218,25 +217,22 @@ type askMarkerEdit struct {
 }
 
 var (
-	askGraphIDToken = regexp.MustCompile(`^[[:xdigit:]]{12}`)
+	// A graph or chunk ID or a prefix of one, or a product ID (host:id), as one token.
+	askIDToken = regexp.MustCompile(`(?i)^(?:[[:xdigit:]]{12}|(?:[\w-]+:)*[a-z0-9-]+(?:\.[a-z0-9-]+)+:)\S*$`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
 	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
 )
 
 // unresolvedAskMarkers finds citation debris left by the structured resolver,
-// for text asks and output_text. Readable labels and Markdown literals stay.
+// for text asks and output_text. It touches only what looks like a citation:
+// readable labels, arrays, table cells, escapes and Markdown literals stay.
 func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
 	isID := func(token string) bool {
 		if _, named, ok := strings.Cut(token, ": "); ok {
 			token = strings.TrimSpace(named) // "product id: <id>"
 		}
-		if token == "" || askGraphIDToken.MatchString(token) {
-			return true
-		}
-		_, err := productobs.ProductStoreFromID(token)
-		return err == nil
+		return token == "" || askIDToken.MatchString(token)
 	}
-	noLetter := func(label string) bool { return !strings.ContainsFunc(label, unicode.IsLetter) }
 	var edits []askMarkerEdit
 	for i, pos := 0, 0; pos < len(text); {
 		limit := len(text)
@@ -255,7 +251,7 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 		}
 		start := pos + open
 		pos = start + 2
-		if literal[start] != 0 {
+		if literal[start] != 0 || start > 0 && text[start-1] == '\\' || strings.HasPrefix(text[pos:limit], "[") {
 			continue
 		}
 		rest := text[pos:limit]
@@ -268,9 +264,9 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 		edit := askMarkerEdit{start: start, end: pos}
 		switch {
 		case strings.HasPrefix(rest[end:], "]]"):
-			if line := text[strings.LastIndexByte(text[:start], '\n')+1 : start]; strings.Contains(tail, "|") &&
-				strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
-				continue // The bar separates table cells here.
+			edit.end += end + 2
+			if strings.TrimSpace(tail) != "" && json.Valid([]byte(text[start:edit.end])) {
+				continue // An array, not a citation.
 			}
 			var labels []string
 			for part := range strings.FieldsFuncSeq(tail, func(r rune) bool { return r == '|' || r == ',' }) {
@@ -280,10 +276,9 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 					labels = append(labels, part)
 				}
 			}
-			if slices.ContainsFunc(labels, noLetter) {
-				continue // Numbers are an array or a note, not a citation.
+			if len(labels) > 1 && strings.Contains(tail, "|") {
+				continue // The bar separates table cells here, not an ID and its name.
 			}
-			edit.end += end + 2
 			edit.label = strings.Join(labels, ", ")
 		default:
 			end := strings.IndexFunc(tail, func(r rune) bool { return r == ']' || r == ',' || r == '[' || unicode.IsSpace(r) })
