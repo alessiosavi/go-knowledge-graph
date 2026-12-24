@@ -22,6 +22,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
+	"github.com/alessiosavi/go-knowledge-graph/internal/embed"
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
@@ -33,6 +34,7 @@ type evalAgentOptions struct {
 	questions, out, arm, family, manifest, ledger, genesis, runID, allotment, only string
 	route, providerArm, snapshotID, settingsHash, validRows, validSubset           string
 	historyProfile                                                                 string
+	stopFile, embedLedger, embedCap, embedPrice                                    string
 	bindInvocation                                                                 bool
 	exactScope                                                                     bool
 	legs                                                                           map[string]bool
@@ -65,6 +67,7 @@ type evalAgentMetadata struct {
 
 type evalAgentAnswer struct {
 	evalAgentMetadata
+	*evalEmbeddingCounts
 	Answer                string               `json:"answer"`
 	Steps                 int                  `json:"steps"`
 	LatencyMS             int64                `json:"latency_ms"`
@@ -79,6 +82,7 @@ type evalAgentAnswer struct {
 
 type evalAgentStructuredAnswer struct {
 	evalAgentMetadata
+	*evalEmbeddingCounts
 	Route            string               `json:"route"`
 	HTTPStatus       int                  `json:"http_status"`
 	Response         json.RawMessage      `json:"response"`
@@ -133,10 +137,31 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.only, "only", "", "comma-separated frozen question row IDs")
 	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask or responses)")
 	fs.StringVar(&opt.historyProfile, "history-profile", evalgate.HistoryCommerce, "history profile for chained responses (webui or commerce)")
+	fs.StringVar(&opt.stopFile, "stop-file", "", "stop on the first provider rate limit and write a JSON marker here")
+	fs.StringVar(&opt.embedLedger, "embed-ledger", "", "existing shared query-embedding reservation and status JSONL")
+	fs.StringVar(&opt.embedCap, "embed-cap", "", "cumulative query-embedding cap in USD, including reservations from earlier runs")
+	fs.StringVar(&opt.embedPrice, "embed-price", "", "query-embedding USD per million estimated tokens (upper bound: one token per byte)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if code := llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr); code != 0 {
+		return code
+	}
+	var emptyEmbeddingFlag bool
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "embed-") && f.Value.String() == "" {
+			emptyEmbeddingFlag = true
+		}
+	})
+	if emptyEmbeddingFlag {
+		fmt.Fprintln(stderr, "gkg eval-agent: embedding safety flags require nonempty values")
+		return 2
+	}
+	if err := opt.validateEmbeddingFlags(); err != nil {
+		fmt.Fprintf(stderr, "gkg eval-agent: %v\n", err)
 		return 2
 	}
 	if opt.route == "answer" {
@@ -158,16 +183,60 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	return runEvalAgentRun(ctx, opt, cfg, stderr)
 }
 
+func (opt evalAgentOptions) validateEmbeddingFlags() error {
+	if (opt.embedLedger != "" || opt.embedCap != "" || opt.embedPrice != "") &&
+		(opt.embedLedger == "" || opt.embedCap == "" || opt.embedPrice == "") {
+		return errors.New("--embed-ledger, --embed-cap and --embed-price must be supplied together")
+	}
+	return nil
+}
+
 func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Config, stderr io.Writer, options ...agent.EvalOption) int {
+	openGraph := func(ctx context.Context, emb search.QueryEmbedder) (*graph.Store, func(), error) {
+		st, err := graph.Open(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		closeGraph := func() { st.Close(context.Background()) }
+		// The normal read path avoids recording an embedding-space marker.
+		if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, opt.legs["chunk_dense"], nil); err != nil {
+			closeGraph()
+			return nil, nil, err
+		}
+		// Serve preloads this index too: without it the first question can lose its title hits.
+		if err := st.WarmProductLinks(ctx); err != nil {
+			closeGraph()
+			return nil, nil, err
+		}
+		return st, closeGraph, nil
+	}
+	return runEvalAgentWithGraph(ctx, opt, cfg, stderr, openGraph, options...)
+}
+
+func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config.Config, stderr io.Writer,
+	openGraph func(context.Context, search.QueryEmbedder) (*graph.Store, func(), error), options ...agent.EvalOption) int {
+	if code := llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr); code != 0 {
+		return code
+	}
 	report := func(err error, code int) int {
 		fmt.Fprintf(stderr, "gkg eval-agent: %v\n", err)
 		return code
 	}
 	fail := func(err error) int {
+		var rateLimit *llmusage.RateLimitStop
+		if errors.As(err, &rateLimit) {
+			if writeErr := llmusage.WriteEvalStopFile(opt.stopFile, opt.runID, rateLimit); writeErr != nil {
+				fmt.Fprintf(stderr, "gkg eval-agent: write stop file: %v\n", writeErr)
+			}
+			return report(err, 5)
+		}
 		if errors.Is(err, llmusage.ErrLedgerStop) {
 			return report(err, 4)
 		}
 		return report(err, 2)
+	}
+	if err := opt.validateEmbeddingFlags(); err != nil {
+		return fail(err)
 	}
 	switch opt.route {
 	case "":
@@ -263,7 +332,15 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	if err != nil {
 		return fail(fmt.Errorf("stat ledger: %w", err))
 	}
-	out, done, err := openEvalAgentResume(opt, model, ledgerInfo)
+	ledgerFiles := []os.FileInfo{ledgerInfo}
+	if opt.embedLedger != "" {
+		info, err := os.Stat(opt.embedLedger)
+		if err != nil {
+			return fail(fmt.Errorf("stat embedding ledger: %w", err))
+		}
+		ledgerFiles = append(ledgerFiles, info)
+	}
+	out, done, err := openEvalAgentResume(opt, model, ledgerFiles...)
 	if err != nil {
 		return fail(fmt.Errorf("resume answers: %w", err))
 	}
@@ -274,6 +351,25 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		}
 	}
 	defer out.Close()
+	var embeddingTransport http.RoundTripper
+	safety := opt.stopFile != "" || opt.embedLedger != ""
+	if safety {
+		outInfo, err := out.Stat()
+		if err != nil {
+			return fail(err)
+		}
+		t, err := llmusage.OpenEmbeddingTransport(ctx, opt.embedLedger, opt.embedCap, opt.embedPrice, opt.runID, opt.stopFile != "", outInfo, ledgerInfo)
+		if err != nil {
+			return fail(err)
+		}
+		defer t.Close()
+		embeddingTransport = t
+		ctx = search.WithEvalQueryEmbeddingJoin(context.WithValue(ctx, evalEmbeddingTelemetryKey{}, true))
+		// An output or ledger alias can have created the marker path.
+		if code := llmusage.CheckEvalStopFile(opt.stopFile, "gkg eval-agent", stderr); code != 0 {
+			return code
+		}
+	}
 	pending := questions[:0]
 	for _, q := range questions {
 		if len(q.turns) != 0 {
@@ -289,7 +385,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		}
 		pending = append(pending, q)
 	}
-	ledger, err := llmusage.Open(llmusage.Run{
+	ledger, err := llmusage.OpenContext(ctx, llmusage.Run{
 		Path: opt.ledger, Genesis: opt.genesis, Provider: opt.providerArm, Model: model, RunID: opt.runID,
 		Family: opt.family, Manifest: opt.manifest, AllotmentUSD: opt.allotment,
 	})
@@ -302,7 +398,7 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		if err := out.Sync(); err != nil {
 			return fail(fmt.Errorf("sync answers: %w", err))
 		}
-		if err := ledger.Complete(); err != nil {
+		if err := ledger.CompleteContext(ctx); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -310,35 +406,43 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 	if len(pending) == 0 {
 		return complete()
 	}
-	// Open and read the frozen graph using the normal agent tools. Building
-	// the ingestion pipeline would also record an embedding-space marker.
-	st, err := graph.Open(ctx, cfg)
-	if err != nil {
-		return fail(err)
-	}
-	defer st.Close(context.Background())
 	var emb search.QueryEmbedder
 	if cfg.Embedder.Enabled {
-		emb, err = embedderFromConfig(cfg)
+		provider, err := embed.FromConfigWithQueryTransport(cfg, embeddingTransport)
 		if err != nil {
 			return fail(err)
 		}
+		emb = provider
+		if embeddingTransport != nil {
+			emb = evalAgentEmbedder{provider}
+		}
 	}
-	if _, err := prepareChunkVectors(ctx, st, cfg, emb, nil, opt.legs["chunk_dense"], nil); err != nil {
+	st, closeGraph, err := openGraph(ctx, emb)
+	if err != nil {
 		return fail(err)
 	}
+	defer closeGraph()
 	transport, err := llmusage.NewTransport(ledger, host, llmusage.AskIDKey)
 	if err != nil {
 		return fail(err)
 	}
 	defer transport.CloseIdleConnections()
-	vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
-	options = append(options, agent.WithEvalTransport(transport, ledger.Check), agent.WithEvalVocabulary(vocab))
+	if opt.stopFile != "" {
+		transport.StopOnRateLimit()
+	}
+	options = append(options, agent.WithEvalTransport(transport, ledger.Check))
+	if st != nil {
+		vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
+		options = append(options, agent.WithEvalVocabulary(vocab))
+	}
 	newServer := func() *agent.Server { return agent.NewEvalServer(cfg, st, emb, options...) }
 	var plain *agent.Server
 	enc := json.NewEncoder(out)
 	for _, q := range pending {
 		if err := ledger.Check(); err != nil {
+			if evalAgentInterrupted(err, safety) {
+				return fail(err)
+			}
 			return report(err, 4)
 		}
 		if err := ctx.Err(); err != nil {
@@ -373,7 +477,10 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 			appendRow := func(row evalAgentStructuredAnswer) error {
 				return appendEvalAgentAttempt(out, enc, row, nil)
 			}
-			if err := runEvalAgentChain(ctx, server.ResponsesHandler(), transport, q, metadata, opt.historyProfile, check, appendRow); err != nil {
+			if err := runEvalAgentChain(ctx, server.ResponsesHandler(), transport, q, metadata, opt.historyProfile, check, appendRow, safety); err != nil {
+				if stopped := ledger.Check(); evalAgentInterrupted(stopped, safety) {
+					return fail(stopped)
+				}
 				return report(err, stopCode)
 			}
 			continue
@@ -381,11 +488,21 @@ func runEvalAgentRun(ctx context.Context, opt evalAgentOptions, cfg config.Confi
 		var row any
 		var answerErr error
 		var stopAfterAppend bool
+		var finished bool
 		if structured {
 			answer, err := evalAgentAnswerRow(ctx, server.ResponsesHandler(), transport, q, metadata)
 			row, answerErr = answer, err
+			finished = answer.ErrorClass == ""
 		} else {
-			row, stopAfterAppend = evalAgentAskRow(ctx, server, transport, q, metadata)
+			answer, permanent := evalAgentAskRow(ctx, server, transport, q, metadata)
+			row, stopAfterAppend = answer, permanent
+			finished = answer.ErrorClass == nil
+		}
+		if err := ledger.Check(); evalAgentInterrupted(err, safety) {
+			return fail(err)
+		}
+		if err := ctx.Err(); !finished && evalAgentInterrupted(err, safety) {
+			return fail(err)
 		}
 		stopCode := 2
 		if err := appendEvalAgentAttempt(out, enc, row, func() error {
@@ -429,6 +546,7 @@ func withEvalAgentRequest(ctx context.Context, id string, observation *agent.Eva
 
 func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentAnswer, bool) {
 	row := evalAgentAnswer{evalAgentMetadata: metadata}
+	ctx, stats := withEvalEmbeddingStats(ctx)
 	started := time.Now()
 	var observation agent.EvalObservation
 	var response agent.AskResponse
@@ -444,6 +562,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 		askCtx := withEvalAgentRequest(ctx, q.id, &observation)
 		response, askErr = server.Ask(askCtx, q.ask)
 	}
+	row.evalEmbeddingCounts = stats.counts()
 	row.LatencyMS = time.Since(started).Milliseconds()
 	row.Calls = transport.TakeCalls(q.id)
 	row.Evidence = observation.Evidence
@@ -465,6 +584,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *llmusage.Transport, q evalAgentQuestion, metadata evalAgentMetadata) (evalAgentStructuredAnswer, error) {
 	started := time.Now()
 	var observation agent.EvalObservation
+	ctx, stats := withEvalEmbeddingStats(ctx)
 	ctx = withEvalAgentRequest(ctx, q.id, &observation)
 	row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
 		VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{}}
@@ -476,6 +596,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 	req.Header.Set("Content-Type", "application/json")
 	w := evalAgentAnswerWriter{header: make(http.Header), status: http.StatusOK}
 	handler.ServeHTTP(&w, req)
+	row.evalEmbeddingCounts = stats.counts()
 	if transport != nil {
 		row.Calls = transport.TakeCalls(q.id)
 	}
@@ -690,7 +811,7 @@ func evalResponsesPayload(raw []byte) ([]byte, error) {
 	return append(payload, '}'), nil
 }
 
-func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileInfo) (*os.File, map[string]*evalgate.ChainRecord, error) {
+func openEvalAgentResume(opt evalAgentOptions, model string, ledgerFiles ...os.FileInfo) (*os.File, map[string]*evalgate.ChainRecord, error) {
 	f, err := os.OpenFile(opt.out, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -704,9 +825,11 @@ func openEvalAgentResume(opt evalAgentOptions, model string, ledgerInfo os.FileI
 		return nil, nil, fmt.Errorf("stat answers: %w", err)
 	}
 	// Locking an output that aliases the ledger would deadlock on ledger open.
-	if os.SameFile(outInfo, ledgerInfo) {
-		_ = f.Close()
-		return nil, nil, errors.New("answer output and ledger must be different files")
+	for _, ledgerInfo := range ledgerFiles {
+		if os.SameFile(outInfo, ledgerInfo) {
+			_ = f.Close()
+			return nil, nil, errors.New("answer output and ledger must be different files")
+		}
 	}
 	if err := llmusage.LockOutput(f); err != nil {
 		_ = f.Close()

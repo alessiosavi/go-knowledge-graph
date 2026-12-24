@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -311,11 +310,7 @@ func createEvalOutput(path string) (*os.File, error) {
 	}
 	err = llmusage.LockOutput(f)
 	if err == nil {
-		var dir *os.File
-		dir, err = os.Open(filepath.Dir(path))
-		if err == nil {
-			err = errors.Join(dir.Sync(), dir.Close())
-		}
+		err = llmusage.SyncParentDir(path)
 	}
 	if err != nil {
 		_ = f.Close()

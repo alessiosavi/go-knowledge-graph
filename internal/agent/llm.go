@@ -371,6 +371,11 @@ func (c *client) prepareStream(ctx context.Context) (context.Context, error) {
 }
 
 func (c *client) authorize(req *http.Request) (func(string) string, error) {
+	if c.attemptGate != nil {
+		if err := c.attemptGate(); err != nil {
+			return nil, err
+		}
+	}
 	if c.tokens == nil {
 		if c.apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+c.apiKey)

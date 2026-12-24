@@ -141,7 +141,7 @@ func TestEvalAgentChainedRowsScore(t *testing.T) {
 					io.WriteString(w, reply)
 				})
 				err := runEvalAgentChain(t.Context(), handler, nil, selected[0], metadata, evalgate.HistoryCommerce,
-					func() error { return nil }, func(row evalAgentStructuredAnswer) error { return encoder.Encode(row) })
+					func() error { return nil }, func(row evalAgentStructuredAnswer) error { return encoder.Encode(row) }, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -317,7 +317,7 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 						}
 						after(row)
 						return nil
-					})
+					}, false)
 				}
 				if resume {
 					ctx, cancel := context.WithCancel(t.Context())
@@ -424,7 +424,7 @@ func TestEvalAgentFailedChainStopsSending(t *testing.T) {
 				func(row evalAgentStructuredAnswer) error {
 					rows = append(rows, row)
 					return nil
-				})
+				}, false)
 			if err != nil || requests != 2 || len(rows) != 4 {
 				t.Fatalf("requests=%d rows=%d err=%v", requests, len(rows), err)
 			}

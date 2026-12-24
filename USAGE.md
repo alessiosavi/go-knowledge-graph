@@ -2290,6 +2290,32 @@ attempts and are skipped on resume. Exit `0` means all selected attempts are
 recorded. Exit `2` means a refusal or a permanent failure. Exit `4` means the
 ledger stopped the run. A stop before the next request leaves that ID pending.
 
+For paid runs, pass `--stop-file PATH` to stop at the first provider rate limit
+from the model or query embeddings, including limits reported inside JSON or
+streamed replies. Exit `5` means the run hit a rate limit or the stop file
+already exists. The marker records the affected question, provider call type
+and any `Retry-After` value. After reviewing the marker and waiting for the
+provider to recover, remove it and rerun with the original arguments. Finished
+rows are kept and the interrupted question or turn is retried. Set a model
+output token limit at or below the LLM ledger's `output_ceiling_tokens`.
+
+Pass `--embed-ledger PATH`, `--embed-cap USD` and `--embed-price USD` together
+to meter query embeddings. Start with an existing empty file with mode
+`0600`, then reuse it across runs that share the cap. The price is in USD per
+million estimated tokens, using one token per UTF-8 byte as the upper bound.
+Each query reserves its cost before sending and records the result afterward.
+Earlier reservations, including unsettled ones, count against the cumulative
+cap. Exceeding the cap exits `4`. A missing or damaged embedding ledger exits
+`2`. Either safeguard adds `embed_calls` and `embed_errors` to answer rows.
+
+```sh
+gkg eval-agent --questions A.jsonl --out answers-paid.jsonl \
+  --arm DS --manifest "$MANIFEST_SHA" --ledger ledger-DS.jsonl \
+  --ledger-genesis "$LEDGER_GENESIS_SHA" --run-id fixture-paid --allotment 2.5 \
+  --stop-file eval-stop.json --embed-ledger query-embeddings.jsonl \
+  --embed-cap 0.25 --embed-price 0.10
+```
+
 `--route responses` runs the production structured handler
 (`POST /v1/agent/responses`) in process. It requires both
 `GKG_AGENT_ENABLED` and `GKG_AGENT_ANSWER_ENABLED` and a `--snapshot` ID.

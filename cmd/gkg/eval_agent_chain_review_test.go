@@ -37,7 +37,7 @@ func TestReviewInterruptedChainRetainsRetryablePrefix(t *testing.T) {
 		io.WriteString(w, `{"contract":"gkg-answer/2","status":"completed","output_text":"Earlier cleaned reply"}`)
 	})
 	err := runEvalAgentChain(ctx, handler, nil, q, evalAgentMetadata{}, evalgate.HistoryWebUI, ctx.Err,
-		func(row evalAgentStructuredAnswer) error { records = append(records, row); return nil })
+		func(row evalAgentStructuredAnswer) error { records = append(records, row); return nil }, false)
 	if !errors.Is(err, context.Canceled) || requests != 2 {
 		t.Fatalf("requests=%d err=%v", requests, err)
 	}
@@ -65,7 +65,7 @@ func TestReviewInterruptedChainRetainsRetryablePrefix(t *testing.T) {
 		func(row evalAgentStructuredAnswer) error {
 			resumed = append(resumed, row.ID)
 			return nil
-		})
+		}, false)
 	if err != nil || strings.Join(resumed, ",") != "chain#t2,chain#t3" {
 		t.Fatalf("restart rows=%v error=%v", resumed, err)
 	}
@@ -242,7 +242,7 @@ func TestReviewChainResumeRejectsOutputFromAnotherRunID(t *testing.T) {
 			t.Fatalf("first run returned %s for %s", row.ErrorClass, row.ID)
 		}
 		return appendEvalAgentAttempt(out, enc, row, nil)
-	})
+	}, false)
 	closeErr := out.Close()
 	if err != nil || closeErr != nil {
 		t.Fatalf("first output: %v %v", err, closeErr)
@@ -303,7 +303,7 @@ func TestReviewWebUIChainReplaysUsableIncompleteReply(t *testing.T) {
 		func() error { return nil }, func(row evalAgentStructuredAnswer) error {
 			outcomes = append(outcomes, row.Status+":"+row.Reason+":"+row.ErrorClass)
 			return nil
-		})
+		}, false)
 	if err != nil || requests != 2 || replay != "Partial result." || strings.Join(outcomes, ",") != "incomplete:truncated:truncated,completed::" {
 		t.Errorf("webui requests=%d outcomes=%v replay=%q err=%v; want second request with partial reply", requests, outcomes, replay, err)
 	}
