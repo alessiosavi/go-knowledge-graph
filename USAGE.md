@@ -590,9 +590,10 @@ product tool returns an error if its required metadata exceeds the budget.
 For product questions, the agent is prompted to read the product record and
 linked passages, cite both, and say whether they agree. Agent search can return
 product hits, and product pages expose `chunk_ids` for reading passages with
-`get_chunks`. In mixed search (`kind=auto`), `GKG_AGENT_SEARCH_PRODUCTS`
-(`agent.search_products`) caps product hits (default 3, valid integers 1–20).
-Product hits can fill at most half the requested limit. With
+`get_chunks`. In mixed search (`kind=auto` or omitted), answer mode gives products
+up to half the result limit and fills the remaining slots with passages.
+Outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3,
+valid integers 1–20) caps product hits, up to half the result limit. With
 `GKG_PRODUCT_TEXT_SEARCH=on`, both agent prompt modes ask for an additional
 `kind=product` search with `limit=10` using the shopper's whole description in
 their language.
@@ -1099,6 +1100,7 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
 | `agent.ask_view` | `GKG_AGENT_ASK_VIEW` | Uses the structured run for HTTP text answers. Defaults to `false`. |
+| `agent.search_products` | `GKG_AGENT_SEARCH_PRODUCTS` | Caps product hits in mixed search outside answer mode. Defaults to 3, with valid integers 1–20 and at most half the result limit. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a
 separate cache identity for GCP auth or non-default generation settings. The
@@ -1437,10 +1439,11 @@ run without judge workers, so `overrides.judge.mode` is always `off`.
 The rest of `overrides` records the configured graph URI and server settings.
 Both blocks are excluded from the hash. The server API key and endpoint
 credentials use literal `<set>` or `<unset>` markers. The agent block records
-`search_products` and the SHA-256 of the effective system prompt, which includes
-the described-product rule when `GKG_PRODUCT_TEXT_SEARCH=on`. Hashes captured
-with an earlier release therefore differ even at default settings; recapture
-baselines with the release used for the comparison.
+`search_products` (the mixed-search cap outside answer mode) and the SHA-256 of
+the effective system prompt, which includes the described-product rule when
+`GKG_PRODUCT_TEXT_SEARCH=on`. Hashes captured with an earlier release therefore
+differ even at default settings; recapture baselines with the release used for
+the comparison.
 
 Exit codes are 0 for success, 1 for a configuration or output error, and 2
 for incorrect usage. `gkg eval-settings -h` prints usage to stdout and exits 0.

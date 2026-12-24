@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ type productSearchToolStore struct {
 	entities         []graph.EntitySearchRow
 	vectorEntities   []graph.EntitySearchRow
 	chunks           []graph.ChunkSearchRow
+	chunksInWindow   func(graph.DateWindow) []graph.ChunkSearchRow
 	vectorIDs        []string
 	entityLag        time.Duration
 	products         func(context.Context, string, string, int) ([]graph.Product, error)
@@ -109,9 +111,13 @@ func (s *productSearchToolStore) EntityTextSearchIn(_ context.Context, _ string,
 	return s.entities[:min(limit, len(s.entities))], nil
 }
 
-func (s *productSearchToolStore) ChunkTextSearchInWindow(_ context.Context, _ string, _ graph.Scope, limit int, _ graph.DateWindow) ([]graph.ChunkSearchRow, error) {
+func (s *productSearchToolStore) ChunkTextSearchInWindow(_ context.Context, _ string, _ graph.Scope, limit int, window graph.DateWindow) ([]graph.ChunkSearchRow, error) {
 	s.chunkRead.Add(1)
-	return s.chunks[:min(limit, len(s.chunks))], nil
+	chunks := s.chunks
+	if s.chunksInWindow != nil {
+		chunks = s.chunksInWindow(window)
+	}
+	return chunks[:min(limit, len(chunks))], nil
 }
 
 func (s *productSearchToolStore) EntityVectorSearch(context.Context, []float64, int) ([]string, error) {
@@ -143,6 +149,148 @@ type productSearchTestEmbedder struct{}
 
 func (productSearchTestEmbedder) EmbedQuery(context.Context, string) ([]float64, error) {
 	return []float64{1}, nil
+}
+
+func mixedSearchFixture(productCount, passageCount int) *productSearchToolStore {
+	st := &productSearchToolStore{vectorIDs: []string{"entity-00", "entity-01"}}
+	for i := range 20 {
+		st.entities = append(st.entities, graph.EntitySearchRow{
+			ID: fmt.Sprintf("entity-%02d", i), Name: "Reading lamp", Domain: answerTestDomain,
+		})
+	}
+	for i := range passageCount {
+		st.chunks = append(st.chunks, graph.ChunkSearchRow{
+			ID: fmt.Sprintf("passage-%02d", i), Text: fmt.Sprintf("Reading lamp passage %d.", i), Domain: answerTestDomain,
+		})
+	}
+	st.products = func(_ context.Context, _, _ string, limit int) ([]graph.Product, error) {
+		products := make([]graph.Product, min(limit, productCount))
+		for i := range products {
+			id := fmt.Sprintf("product-%02d", i)
+			products[i] = graph.Product{ID: id, Domain: answerTestDomain, Store: "shop.example", ProductID: "shop.example:" + id, Title: "Reading lamp"}
+		}
+		return products, nil
+	}
+	return st
+}
+
+func searchHitKinds(hits []searchHitOut) []string {
+	kinds := make([]string, len(hits))
+	for i, hit := range hits {
+		kinds[i] = hit.Kind
+	}
+	return kinds
+}
+
+func TestLegacyMixedSearchKeepsProductSlotsAndEntities(t *testing.T) {
+	const key = "GKG_AGENT_SEARCH_PRODUCTS"
+	t.Setenv("GKG_PRODUCT_TEXT_SEARCH", "off")
+	for _, tc := range []struct {
+		name, value  string
+		wantProducts int
+	}{
+		{"unset", "", 3},
+		{"configured", "5", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(key, tc.value)
+			if tc.value == "" {
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := config.Load("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{cfg: cfg, store: mixedSearchFixture(12, 30), emb: productSearchTestEmbedder{}}
+			out, err := s.toolSearch(withDomain(t.Context(), answerTestDomain), json.RawMessage(`{"query":"reading lamp","kind":"auto","limit":20}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kinds := searchHitKinds(out.(searchOut).Hits)
+			if len(kinds) != 20 || !slices.Equal(kinds[:tc.wantProducts], slices.Repeat([]string{"product"}, tc.wantProducts)) ||
+				slices.Contains(kinds[tc.wantProducts:], "product") || !slices.Contains(kinds, "entity") || !slices.Contains(kinds, "chunk") {
+				t.Fatalf("hit kinds = %v, want %d products followed by passages and entities in 20 slots", kinds, tc.wantProducts)
+			}
+		})
+	}
+}
+
+func TestAnswerMixedSearchMeaningFillsProductSlots(t *testing.T) {
+	t.Setenv("GKG_PRODUCT_TEXT_SEARCH", "on")
+	t.Setenv("GKG_AGENT_SEARCH_PRODUCTS", "5")
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := mixedSearchFixture(2, 30)
+	st.texts = func(ctx context.Context, _ []float64, domain string, limit int, exclude []string) (graph.ProductTextSearchResult, error) {
+		if domain != answerTestDomain || limit != 8 || !slices.Equal(exclude, []string{"product-00", "product-01"}) {
+			t.Errorf("meaning lookup: domain=%q limit=%d exclude=%v", domain, limit, exclude)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > cfg.ProductText.AutoBudget() {
+			t.Error("meaning lookup must use the mixed search budget")
+		}
+		hits := make([]graph.ProductTextHit, limit)
+		for i := range hits {
+			hits[i] = meaningSearchHit(fmt.Sprintf("meaning-%02d", i), "Adjustable angle")
+			hits[i].Domain = answerTestDomain
+		}
+		return graph.ProductTextSearchResult{Hits: hits}, nil
+	}
+	s := &Server{cfg: cfg, store: st, emb: &meaningSearchEmbedder{}}
+	ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+	out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","kind":"auto","limit":20}`)
+	if out.ProductsError != "" || out.MeaningError != "" || len(out.Hits) != 20 {
+		t.Fatalf("want 20 hits and no errors, got %+v", out)
+	}
+	for i, hit := range out.Hits {
+		kind, match := "chunk", ""
+		switch {
+		case i < 2:
+			kind, match = "product", "title"
+		case i < 10:
+			kind, match = "product", "meaning"
+		}
+		if hit.Kind != kind || hit.Match != match {
+			t.Errorf("hit %d = %s/%s, want %s/%s", i, hit.Kind, hit.Match, kind, match)
+		}
+	}
+}
+
+func TestAnswerMixedSearchDateWindow(t *testing.T) {
+	const since, until = "2024-01-01", "2025-01-01"
+	wantWindow, err := graph.ParseDateWindow(since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := mixedSearchFixture(2, 3)
+	st.chunksInWindow = func(window graph.DateWindow) []graph.ChunkSearchRow {
+		if window == (graph.DateWindow{}) {
+			return st.chunks
+		}
+		if window != wantWindow {
+			t.Errorf("unexpected date window %+v", window)
+		}
+		return st.chunks[1:2]
+	}
+	s := &Server{store: st}
+	ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+	search := func(bounds string) []searchHitOut {
+		t.Helper()
+		result, err := s.toolSearch(ctx, json.RawMessage(`{"query":"reading lamp"`+bounds+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.(searchOut).Hits
+	}
+	all := search("")
+	filtered := search(fmt.Sprintf(`,"since":%q,"until":%q`, since, until))
+	if len(all) != 5 || len(filtered) != 3 || !reflect.DeepEqual(filtered[:2], all[:2]) || filtered[2].ID != "passage-01" {
+		t.Fatalf("unfiltered kinds=%v, filtered kinds=%v, want the same two products and only passage-01 after date filtering",
+			searchHitKinds(all), searchHitKinds(filtered))
+	}
 }
 
 func TestAgentSearchProductPlacement(t *testing.T) {

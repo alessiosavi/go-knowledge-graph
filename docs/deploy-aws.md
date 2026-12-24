@@ -106,9 +106,10 @@ integer division. With conversion enabled, the effective budget must be at
 least 1 second and at least 5 seconds below the sync wait. An HTTP timeout of
 1800 seconds derives a 1780-second sync wait and a 1602-second document budget.
 
-`GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in
-mixed agent searches (default 3, valid integers 1–20, at most half the requested
-limit). The agent's whole-description search rule requires
+`GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in mixed
+searches outside answer mode (default 3, valid integers 1–20, at most half the
+result limit). In answer mode, products get up to half and passages fill the
+rest. The agent's whole-description search rule requires
 `GKG_PRODUCT_TEXT_SEARCH=on` in the serving process. `make box-env` does not
 copy `GKG_PRODUCT_TEXT_*`: on a box that uses product value search, set them in
 `box.secrets.env` again after each run and before the upload.

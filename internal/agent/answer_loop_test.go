@@ -264,6 +264,43 @@ func TestAskListDocumentsOmitsOmissionCount(t *testing.T) {
 	}
 }
 
+func TestAnswerMixedSearchProductAndPassageSlots(t *testing.T) {
+	for _, tc := range []struct {
+		name, args         string
+		products, passages int
+		productError       bool
+		wantProducts       int
+		wantPassages       int
+	}{
+		{"auto", `{"query":"reading lamp","kind":"auto","limit":20}`, 12, 30, false, 10, 10},
+		{"omitted kind and limit", `{"query":"reading lamp"}`, 12, 30, false, 10, 10},
+		{"fewer products", `{"query":"reading lamp"}`, 4, 30, false, 4, 16},
+		{"no products", `{"query":"reading lamp"}`, 0, 30, false, 0, 20},
+		{"no passages", `{"query":"reading lamp"}`, 12, 0, false, 10, 0},
+		{"product search unavailable", `{"query":"reading lamp"}`, 12, 30, true, 0, 20},
+		{"limit one", `{"query":"reading lamp","limit":1}`, 12, 30, false, 0, 1},
+		{"explicit product", `{"query":"reading lamp","kind":"product"}`, 12, 30, false, 12, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := mixedSearchFixture(tc.products, tc.passages)
+			wantError := ""
+			if tc.productError {
+				st.products = func(context.Context, string, string, int) ([]graph.Product, error) {
+					return nil, errors.New("test failure")
+				}
+				wantError = "index_unavailable"
+			}
+			s, stub := newAnswerTestServer(t, st, 2, toolCallReply("search", "search", tc.args), contentReply("Reading lamp."))
+			runTestAnswer(t, s, stub, nil)
+			out := decodeAnswerToolResult[searchOut](t, answerToolResults(t, stub, 1)["search"])
+			wantKinds := slices.Concat(slices.Repeat([]string{"product"}, tc.wantProducts), slices.Repeat([]string{"chunk"}, tc.wantPassages))
+			if kinds := searchHitKinds(out.Hits); !slices.Equal(kinds, wantKinds) || out.ProductsError != wantError {
+				t.Fatalf("hit kinds = %v, products_error = %q, want %v and %q", kinds, out.ProductsError, wantKinds, wantError)
+			}
+		})
+	}
+}
+
 func TestAnswerEntitySearchFitted(t *testing.T) { testAnswerSearchFitted(t, "entity") }
 func TestAnswerChunkSearchFitted(t *testing.T)  { testAnswerSearchFitted(t, "chunk") }
 

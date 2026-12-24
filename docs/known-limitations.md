@@ -325,10 +325,11 @@ reported total counts the available associations when either status is set.
   The agent's `search` tool also fits `auto` and `product` results before
   recording evidence and reports the number of hits dropped for the budget in
   `hits_omitted`.
-- Mixed searches (`kind=auto`) cap product hits at `GKG_AGENT_SEARCH_PRODUCTS`
-  (`agent.search_products`, default 3, valid integers 1–20) and at half the
-  requested limit. The prompt rule to search with the shopper's whole
-  description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.
+- In answer mode, mixed searches give products up to half the result limit
+  and fill the remaining slots with passages. Outside answer mode,
+  `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3, valid integers
+  1–20) caps product hits, up to half the result limit. The prompt rule to search
+  with the shopper's whole description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.
 - Structured answers share a card limit across products and alternatives.
   `GKG_AGENT_ANSWER_MAX_PRODUCTS` (`agent.answer_max_products`, default 10,
   valid integers 1–10) sets that limit, and the request's `max_products`
