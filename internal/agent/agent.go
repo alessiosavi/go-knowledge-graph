@@ -388,8 +388,13 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 			break
 		}
 		if err != nil {
-			if answer == nil && toolsUnsupported(err) {
-				return s.askWithPlan(ctx, ask, events, plain)
+			if toolsUnsupported(err) {
+				if answer == nil {
+					return s.askWithPlan(ctx, ask, events, plain)
+				}
+				if answer.view != nil {
+					return AskResponse{}, errAskViewToolsUnsupported
+				}
 			}
 			return AskResponse{}, err
 		}
@@ -681,7 +686,7 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidenc
 	}
 	answer := answerMode(ctx)
 	if answer != nil {
-		if staticAuthFailure(err) {
+		if answer.view == nil && staticAuthFailure(err) {
 			return AskResponse{}, err
 		}
 		if response := answer.responses; err != nil && response != nil &&

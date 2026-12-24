@@ -30,6 +30,8 @@ type Request struct {
 	WithDocumentTitle bool
 	WithProducts      bool
 	ProductsLimit     *int
+	// WithDisplayTitles adds document titles after fitting the model result.
+	WithDisplayTitles bool
 	// ProductStores limits links to these stores and products in Scope.Root.
 	// Nil leaves links unscoped. An empty list or root yields no scoped links.
 	ProductStores []string
@@ -127,6 +129,7 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 	}
 	seen, requested := map[string]bool{}, map[string]bool{}
 	var fullTexts []string
+	var displayTitles []string
 	add := func(c graph.Chunk, neighbourOf string) {
 		if !req.Scope.Contains(c.Domain) || seen[c.ID] {
 			return
@@ -136,7 +139,10 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 			ID: c.ID, DocID: c.DocID, Seq: c.Seq, Text: c.Text, NeighbourOf: neighbourOf,
 			DocumentDate: c.DocumentDate, DocumentDateSource: c.DocumentDateSource,
 		}
-		if req.WithDocumentTitle {
+		if req.WithDisplayTitles {
+			title, _ := boundText(c.DocumentTitle, graph.ChunkDocumentTitleCap)
+			displayTitles = append(displayTitles, title)
+		} else if req.WithDocumentTitle {
 			item.DocumentTitle, _ = boundText(c.DocumentTitle, graph.ChunkDocumentTitleCap)
 		}
 		item.Text, item.Truncated = BoundText(item.Text)
@@ -184,6 +190,11 @@ func Read(ctx context.Context, st Store, req Request) (Result, error) {
 			return Result{}, err
 		}
 		if len(encoded) <= ResponseBudget {
+			if req.WithDisplayTitles {
+				for i := range result.Chunks {
+					result.Chunks[i].DocumentTitle = displayTitles[i]
+				}
+			}
 			return result, nil
 		}
 		if len(result.Chunks) == 0 {

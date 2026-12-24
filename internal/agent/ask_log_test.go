@@ -81,6 +81,10 @@ func wantAskID(t *testing.T, rr *httptest.ResponseRecorder, logs string) string 
 }
 
 func TestAgentAskLogHTTPJourneys(t *testing.T) {
+	forAskViews(t, testAgentAskLogHTTPJourneys)
+}
+
+func testAgentAskLogHTTPJourneys(t *testing.T, view bool) {
 	for _, route := range []string{"ask", "ask_stream", "answer"} {
 		t.Run(route, func(t *testing.T) {
 			logs := captureAskLogs(t)
@@ -94,6 +98,7 @@ func TestAgentAskLogHTTPJourneys(t *testing.T) {
 			}
 			store := &answerHTTPStore{answerTestStore: &answerTestStore{}}
 			s, stub := newAnswerHTTPServer(t, store, 2, replies...)
+			s.cfg.Agent.AskView = view
 			path, h := "/v1/agent/ask", s.AskHandler()
 			if route == "ask_stream" {
 				s.cfg.Agent.Stream = true
@@ -636,6 +641,10 @@ func TestAgentAskLogPreservesLiteralRedacted(t *testing.T) {
 }
 
 func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
+	forAskViews(t, testAgentAskLogRefusesUnexpectedFinalTools)
+}
+
+func testAgentAskLogRefusesUnexpectedFinalTools(t *testing.T, view bool) {
 	final := toolCallsReply(
 		scriptedCall{"final1", "list_features", `{"query":"one"}`},
 		scriptedCall{"final2", "search", `{"query":"two"}`},
@@ -657,8 +666,15 @@ func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
 				cfg.Agent.MaxSteps = 1
 			}
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			s.store = &askLogStore{}
 			rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)
+			if view && path == "plan" {
+				if rr.Code != 502 || !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+					t.Fatalf("tool rejection HTTP %d: %s", rr.Code, rr.Body)
+				}
+				return
+			}
 			var response AskResponse
 			if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 				t.Fatal(err)
@@ -691,6 +707,10 @@ func TestAgentAskLogRefusesUnexpectedFinalTools(t *testing.T) {
 }
 
 func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
+	forAskViews(t, testAgentAskLogStreamLengthOutcome)
+}
+
+func testAgentAskLogStreamLengthOutcome(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	const partial = "The partial answer."
 	stub := newLLMStub(t).withStream(sseContent(partial), sseFinish("length"),
@@ -698,6 +718,7 @@ func TestAgentAskLogStreamLengthOutcome(t *testing.T) {
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	rr := postStream(t, s.StreamHandler(), "Find lamps.")
 	events := parseSSE(t, rr.Body.String())
 	if rr.Code != 200 || len(events) != 3 || events[0].name != "status" || events[1].name != "delta" || events[2].name != "done" {
@@ -745,6 +766,10 @@ func TestAgentAskLogAnswerOversizeResult(t *testing.T) {
 }
 
 func TestAgentAskLogFinalOutcomes(t *testing.T) {
+	forAskViews(t, testAgentAskLogFinalOutcomes)
+}
+
+func testAgentAskLogFinalOutcomes(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		outcome, raw string
 		reply        stubResponse
@@ -764,6 +789,7 @@ func TestAgentAskLogFinalOutcomes(t *testing.T) {
 			cfg := enabledCfg(stub.srv.URL)
 			cfg.Agent.MaxSteps = 1
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			s.llm.backoff = nil
 			rr := postAsk(t, s.AskHandler(), `{"question":"Find lamps."}`)
 			records := logRecords(t, logs.String(), "agent ask")
@@ -771,6 +797,9 @@ func TestAgentAskLogFinalOutcomes(t *testing.T) {
 				t.Fatalf("status = %d, ask lines = %d", rr.Code, len(records))
 			}
 			wantLogFields(t, records[0], map[string]any{"outcome": tc.outcome, "answer": tc.raw})
+			if tc.outcome != "truncated" && !strings.Contains(rr.Body.String(), NoAnswerText) {
+				t.Error("empty or failed turns must use the text answer fallback")
+			}
 		})
 	}
 }

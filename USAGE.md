@@ -621,6 +621,14 @@ projection removes recognized internal citation IDs and markers from prose.
 Caller-requested formats such as JSON or code are best effort. Use
 `POST /v1/agent/responses` for structured output.
 
+Set `GKG_AGENT_ASK_VIEW=true` to use the structured run for HTTP text
+answers and both event-stream routes. The first cited passage from each
+document adds its source as `[Title]`. Titles are omitted in JSON, in code,
+in single-word replies, and when the title is unknown. Tool results follow
+the structured run's size limits. A provider that rejects tool calls
+produces HTTP 502 for JSON or an `error` event after streaming starts.
+Text asks do not store conversations or accept `context`.
+
 JSON and streaming asks accept optional `instructions` and
 `instructions_mode` (`append` by default, or `replace`). The instruction limit
 is 32 KiB of UTF-8 or one quarter of the server's context budget, whichever is
@@ -1083,6 +1091,7 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.max_tokens`, `agent.max_tokens` | `GKG_JUDGE_MAX_TOKENS`, `GKG_AGENT_MAX_TOKENS` | Omitted by default. The agent limit applies to each provider turn. |
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
+| `agent.ask_view` | `GKG_AGENT_ASK_VIEW` | Uses the structured run for HTTP text answers. Defaults to `false`. |
 | `agent.answer_named_products` | `GKG_AGENT_ANSWER_NAMED_PRODUCTS` | Adds title-prefix catalogue candidates to structured answers. Defaults to `false`. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a

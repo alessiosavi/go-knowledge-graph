@@ -139,7 +139,7 @@ func (s *Server) streamHandler(route string, negotiated bool) http.Handler {
 					return ctx.Err()
 				}
 			}
-			resp, err := s.runWithEvents(ctx, req, askEvents{tool: emit, stream: true})
+			resp, err := s.runAsk(ctx, req, askEvents{tool: emit, stream: true})
 			select {
 			case done <- askResult{resp: resp, err: err}:
 				// The handler owns the terminal log after receiving the result.

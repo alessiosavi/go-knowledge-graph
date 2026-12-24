@@ -61,6 +61,10 @@ func postStream(t *testing.T, h http.Handler, question string) *httptest.Respons
 // handler: the opening status, an executed tool, one final answer delta,
 // and the authoritative done payload.
 func TestStreamHandlerFramingAndDone(t *testing.T) {
+	forAskViews(t, testStreamHandlerFramingAndDone)
+}
+
+func testStreamHandlerFramingAndDone(t *testing.T, view bool) {
 	fx := newAgentFixture(t)
 	stub := newLLMStub(t)
 	stub.withStream(
@@ -69,7 +73,7 @@ func TestStreamHandlerFramingAndDone(t *testing.T) {
 		sseDone,
 	)
 	stub.withStream(sseContent("done "), sseContent("answer"), sseFinish("stop"), sseDone)
-	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.Stream = true })
+	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.Stream, cfg.Agent.AskView = true, view })
 
 	rr := postStream(t, s.StreamHandler(), "who is Ada "+fx.token+"?")
 	if rr.Code != http.StatusOK {
@@ -144,7 +148,12 @@ func TestStreamHandlerFramingAndDone(t *testing.T) {
 }
 
 func TestStreamHandlerDisabled(t *testing.T) {
+	forAskViews(t, testStreamHandlerDisabled)
+}
+
+func testStreamHandlerDisabled(t *testing.T, view bool) {
 	s := NewServer(config.Config{}, nil, nil)
+	s.cfg.Agent.AskView = view
 	rr := postStream(t, s.StreamHandler(), "anything")
 	if rr.Code != http.StatusNotImplemented {
 		t.Fatalf("code = %d, want 501", rr.Code)
@@ -161,7 +170,12 @@ func TestStreamHandlerDisabled(t *testing.T) {
 }
 
 func TestStreamHandlerInvalidQuestion(t *testing.T) {
+	forAskViews(t, testStreamHandlerInvalidQuestion)
+}
+
+func testStreamHandlerInvalidQuestion(t *testing.T, view bool) {
 	s := NewServer(enabledCfg("http://127.0.0.1:1"), nil, nil)
+	s.cfg.Agent.AskView = view
 	rr := doReq(t, s.StreamHandler(), http.MethodPost, "/v1/agent/ask/stream", `{}`, map[string]string{"Content-Type": "application/json"})
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", rr.Code)
@@ -175,6 +189,10 @@ func TestStreamHandlerInvalidQuestion(t *testing.T) {
 }
 
 func TestStreamHandlerTimeout(t *testing.T) {
+	forAskViews(t, testStreamHandlerTimeout)
+}
+
+func testStreamHandlerTimeout(t *testing.T, view bool) {
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -187,6 +205,7 @@ func TestStreamHandlerTimeout(t *testing.T) {
 	cfg.Agent.TimeoutS = 1
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
 	start := time.Now()
@@ -211,10 +230,15 @@ func TestStreamHandlerTimeout(t *testing.T) {
 }
 
 func TestStreamHandlerProviderError(t *testing.T) {
+	forAskViews(t, testStreamHandlerProviderError)
+}
+
+func testStreamHandlerProviderError(t *testing.T, view bool) {
 	stub := newLLMStub(t).withStreamStatus(http.StatusInternalServerError, `{"error":{"message":"boom"}}`)
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
 	rr := postStream(t, s.StreamHandler(), "anything")
@@ -232,6 +256,10 @@ func TestStreamHandlerProviderError(t *testing.T) {
 }
 
 func TestStreamHandlerProviderErrorsRedactAPIKey(t *testing.T) {
+	forAskViews(t, testStreamHandlerProviderErrorsRedactAPIKey)
+}
+
+func testStreamHandlerProviderErrorsRedactAPIKey(t *testing.T, view bool) {
 	const keyPrefix = "fake-stream-key"
 	const key = keyPrefix + "<suffix>"
 	const escapedKey = keyPrefix + `\u003csuffix\u003e`
@@ -263,6 +291,7 @@ func TestStreamHandlerProviderErrorsRedactAPIKey(t *testing.T) {
 			cfg.Agent.APIKey = key
 			cfg.Agent.Stream = true
 			s := NewServer(cfg, nil, nil)
+			s.cfg.Agent.AskView = view
 			s.llm.backoff = nil
 			s.llm.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 				if tc.body == nil {
@@ -294,6 +323,10 @@ func TestStreamHandlerProviderErrorsRedactAPIKey(t *testing.T) {
 }
 
 func TestStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T) {
+	forAskViews(t, testStreamHandlerRedactsJSONNormalizedAPIKey)
+}
+
+func testStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T, view bool) {
 	const key = "fixture-prefix\xff\xfefixture-suffix"
 	encoded, err := json.Marshal(map[string]string{"error": "denied " + key})
 	if err != nil {
@@ -303,6 +336,7 @@ func TestStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T) {
 	cfg.Agent.APIKey = key
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Header.Get("Authorization") != "Bearer "+key {
 			t.Error("request did not carry the fixture API key")
@@ -328,12 +362,16 @@ func TestStreamHandlerRedactsJSONNormalizedAPIKey(t *testing.T) {
 }
 
 func TestStreamHandlerStreamFlagOff(t *testing.T) {
+	forAskViews(t, testStreamHandlerStreamFlagOff)
+}
+
+func testStreamHandlerStreamFlagOff(t *testing.T, view bool) {
 	fx := newAgentFixture(t)
 	stub := newLLMStub(t,
 		toolCallReply("c1", "search", fmt.Sprintf(`{"query":%q}`, fx.token)),
 		contentReply("plain answer"),
 	)
-	s := askServer(t, fx, stub.srv.URL, nil) // cfg.Agent.Stream stays false
+	s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) { cfg.Agent.AskView = view })
 
 	rr := postStream(t, s.StreamHandler(), "q "+fx.token)
 	events := parseSSE(t, rr.Body.String())
@@ -354,6 +392,10 @@ func TestStreamHandlerStreamFlagOff(t *testing.T) {
 }
 
 func TestStreamHandlerMaxTurns(t *testing.T) {
+	forAskViews(t, testStreamHandlerMaxTurns)
+}
+
+func testStreamHandlerMaxTurns(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name         string
 		final        []string
@@ -392,6 +434,7 @@ func TestStreamHandlerMaxTurns(t *testing.T) {
 			s := askServer(t, fx, stub.srv.URL, func(cfg *config.Config) {
 				cfg.Agent.Stream = true
 				cfg.Agent.MaxSteps = 2
+				cfg.Agent.AskView = view
 			})
 
 			rr := postStream(t, s.StreamHandler(), "loop forever?")
@@ -491,6 +534,10 @@ func (w *failingStreamWriter) FlushError() error {
 }
 
 func TestStreamHandlerLiveClientWriteError(t *testing.T) {
+	forAskViews(t, testStreamHandlerLiveClientWriteError)
+}
+
+func testStreamHandlerLiveClientWriteError(t *testing.T, view bool) {
 	for _, tc := range []struct {
 		name        string
 		failWriteAt int
@@ -507,6 +554,7 @@ func TestStreamHandlerLiveClientWriteError(t *testing.T) {
 			logs := captureAskLogs(t)
 			stub := newLLMStub(t, contentReply("Finished."))
 			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+			s.cfg.Agent.AskView = view
 			w := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), failWriteAt: tc.failWriteAt, failFlushAt: tc.failFlushAt}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(`{"question":"Find lamps."}`))
 			h := obs.RequestLogger(obs.LogTo(io.Discard))(s.StreamHandler())
@@ -543,9 +591,14 @@ func (w *cancelOnDoneWriter) Write(p []byte) (int, error) {
 }
 
 func TestStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T) {
+	forAskViews(t, testStreamHandlerCanceledBeforeDoneIsNotAnswered)
+}
+
+func testStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T, view bool) {
 	logs := captureAskLogs(t)
 	stub := newLLMStub(t, contentReply("Finished."))
 	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+	s.cfg.Agent.AskView = view
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w := &cancelOnDoneWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
@@ -559,6 +612,10 @@ func TestStreamHandlerCanceledBeforeDoneIsNotAnswered(t *testing.T) {
 }
 
 func TestStreamHandlerClientCanceled(t *testing.T) {
+	forAskViews(t, testStreamHandlerClientCanceled)
+}
+
+func testStreamHandlerClientCanceled(t *testing.T, view bool) {
 	logs := make(streamAskLogSink, 2)
 	previous := slog.Default()
 	slog.SetDefault(obs.LogTo(logs))
@@ -576,6 +633,7 @@ func TestStreamHandlerClientCanceled(t *testing.T) {
 	cfg.Agent.TimeoutS = 30
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
 	front := httptest.NewServer(s.StreamHandler())
@@ -624,6 +682,10 @@ func TestStreamHandlerClientCanceled(t *testing.T) {
 }
 
 func TestStreamHandlerHeartbeat(t *testing.T) {
+	forAskViews(t, testStreamHandlerHeartbeat)
+}
+
+func testStreamHandlerHeartbeat(t *testing.T, view bool) {
 	old := streamPing
 	streamPing = 40 * time.Millisecond
 	t.Cleanup(func() { streamPing = old })
@@ -641,6 +703,7 @@ func TestStreamHandlerHeartbeat(t *testing.T) {
 	cfg.Agent.TimeoutS = 30
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	s.llm.backoff = nil
 
 	front := httptest.NewServer(s.StreamHandler())

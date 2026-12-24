@@ -118,7 +118,7 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 	if in.instructions == "" && !in.reference.hasConversation() && (c == nil || c.parent == nil) {
 		in.input = strings.TrimSpace(in.input)
 	}
-	if s.cfg.Agent.AnswerNamedProducts {
+	if s.cfg.Agent.AnswerNamedProducts && s.store != nil {
 		in.reference.catalogue, _ = s.answerNamedProductRows(ctx, in.input)
 	}
 	prompt := buildResponsePrompts(ctx, s.cfg, in)

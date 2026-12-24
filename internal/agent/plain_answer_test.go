@@ -99,10 +99,15 @@ func BenchmarkPlainAnswerProjection(b *testing.B) {
 }
 
 func TestPlainAskStreamProjectionAndLabels(t *testing.T) {
+	forAskViews(t, testPlainAskStreamProjectionAndLabels)
+}
+
+func testPlainAskStreamProjectionAndLabels(t *testing.T, view bool) {
 	cfg := enabledCfg("https://model.example")
 	cfg.Agent.Stream = true
 	cfg.Agent.MaxCallsPerStep = 1
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	turns := []string{
 		strings.Join([]string{sseContent(`{"status":"reading","tool":"get_product"}`), sseTool(0, "c1", "get_product", `{"product_id":"dentalica.com:4611686018427388053"}`), sseTool(1, "c2", "get_chunks", `{"ids":["`+plainFixtureID+`-c2"]}`), sseFinish("tool_calls"), sseDone}, ""),
 		strings.Join([]string{
@@ -175,7 +180,12 @@ func (plainChunkStore) ChunkNeighbourhood(_ context.Context, id string, _ int) (
 }
 
 func TestPlainAskChunkCitationContext(t *testing.T) {
+	forAskViews(t, testPlainAskChunkCitationContext)
+}
+
+func testPlainAskChunkCitationContext(t *testing.T, view bool) {
 	s := NewServer(enabledCfg("https://model.example"), nil, nil)
+	s.cfg.Agent.AskView = view
 	s.store = plainChunkStore{}
 	turns := []string{
 		toolCallReply("chunks", "get_chunks", `{"ids":["`+plainFixtureID+`-c0"],"with_products":false}`).body,
@@ -201,7 +211,11 @@ func TestPlainAskChunkCitationContext(t *testing.T) {
 			}
 			if len(received.Chunks) != 1 {
 				t.Errorf("provider got %d chunks, want one", len(received.Chunks))
-			} else if title := received.Chunks[0].Title; !strings.HasPrefix(title, "Manuale d’uso ") || len(title) > 512 || !utf8.ValidString(title) {
+			} else if title := received.Chunks[0].Title; view {
+				if title != "" {
+					t.Error("display title leaked to the provider")
+				}
+			} else if !strings.HasPrefix(title, "Manuale d’uso ") || len(title) > 512 || !utf8.ValidString(title) {
 				t.Errorf("provider got invalid title %q (%d bytes)", title, len(title))
 			}
 		}

@@ -19,6 +19,12 @@ type markResult struct {
 	NotReturned                    int
 	Spans                          [][2]int
 	json                           bool
+	passages                       []passageMarker
+}
+
+type passageMarker struct {
+	start   int
+	chunkID string
 }
 
 func resolveMarks(text string, seen *seenIndex, maxProducts int) markResult {
@@ -91,7 +97,12 @@ func resolveAnswerMarks(text string, seen *seenIndex, maxProducts int, responses
 		},
 	}
 	if responses {
-		result.Spans, result.json = answermarks.ScanResponse(text, resolver, cite)
+		result.Spans, result.json = answermarks.ScanResponseMarkers(text, resolver, func(start int, citation answermarks.Citation, alternative bool) {
+			if citation.ChunkID != "" {
+				result.passages = append(result.passages, passageMarker{start: start, chunkID: citation.ChunkID})
+			}
+			cite(citation, alternative)
+		})
 	} else {
 		result.Spans = answermarks.Scan(text, resolver, cite)
 	}
@@ -120,12 +131,16 @@ func (m markResult) summary(text string) string {
 }
 
 func cleanSummary(text string, spans [][2]int) string {
+	return cleanSummaryExcept(text, spans, nil)
+}
+
+func cleanSummaryExcept(text string, spans [][2]int, evidenceIDs map[string]bool) string {
 	text, gaps := cutSummarySpans(text, spans)
 	var ids [][2]int
 	for _, match := range standaloneAnswerID.FindAllStringIndex(text, -1) {
 		before, _ := utf8.DecodeLastRuneInString(text[:match[0]])
 		after, _ := utf8.DecodeRuneInString(text[match[1]:])
-		if !summaryWordRune(before) && !summaryWordRune(after) {
+		if !summaryWordRune(before) && !summaryWordRune(after) && !evidenceIDs[text[match[0]:match[1]]] {
 			ids = append(ids, [2]int{match[0], match[1]})
 		}
 	}

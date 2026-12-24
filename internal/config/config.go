@@ -248,6 +248,7 @@ type AgentConfig struct {
 	TopKEnabled         bool          `yaml:"top_k_enabled"`
 	Enabled             bool          `yaml:"enabled"`
 	AnswerEnabled       bool          `yaml:"answer_enabled"`
+	AskView             bool          `yaml:"ask_view"`
 	AnswerMaxProducts   int           `yaml:"answer_max_products"`
 	Stream              bool          `yaml:"stream"` // stream the provider response (GKG_AGENT_STREAM; default true)
 	BaseURL             string        `yaml:"base_url"`

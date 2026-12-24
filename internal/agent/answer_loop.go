@@ -59,6 +59,7 @@ type answerLoopState struct {
 	conversation *AnswerContext
 	stores       []string
 	responses    *responseRunState
+	view         *askViewRun
 }
 
 func answerMode(ctx context.Context) *answerLoopState {
@@ -70,11 +71,11 @@ func answerMode(ctx context.Context) *answerLoopState {
 func (s *Server) runAnswer(ctx context.Context, req AnswerRequest, stores []string) (answerRun, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	return s.runStructuredAnswer(ctx, req, stores, nil)
+	return s.runStructuredAnswer(ctx, req, stores, nil, nil)
 }
 
-func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState) (answerRun, error) {
-	if !graph.ValidDomain(req.Domain) {
+func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, stores []string, responses *responseRunState, view *askViewRun) (answerRun, error) {
+	if !graph.ValidDomain(req.Domain) && !(view != nil && req.Domain == "") {
 		return answerRun{}, errors.New("a valid domain is required")
 	}
 	ask, err := normalizeAskQuestion(AskRequest{Question: req.Question, Domain: req.Domain, Generation: req.Generation}, s.generationCapabilities())
@@ -85,7 +86,7 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 		ask.Question = req.Question
 	}
 	// A non-nil empty list restricts chunk links even when the domain has no stores.
-	if stores == nil {
+	if stores == nil && req.Domain != "" {
 		stores = []string{}
 	}
 	maxProducts := s.cfg.Agent.AnswerProductLimit()
@@ -97,9 +98,14 @@ func (s *Server) runStructuredAnswer(ctx context.Context, req AnswerRequest, sto
 		conversation: req.Context,
 		stores:       stores,
 		responses:    responses,
+		view:         view,
 	}
 	ctx = ensureAnswerScope(ctx, req.Domain)
-	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, askEvents{})
+	var events askEvents
+	if view != nil {
+		events = view.events
+	}
+	_, err = s.runWithEvents(context.WithValue(ctx, answerModeKey{}, state), ask, events)
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -206,7 +212,7 @@ func (s *Server) prepareAnswer(ctx context.Context, domain string, input *answer
 }
 
 func (s *Server) runPreparedAnswer(ctx context.Context, req AnswerRequest, stores []string, response *responseRunState) (answerRun, *answerFailure) {
-	run, err := s.runStructuredAnswer(ctx, req, stores, response)
+	run, err := s.runStructuredAnswer(ctx, req, stores, response, nil)
 	if failure := s.classifyAnswerRunFailure(ctx, err); failure != nil {
 		return answerRun{}, failure
 	}
@@ -215,23 +221,13 @@ func (s *Server) runPreparedAnswer(ctx context.Context, req AnswerRequest, store
 
 func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answerRun, response *responseRunState, start time.Time) (answerResult, *answerFailure) {
 	result := answerResult{scope: requestScope(ctx).Domains, context: req.Context, seen: run.Seen}
-	resolve := resolveMarks
 	var capture bool
 	if response != nil {
 		state := response.conversation
 		result.requested = responseRequestedProducts(state, req.Context)
-		resolve = resolveResponseMarks
 		capture = state != nil && state.save
 	}
-	maxProducts := run.maxProducts
-	if run.term != nil {
-		run.Seen = run.term.projectionSeen(run.Seen)
-		maxProducts = math.MaxInt
-	}
-	marks := resolve(run.Text, run.Seen, maxProducts)
-	if run.term != nil {
-		run.term.prepareMarks(&marks)
-	}
+	marks := run.resolveMarks(response != nil)
 
 	var cards graph.ProductCards
 	var docs map[string]graph.ChunkDocument
@@ -273,6 +269,19 @@ func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answer
 	answer.Trace.MS = time.Since(start).Milliseconds()
 	result.answer, result.resolved = answer, cards.Resolved
 	return result, nil
+}
+
+func (run answerRun) resolveMarks(responses bool) markResult {
+	seen, maxProducts := run.Seen, run.maxProducts
+	if run.term != nil {
+		seen = run.term.projectionSeen(seen)
+		maxProducts = math.MaxInt
+	}
+	marks := resolveAnswerMarks(run.Text, seen, maxProducts, responses)
+	if run.term != nil {
+		run.term.prepareMarks(&marks)
+	}
+	return marks
 }
 
 type cardEligibilityStore interface {

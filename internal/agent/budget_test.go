@@ -233,6 +233,10 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAnswerHTMLSuccessPaths(t *testing.T) {
+	forAskViews(t, testAnswerHTMLSuccessPaths)
+}
+
+func testAnswerHTMLSuccessPaths(t *testing.T, view bool) {
 	for _, plan := range []string{"", `{"answer":"# Title"}`, `{"tool_calls":[{"name":"unknown","arguments":{}}]}`} {
 		replies := []stubResponse{contentReply("# Title")}
 		if plan != "" {
@@ -240,7 +244,14 @@ func TestAnswerHTMLSuccessPaths(t *testing.T) {
 		}
 		stub := newLLMStub(t, replies...)
 		s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+		s.cfg.Agent.AskView = view
 		rr := postAsk(t, s.AskHandler(), `{"question":"q"}`)
+		if view && plan != "" {
+			if rr.Code != 502 || !strings.Contains(rr.Body.String(), errAskViewToolsUnsupported.Error()) {
+				t.Fatalf("tool rejection HTTP %d: %s", rr.Code, rr.Body)
+			}
+			continue
+		}
 		var payload map[string]any
 		if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
 			t.Fatal(err)
@@ -315,10 +326,15 @@ func TestContextBudgetDefault(t *testing.T) {
 }
 
 func TestAnswerHTMLStreamDone(t *testing.T) {
+	forAskViews(t, testAnswerHTMLStreamDone)
+}
+
+func testAnswerHTMLStreamDone(t *testing.T, view bool) {
 	stub := newLLMStub(t).withStream(sseContent("# Title"), sseDone)
 	cfg := enabledCfg(stub.srv.URL)
 	cfg.Agent.Stream = true
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 	rr := postStream(t, s.StreamHandler(), "q")
 	found := false
 	for _, ev := range parseSSE(t, rr.Body.String()) {

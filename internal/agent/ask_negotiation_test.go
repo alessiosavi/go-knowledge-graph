@@ -11,6 +11,10 @@ import (
 )
 
 func TestAskNegotiatedRepresentations(t *testing.T) {
+	forAskViews(t, testAskNegotiatedRepresentations)
+}
+
+func testAskNegotiatedRepresentations(t *testing.T, view bool) {
 	const jsonType = "application/json"
 	const streamType = "text/event-stream"
 	for _, tc := range []struct {
@@ -50,6 +54,7 @@ func TestAskNegotiatedRepresentations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newLLMStub(t, contentReply("plain answer"))
 			s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+			s.cfg.Agent.AskView = view
 			req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(`{"question":"Q"}`))
 			req.Header["Accept"] = tc.accept
 			rr := httptest.NewRecorder()
@@ -84,8 +89,13 @@ func TestAskNegotiatedRepresentations(t *testing.T) {
 }
 
 func TestNegotiatedAskErrorsBeforeAndAfterSSE(t *testing.T) {
+	forAskViews(t, testNegotiatedAskErrorsBeforeAndAfterSSE)
+}
+
+func testNegotiatedAskErrorsBeforeAndAfterSSE(t *testing.T, view bool) {
 	stub := newLLMStub(t, stubResponse{status: http.StatusForbidden, body: `{"error":{"message":"denied"}}`})
 	s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+	s.cfg.Agent.AskView = view
 	h := s.AskHandler()
 	header := map[string]string{"Accept": "text/event-stream"}
 	rr := doReq(t, h, http.MethodPost, "/v1/agent/ask", `{}`, header)
@@ -100,7 +110,12 @@ func TestNegotiatedAskErrorsBeforeAndAfterSSE(t *testing.T) {
 }
 
 func TestNegotiatedAskSSEWire(t *testing.T) {
+	forAskViews(t, testNegotiatedAskSSEWire)
+}
+
+func testNegotiatedAskSSEWire(t *testing.T, view bool) {
 	s, _ := newAskWireServer(t, true)
+	s.cfg.Agent.AskView = view
 	req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask", strings.NewReader(askWireQuestion))
 	req.Header.Set("Accept", "text/event-stream")
 	rr := &askStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -114,7 +129,12 @@ func TestNegotiatedAskSSEWire(t *testing.T) {
 }
 
 func TestDeprecatedStreamSuccessorHeader(t *testing.T) {
+	forAskViews(t, testDeprecatedStreamSuccessorHeader)
+}
+
+func testDeprecatedStreamSuccessorHeader(t *testing.T, view bool) {
 	s := NewServer(config.Config{}, nil, nil)
+	s.cfg.Agent.AskView = view
 	rr := postStream(t, s.StreamHandler(), "Q")
 	if rr.Code != http.StatusNotImplemented || rr.Header().Get("Deprecation") != "true" || rr.Header().Get("Link") != `</v1/agent/ask>; rel="successor-version"` {
 		t.Errorf("legacy stream response = %d, %v", rr.Code, rr.Header())

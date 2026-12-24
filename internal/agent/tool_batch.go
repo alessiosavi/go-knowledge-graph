@@ -75,8 +75,10 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 	}
 	answer := answerMode(ctx)
 	var response *responseRunState
+	var view *askViewRun
 	if answer != nil {
 		response = answer.responses
+		view = answer.view
 	}
 	log := obs.AgentAsk(ctx)
 	step := log.NextStep(s.maxSteps)
@@ -118,7 +120,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 			if concurrency == 1 && s.contextBudgetReached(*transcript) && call.Refused != obs.RefusedToolNotAllowed {
 				call.Err, call.Refused = errToolContextBudget, obs.RefusedContextBudget
 			}
-			if answer == nil {
+			if answer == nil || view != nil {
 				outcome.label = toolLabel(call.Tool, call.Arguments, call.Refused != "")
 			}
 			if emit != nil {
@@ -156,7 +158,11 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		for i := range batch {
 			outcome := &batch[i]
 			call := outcome.call
-			raw, encErr := json.Marshal(toolPayload(outcome.result, call.Err))
+			payload := toolPayload(outcome.result, call.Err)
+			if view != nil {
+				payload = modelToolResult(payload)
+			}
+			raw, encErr := json.Marshal(payload)
 			if encErr != nil {
 				raw = json.RawMessage(`{"error":"unencodable tool result"}`)
 			}
@@ -173,11 +179,18 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 					}
 				}
 			}
-			outcome.result = nil
 			item := EvidenceItem{Tool: call.Tool, Label: outcome.label, Arguments: rawOrNull([]byte(call.Arguments)), Result: raw}
 			if answer == nil {
 				transcript.evidence = append(transcript.evidence, item)
 			}
+			if view != nil {
+				var display any
+				if !call.Truncated && call.Err == nil && encErr == nil {
+					display = outcome.result
+				}
+				view.record(item, display)
+			}
+			outcome.result = nil
 			if response != nil && call.Refused == "" {
 				response.executed++
 				if response.calls != nil {

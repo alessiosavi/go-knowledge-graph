@@ -141,6 +141,11 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 	// Replay fitting and pruning have finished. The newly appended round is
 	// outside the list of removable model rounds.
 	term.recordEvidence(ctx, s, answer.Seen, round, len(applied.messages))
+	if answer.view != nil {
+		if err := answer.view.recordTerm(evidence, round, term.passages); err != nil {
+			return err
+		}
+	}
 	if outcome == vocabulary.Resolved {
 		log.InjectedIDs = evidence.EligibleIDs
 	}

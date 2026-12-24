@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,12 +35,21 @@ const (
 )
 
 func TestAskWireSnapshot(t *testing.T) {
+	forAskViews(t, testAskWireSnapshot)
+}
+
+func testAskWireSnapshot(t *testing.T, view bool) {
 	s, stub := newAskWireServer(t, false)
+	s.cfg.Agent.AskView = view
 	rr := postAsk(t, s.AskHandler(), askWireQuestion)
 	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("/ask status=%d content-type=%q, want 200 application/json\n%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body)
 	}
-	checkAskProviderGolden(t, askProviderGolden, stub)
+	if view {
+		checkAskWireStructuredProvider(t, stub)
+	} else {
+		checkAskProviderGolden(t, askProviderGolden, stub)
+	}
 	checkAskWireGolden(t, "ask.golden.json", rr.Body.Bytes())
 }
 
@@ -63,7 +73,42 @@ func checkAskProviderGolden(t *testing.T, name string, stub *llmStub) {
 	checkAskWireGolden(t, name, append(pretty.Bytes(), '\n'))
 }
 
+func checkAskWireStructuredProvider(t *testing.T, ask *llmStub) {
+	t.Helper()
+	s, response := newAskWireServer(t, false)
+	s.cfg.Agent.AnswerEnabled = true
+	rr := doReq(t, s.ResponsesHandler(), http.MethodPost, "/v1/agent/responses",
+		strings.Replace(askWireQuestion, `"question"`, `"input"`, 1), nil)
+	if rr.Code != 200 {
+		t.Fatalf("responses HTTP %d: %s", rr.Code, rr.Body)
+	}
+	ask.srv.Close()
+	response.srv.Close()
+	if len(ask.requestBodies) != 2 || len(response.requestBodies) != 2 {
+		t.Fatalf("provider turn counts: ask=%d, responses=%d", len(ask.requestBodies), len(response.requestBodies))
+	}
+	for i, raw := range ask.requestBodies {
+		// Responses uses a non-streaming provider transport.
+		var got, want map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(response.requestBodies[i], &want); err != nil {
+			t.Fatal(err)
+		}
+		delete(got, "stream")
+		delete(got, "stream_options")
+		if !maps.EqualFunc(got, want, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+			t.Errorf("provider turn %d differs from /responses", i+1)
+		}
+	}
+}
+
 func TestAskStreamWireSnapshot(t *testing.T) {
+	forAskViews(t, testAskStreamWireSnapshot)
+}
+
+func testAskStreamWireSnapshot(t *testing.T, view bool) {
 	// Keep the heartbeat beyond the ask deadline. The snapshot captures all
 	// emitted frames, and TestStreamHandlerHeartbeat covers the timed ping.
 	oldPing := streamPing
@@ -71,6 +116,8 @@ func TestAskStreamWireSnapshot(t *testing.T) {
 	t.Cleanup(func() { streamPing = oldPing })
 
 	s, stub := newAskWireServer(t, true)
+
+	s.cfg.Agent.AskView = view
 	req := httptest.NewRequest(http.MethodPost, "/v1/agent/ask/stream", strings.NewReader(askWireQuestion))
 	req.Header.Set("Content-Type", "application/json")
 	rr := &askStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
@@ -92,12 +139,30 @@ func TestAskStreamWireSnapshot(t *testing.T) {
 		rest = remaining
 	}
 	checkAskWireGolden(t, "ask-stream.golden.txt", rr.Body.Bytes())
-	checkAskProviderGolden(t, askStreamProviderGolden, stub)
+	if view {
+		checkAskWireStructuredProvider(t, stub)
+	} else {
+		checkAskProviderGolden(t, askStreamProviderGolden, stub)
+	}
 }
 
 type askStreamRecorder struct {
 	*httptest.ResponseRecorder
 	flushOffsets []int
+}
+
+type askWireStore struct{ *productSearchToolStore }
+
+func (askWireStore) DomainStores(_ context.Context, slug string) (bool, []string, error) {
+	return slug == answerTestDomain, nil, nil
+}
+
+func (askWireStore) ProductCards(context.Context, string, []string, int) (graph.ProductCards, error) {
+	return graph.ProductCards{}, nil
+}
+
+func (askWireStore) ChunkDocuments(context.Context, graph.Scope, []string) (map[string]graph.ChunkDocument, error) {
+	return nil, nil
 }
 
 func (r *askStreamRecorder) Flush() {
@@ -154,7 +219,7 @@ func newAskWireServer(t *testing.T, stream bool) (*Server, *llmStub) {
 	maxTokens := 2048
 	cfg.Agent.Stream, cfg.Agent.MaxTokens = stream, &maxTokens
 	s := NewServer(cfg, nil, nil)
-	s.store = &productSearchToolStore{
+	s.store = askWireStore{&productSearchToolStore{
 		graphStore: agentMentionStore{detail: detail},
 		chunks: []graph.ChunkSearchRow{{
 			Domain: "catalog", ID: askWireChunkID, DocID: askWireDocID, Title: "Desk lamp guide",
@@ -163,7 +228,7 @@ func newAskWireServer(t *testing.T, stream bool) (*Server, *llmStub) {
 		products: func(context.Context, string, string, int) ([]graph.Product, error) {
 			return []graph.Product{product}, nil
 		},
-	}
+	}}
 	return s, stub
 }
 

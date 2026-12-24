@@ -119,6 +119,10 @@ func TestAskProviderDownClassified(t *testing.T) {
 }
 
 func TestAskTimesOut(t *testing.T) {
+	forAskViews(t, testAskTimesOut)
+}
+
+func testAskTimesOut(t *testing.T, view bool) {
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -130,6 +134,7 @@ func TestAskTimesOut(t *testing.T) {
 	cfg := enabledCfg(slow.URL)
 	cfg.Agent.TimeoutS = 1
 	s := NewServer(cfg, nil, nil)
+	s.cfg.Agent.AskView = view
 
 	start := time.Now()
 	rr := postAsk(t, s.AskHandler(), `{"question":"hang?"}`)
@@ -147,9 +152,14 @@ func TestAskTimesOut(t *testing.T) {
 }
 
 func TestAskDoesNotFallBackOnAuthOrRoutingFailures(t *testing.T) {
+	forAskViews(t, testAskDoesNotFallBackOnAuthOrRoutingFailures)
+}
+
+func testAskDoesNotFallBackOnAuthOrRoutingFailures(t *testing.T, view bool) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		stub := newLLMStub(t, stubResponse{status: status, body: `{"error":{"message":"nope"}}`})
 		s := NewServer(enabledCfg(stub.srv.URL), nil, nil)
+		s.cfg.Agent.AskView = view
 		s.llm.backoff = nil
 
 		rr := postAsk(t, s.AskHandler(), `{"question":"hi"}`)

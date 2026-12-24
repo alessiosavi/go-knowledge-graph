@@ -43,14 +43,23 @@ func (r Resolver) resolve(token string, recoverPrefix bool) Citation {
 
 // Scan visits legacy answer citations and returns the byte spans of markers.
 func Scan(text string, resolver Resolver, cite func(Citation, bool)) [][2]int {
-	return scan(text, resolver, cite, false)
+	return scan(text, resolver, func(_ int, citation Citation, alternative bool) {
+		cite(citation, alternative)
+	}, false)
 }
 
 var jsonStringLiteral = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// ScanResponse visits Responses citations in source order and returns their
-// byte spans and whether the original reply is JSON.
+// ScanResponse visits Responses citations and returns the marker spans and
+// whether the original reply is JSON.
 func ScanResponse(text string, resolver Resolver, cite func(Citation, bool)) (spans [][2]int, isJSON bool) {
+	return ScanResponseMarkers(text, resolver, func(_ int, citation Citation, alternative bool) {
+		cite(citation, alternative)
+	})
+}
+
+// ScanResponseMarkers also passes the byte offset of each citation's marker.
+func ScanResponseMarkers(text string, resolver Resolver, cite func(int, Citation, bool)) (spans [][2]int, isJSON bool) {
 	isJSON = json.Valid([]byte(text))
 	if isJSON {
 		// Keep byte offsets while limiting markers to string values. A bracket
@@ -70,7 +79,7 @@ func ScanResponse(text string, resolver Resolver, cite func(Citation, bool)) (sp
 
 // An unterminated group stops at the next group opener or the first token that
 // cannot be resolved. Responses can recover prefixed IDs in closed groups.
-func scan(text string, resolver Resolver, cite func(Citation, bool), strict bool) (spans [][2]int) {
+func scan(text string, resolver Resolver, cite func(int, Citation, bool), strict bool) (spans [][2]int) {
 	var candidates []string
 
 	for offset := 0; offset < len(text); {
@@ -112,11 +121,11 @@ func scan(text string, resolver Resolver, cite func(Citation, bool), strict bool
 							continue
 						}
 						for _, citation := range citations {
-							cite(citation, alternative)
+							cite(offset+start, citation, alternative)
 						}
 					} else {
 						for token := range tokens {
-							cite(resolver.resolve(token, strict), alternative)
+							cite(offset+start, resolver.resolve(token, strict), alternative)
 						}
 					}
 					spans = append(spans, [2]int{offset + start, offset + pos})
@@ -141,7 +150,7 @@ func scan(text string, resolver Resolver, cite func(Citation, bool), strict bool
 				if id == "" {
 					break
 				}
-				cite(resolver.Exact(id), alternative)
+				cite(offset+start, resolver.Exact(id), alternative)
 				resolved = true
 				pos += len(id)
 			}
