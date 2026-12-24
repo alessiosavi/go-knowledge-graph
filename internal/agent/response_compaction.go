@@ -81,7 +81,7 @@ func (s *Server) compactResponseReplay(ctx context.Context, answer *answerLoopSt
 		return fmt.Errorf("%w: %w", errCompactionFailed, err)
 	}
 
-	compacted := responsePromptReference{context: ref.context, catalogue: ref.catalogue}
+	compacted := responsePromptReference{context: ref.context}
 	for _, id := range slices.Sorted(maps.Keys(state.products)) {
 		compacted.products = append(compacted.products, state.products[id])
 	}

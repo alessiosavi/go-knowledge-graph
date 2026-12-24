@@ -478,3 +478,45 @@ func TestProductLinkBudgetBoundaries(t *testing.T) {
 		t.Fatal("byte cap must allow the limit and reject the next byte")
 	}
 }
+
+func TestProductLinkSnapshotStopsWhenAllLegsCap(t *testing.T) {
+	const domain = "catalog"
+	rows := &cappedProductLinkRows{}
+	for _, id := range []string{"a", "b", "c"} {
+		rows.records = append(rows.records, &neo4j.Record{
+			Keys:   []string{"id", "product_id", "store", "domain", "store_domain", "title", "link"},
+			Values: []any{id, "shop.example:" + id, "shop.example", "stale", domain, "Lamp Pro", "https://shop.example/products/lamp-pro-" + id},
+		})
+	}
+	index := &ProductLinkIndex{}
+	stores := []ProductMentionStore{{Store: "shop.example", Domain: domain}}
+	if err := txLoadProductLinkOwners(t.Context(), cappedProductLinkTx{rows: rows}, stores, index, 1); err != nil {
+		t.Fatal(err)
+	}
+	if rows.visited != 2 || !rows.consumed || !index.urlOff || !index.pageOff || !index.productsOff || !index.searchOff {
+		t.Errorf("visited=%d consumed=%t urlOff=%t pageOff=%t productsOff=%t searchOff=%t, want consume after two rows with all legs capped",
+			rows.visited, rows.consumed, index.urlOff, index.pageOff, index.productsOff, index.searchOff)
+	}
+	if found, err := index.searchProducts(t.Context(), strings.Fields("lamp pro"), domain, 3); len(found) != 0 || !errors.Is(err, ErrProductLinkSearchTooLarge) {
+		t.Errorf("capped product search = %v, %v, want no hits and ErrProductLinkSearchTooLarge", found, err)
+	}
+}
+
+type cappedProductLinkRows struct {
+	vocabularyProductRows
+	consumed bool
+}
+
+func (r *cappedProductLinkRows) Consume(context.Context) (neo4j.ResultSummary, error) {
+	r.consumed = true
+	return nil, nil
+}
+
+type cappedProductLinkTx struct {
+	neo4j.ManagedTransaction
+	rows *cappedProductLinkRows
+}
+
+func (tx cappedProductLinkTx) Run(context.Context, string, map[string]any) (neo4j.Result, error) {
+	return tx.rows, nil
+}

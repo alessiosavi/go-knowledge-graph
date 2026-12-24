@@ -405,7 +405,7 @@ type vocabularyProductTx struct {
 }
 
 func (tx vocabularyProductTx) Run(ctx context.Context, query string, p map[string]any) (neo4j.Result, error) {
-	result := &nameSnapshotRows{}
+	result := &vocabularyProductRows{}
 	switch query {
 	case vocabularySingleStore + "RETURN bound_store":
 		if len(tx.spy.bindings) == 1 && p["domain"] == vocabularyDomain && p["store"] == tx.spy.bindings[0] {
@@ -481,6 +481,30 @@ func (tx vocabularyProductTx) Run(ctx context.Context, query string, p map[strin
 		tx.spy.t.Fatalf("unexpected operation in vocabulary snapshot: %s", query)
 	}
 	return result, nil
+}
+
+type vocabularyProductRows struct {
+	neo4j.Result
+	records []*neo4j.Record
+	visited int
+}
+
+func (r *vocabularyProductRows) Next(context.Context) bool {
+	if r.visited == len(r.records) {
+		return false
+	}
+	r.visited++
+	return true
+}
+
+func (r *vocabularyProductRows) Record() *neo4j.Record { return r.records[r.visited-1] }
+func (*vocabularyProductRows) Err() error              { return nil }
+func (r *vocabularyProductRows) Collect(context.Context) ([]*neo4j.Record, error) {
+	return r.records, nil
+}
+
+func (*vocabularyProductRows) Consume(context.Context) (neo4j.ResultSummary, error) {
+	return nil, nil
 }
 
 func (vocabularyProductTx) Commit(context.Context) error { return nil }
