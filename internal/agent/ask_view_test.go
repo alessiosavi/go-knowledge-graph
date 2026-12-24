@@ -29,7 +29,7 @@ const (
 	viewTitle    = `Guide "A" [quick] *start* #1`
 	viewGet      = `{"ids":["` + viewDocA + `-c0","` + viewDocA + `-c1","` + viewDocB + `-c0","` + viewDocC + `-c0"],"with_products":false}`
 	viewAnswer   = "Read the guide[[" + viewDocA + "-c0]] and the notes[[" + viewDocA + "-c1]].\n\n---\n\nSee also notes [[" + viewDocB + "-c0]] and the appendix[[" + viewDocC + "-c0]]."
-	viewRendered = "Read the guide [Guide \"A\" \\[quick\\] \\*start\\* \\#1] and the notes.\n\n---\n\nSee also notes [Notes] and the appendix."
+	viewRendered = "Read the guide [Guide \"A\" \\[quick\\] \\*start\\* #1] and the notes.\n\n---\n\nSee also notes [Notes] and the appendix."
 )
 
 type askViewFixtureStore struct {
@@ -64,11 +64,15 @@ func TestAskViewTextAndEvidence(t *testing.T) {
 		{"keyword", "NONE", "NONE"},
 		{"keyword punctuation", "None.", "None."},
 		{"keyword cited", "NONE [[" + viewDocA + "-c0]]", "NONE"},
+		{"keyword cited with unresolved marker", "NONE [[chunk]]\n[[" + viewDocA + "-c0]]", "NONE"},
 		{"product marker", "The item [[fixture.invalid:lamp]] fits.", "The item fits."},
 		{"grouped passages", "Read both[[" + viewDocA + "-c0, " + viewDocB + "-c0]].",
-			"Read both [Guide \"A\" \\[quick\\] \\*start\\* \\#1] [Notes]."},
+			"Read both [Guide \"A\" \\[quick\\] \\*start\\* #1] [Notes]."},
 		{"JSON", `{"answer":"The guide[[` + viewDocA + `-c0]]"}`, `{"answer":"The guide"}`},
-		{"code", "~~~\nexample[[" + viewDocA + "-c0]]\n~~~\n\nRead this[[" + viewDocA + "-c1]].", "~~~\nexample\n~~~\n\nRead this [Guide \"A\" \\[quick\\] \\*start\\* \\#1]."},
+		{"code", "~~~\nexample[[" + viewDocA + "-c0]]\n~~~\n\nRead this[[" + viewDocA + "-c1]].", "~~~\nexample\n~~~\n\nRead this [Guide \"A\" \\[quick\\] \\*start\\* #1]."},
+		{"citation-only code", "Read the manual `[[" + viewDocA + "-c0]]` for more.", "Read the manual for more."},
+		{"bare ID in inline code", "Read the manual `` " + viewDocA + "-c0 `` for more.", "Read the manual for more."},
+		{"bare ID in fenced code", "Example:\n\n~~~\n" + viewDocA + "-c0\n~~~", "Example:\n\n~~~\n" + viewDocA + "-c0\n~~~"},
 		{"id", "The guide (" + viewDocA + "-c0) explains this.", "The guide explains this."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,7 +88,8 @@ func TestAskViewTextAndEvidence(t *testing.T) {
 			if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &got) != nil {
 				t.Fatalf("ask HTTP %d: %s", rr.Code, rr.Body)
 			}
-			if got.Answer != tc.rendered || got.AnswerHTML == "" || strings.Contains(got.AnswerHTML, viewDocA) {
+			if got.Answer != tc.rendered || got.AnswerHTML == "" ||
+				strings.Contains(got.AnswerHTML, viewDocA) != strings.Contains(tc.rendered, viewDocA) {
 				t.Errorf("answer = %q, HTML = %q, want %q", got.Answer, got.AnswerHTML, tc.rendered)
 			}
 			if len(got.Evidence) != 2 || got.Evidence[0].Label != "Reading passages" ||
@@ -162,7 +167,7 @@ func TestAskViewSplitStreamCitation(t *testing.T) {
 			s, stub, _ := newAskViewFixture(t, 3)
 			s.cfg.Agent.AskView, s.cfg.Agent.Stream = true, true
 			stub.withStream(sseTool(0, "read", "get_chunks", viewGet), sseFinish("tool_calls"), sseDone).
-				withStream(sseContent("Read it[["+viewDocA[:9]), sseContent(viewDocA[9:]+"-c0]]."), sseFinish("stop"), sseDone)
+				withStream(sseContent("Read it[["+viewDocA[:9]), sseContent(viewDocA[9:]+"-c0]] [[chunk]]."), sseFinish("stop"), sseDone)
 			handler := s.AskHandler()
 			if strings.HasSuffix(path, "/stream") {
 				handler = s.StreamHandler()
@@ -180,7 +185,7 @@ func TestAskViewSplitStreamCitation(t *testing.T) {
 			var done AskResponse
 			if json.Unmarshal([]byte(events[2].data), &delta) != nil || json.Unmarshal([]byte(events[3].data), &done) != nil ||
 				delta.Text != done.Answer || !strings.HasPrefix(done.Answer, "Read it [Guide") ||
-				strings.Contains(done.Answer+done.AnswerHTML, viewDocA) || len(done.Evidence) != 1 ||
+				strings.Contains(done.Answer+done.AnswerHTML, viewDocA) || strings.Contains(done.Answer+done.AnswerHTML, "[[chunk]]") || len(done.Evidence) != 1 ||
 				!bytes.Contains(done.Evidence[0].Result, []byte(viewDocA)) {
 				t.Fatalf("unexpected delta or done: %v", events)
 			}
@@ -283,4 +288,129 @@ func TestAskViewUnknownDomain(t *testing.T) {
 			t.Fatalf("answer accepted an unknown domain: HTTP %d", rr.Code)
 		}
 	})
+}
+
+func TestAskViewStoreLookupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		want   string
+	}{
+		{"outage", errors.New("simulated domain store outage"), http.StatusOK, "Answer from the caller instructions."},
+		{"timeout", graph.ErrQueryTimeout, http.StatusGatewayTimeout, "agent_timeout"},
+		{"cancellation", context.Canceled, http.StatusBadGateway, "context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, stub, store := newAskViewFixture(t, 3, contentReply("Answer from the caller instructions."))
+			s.cfg.Agent.AskView = true
+			store.domains = func(context.Context, string) (bool, []string, error) {
+				return false, nil, tc.err
+			}
+			rr := postAsk(t, s.AskHandler(), fmt.Sprintf(`{"domain":%q,"question":"Read the manuals"}`, answerTestDomain))
+			if rr.Code != tc.status || !strings.Contains(rr.Body.String(), tc.want) {
+				t.Errorf("HTTP %d: %s", rr.Code, rr.Body)
+			}
+			stub.srv.Close()
+			if tc.status != http.StatusOK && len(stub.requestBodies) != 0 {
+				t.Errorf("provider called after terminal lookup error")
+			}
+		})
+	}
+	t.Run("without product links or term evidence", func(t *testing.T) {
+		s, _, store, startup := newTermStepServer(t,
+			toolCallReply("read", "get_chunks", fmt.Sprintf(`{"ids":[%q]}`, termJourneyChunkA)),
+			contentReply("Read the manual."))
+		s.cfg.Agent.AskView = true
+		s.SetVocabulary(startup)
+		store.domains = func(context.Context, string) (bool, []string, error) {
+			return false, nil, errors.New("simulated domain store outage")
+		}
+		rr := postAsk(t, s.AskHandler(), fmt.Sprintf(`{"domain":%q,"question":%q}`, answerTestDomain, termJourneyPhrase+" drive"))
+		var got AskResponse
+		if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &got) != nil || len(got.Evidence) != 1 || store.passReads != 0 {
+			t.Fatalf("passage reads=%d; HTTP %d: %s", store.passReads, rr.Code, rr.Body)
+		}
+		chunks := decodeAnswerToolResult[chunkread.Result](t, string(got.Evidence[0].Result)).Chunks
+		if len(chunks) != 1 || chunks[0].ProductsTotal == nil || *chunks[0].ProductsTotal != 0 {
+			t.Fatalf("expected a chunk with no product links: %+v", chunks)
+		}
+	})
+}
+
+func TestAskViewUnresolvedMarkers(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"internal token", "scopo [[chunk]].", "scopo."},
+		{"graph prefixes", "resistenza [[8c87aaaa95eb51ab/catalogue_code, 8c87aaaa95eb51ab/speed]] alta", "resistenza alta"},
+		{"label after product", "come il [[shop.example:7695|Test Helix]], il", "come il Test Helix, il"},
+		{"label before product", "il [[Test Helix|shop.example:7695]] e", "il Test Helix e"},
+		{"uppercase label", "putty [[PR0020PNF]] della", "putty PR0020PNF della"},
+		{"feature key", "tessuti [[-intended_use]]. Viene", "tessuti. Viene"},
+		{"broken sequence", "uso [[], [[], [[],.", "uso."},
+		{"dangling brackets", "forcella [[],]. I", "forcella. I"},
+		{"truncated at end", "testo [[aaaa0000aaaa", "testo"},
+		{"truncated before newline", "testo [[aaaa0000aaaa altro\nFatto.", "testo altro\nFatto."},
+		{"nested brackets", "precisione [[shop.example:7695-text], [-text-feature]].", "precisione."},
+		{"question prefix", "Read the manual [[? " + viewDocA + "-c0]].", "Read the manual."},
+		{"multiple labels", "See [[? First Label, chunk | Second Label]].", "See First Label, Second Label."},
+		{"inline code", "Keep `[[chunk]]`.", "Keep `[[chunk]]`."},
+		{"fenced code", "~~~\n[[chunk]]\n~~~", "~~~\n[[chunk]]\n~~~"},
+		{"link destination", "[Guide](https://example.invalid/[[chunk]])", "[Guide](https://example.invalid/[[chunk]])"},
+		{"link label", "[Guide [[chunk]]](https://example.invalid)", "[Guide [[chunk]]](https://example.invalid)"},
+		{"JSON", `{"note":"[[chunk]]"}`, `{"note":"[[chunk]]"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := newAskViewFixture(t, 3, contentReply(tc.reply))
+			s.cfg.Agent.AskView = true
+			rr := postAsk(t, s.AskHandler(), `{"question":"Read the manuals"}`)
+			var got AskResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &got) != nil || got.Answer != tc.want {
+				t.Fatalf("want %q, HTTP %d: %s", tc.want, rr.Code, rr.Body)
+			}
+		})
+	}
+}
+
+func TestResponsesKeepsUnresolvedMarkerText(t *testing.T) {
+	const reply = "Read the manual [[chunk]] for more."
+	s, _, _ := newAskViewFixture(t, 3, contentReply(reply))
+	s.cfg.Agent.AskView = true
+	out := checkResponse(t, doReq(t, s.ResponsesHandler(), http.MethodPost, "/v1/agent/responses",
+		fmt.Sprintf(`{"domain":%q,"input":"Read the manuals","store":false}`, answerTestDomain), nil))
+	var got string
+	if json.Unmarshal(out["output_text"], &got) != nil || got != reply {
+		t.Fatalf("output_text = %s, want %q", out["output_text"], reply)
+	}
+}
+
+func TestAskViewTitleMarkdown(t *testing.T) {
+	const marker = "[[" + viewDocB + "-c0]]"
+	for _, tc := range []struct{ name, reply, title, display, html string }{
+		{"paragraph", marker + ": 350", "Notes", `\[Notes]`, "[Notes]: 350"},
+		{"list", "- " + marker + ": 350", "Notes", `\[Notes]`, "[Notes]: 350"},
+		{"inline link", marker + "(https://example.invalid/x)", "Notes", `\[Notes]`, "[Notes](https://example.invalid/x)"},
+		{"reference", "See the notes " + marker + ".\n\n[Notes]: https://example.invalid/manual", "Notes", `\[Notes]`, "See the notes [Notes]."},
+		{"adjacent label", "See the notes " + marker + "[Guide].", "Notes", `\[Notes]`, "[Notes][Guide]"},
+		{"filename", "See the notes " + marker + ".", "IT_Manual_Flex-CM 2.0.pdf", `[IT_Manual_Flex-CM 2.0.pdf]`, "[IT_Manual_Flex-CM 2.0.pdf]"},
+		{"punctuation", "See the notes " + marker + ".", "_Guide_ & tips &copy; &#42; &#x2a; &unknown; `x` < > ~ | \\ [1]", `[\_Guide\_ & tips \&copy; \&#42; \&#x2a; &unknown; \` + "`" + `x\` + "`" + ` \< > \~ \| \\ \[1\]]`,
+			"[_Guide_ &amp; tips &amp;copy; &amp;#42; &amp;#x2a; &amp;unknown; `x` &lt; &gt; ~ | \\ [1]]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, store := newAskViewFixture(t, 3,
+				toolCallReply("find", "search", `{"query":"sample guide","kind":"chunk"}`), contentReply(tc.reply))
+			s.cfg.Agent.AskView = true
+			store.chunks = []graph.ChunkSearchRow{{
+				ID: viewDocB + "-c0", DocID: viewDocB, Domain: answerTestDomain, Title: tc.title, Text: "Sample passage.",
+			}}
+			rr := postAsk(t, s.AskHandler(), `{"question":"Read the manuals"}`)
+			var got AskResponse
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &got) != nil {
+				t.Fatalf("HTTP %d: %s", rr.Code, rr.Body)
+			}
+			if want := strings.Replace(tc.reply, marker, tc.display, 1); got.Answer != want ||
+				!strings.Contains(got.AnswerHTML, tc.html) || strings.Contains(got.AnswerHTML, "<a ") {
+				t.Errorf("answer %q, HTML %q; want answer %q and literal HTML fragment %q", got.Answer, got.AnswerHTML, want, tc.html)
+			}
+		})
+	}
 }

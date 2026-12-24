@@ -271,13 +271,15 @@ func (s *Server) finishAnswer(ctx context.Context, req AnswerRequest, run answer
 	return result, nil
 }
 
-func (run answerRun) resolveMarks(responses bool) markResult {
-	seen, maxProducts := run.Seen, run.maxProducts
+// resolveMarks updates Seen for rendering verified excerpts. finishAnswer
+// saves the full index first for conversation capture.
+func (run *answerRun) resolveMarks(responses bool) markResult {
+	maxProducts := run.maxProducts
 	if run.term != nil {
-		seen = run.term.projectionSeen(seen)
+		run.Seen = run.term.projectionSeen(run.Seen)
 		maxProducts = math.MaxInt
 	}
-	marks := resolveAnswerMarks(run.Text, seen, maxProducts, responses)
+	marks := resolveAnswerMarks(run.Text, run.Seen, maxProducts, responses)
 	if run.term != nil {
 		run.term.prepareMarks(&marks)
 	}

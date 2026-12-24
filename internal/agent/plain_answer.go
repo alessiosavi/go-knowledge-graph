@@ -78,6 +78,7 @@ func recordPlainIDs(value any, ids map[string]bool) {
 const (
 	plainKeep byte = iota + 1
 	plainOmit
+	plainKeepLinkLabel // Used only when cleaning unresolved markers in the text view.
 )
 
 func projectPlainAnswer(answer string, ids map[string]bool) string {
@@ -86,7 +87,7 @@ func projectPlainAnswer(answer string, ids map[string]bool) string {
 	}
 	marks := make([]byte, len(answer))
 	if strings.ContainsAny(answer, "[<`~\n\t") || strings.HasPrefix(answer, "    ") {
-		markPlainMarkdown(answer, marks, ids)
+		markPlainMarkdown(answer, marks, ids, false)
 	}
 	out := make([]byte, 0, len(answer))
 	for start := 0; start < len(answer); {
@@ -106,7 +107,7 @@ func projectPlainAnswer(answer string, ids map[string]bool) string {
 	return string(out)
 }
 
-func markPlainMarkdown(answer string, marks []byte, ids map[string]bool) {
+func markPlainMarkdown(answer string, marks []byte, ids map[string]bool, keepLinkLabels bool) {
 	mark := func(start, end int, value byte) {
 		for i := start; i < end; i++ {
 			marks[i] = value
@@ -116,6 +117,13 @@ func markPlainMarkdown(answer string, marks []byte, ids map[string]bool) {
 		if !value.IsOwned() {
 			pos := value.Index()
 			mark(pos.Start, pos.Stop, plainKeep)
+		}
+	}
+	keepLinkValue := func(value text.MultiLineValue) {
+		if keepLinkLabels {
+			for _, pos := range value.Indices() {
+				mark(pos.Start, pos.Stop, plainKeepLinkLabel)
+			}
 		}
 	}
 	source := []byte(answer)
@@ -139,13 +147,31 @@ func markPlainMarkdown(answer string, marks []byte, ids map[string]bool) {
 		case *ast.Link:
 			if n.Reference == nil {
 				keep(n.Destination)
+				keepLinkValue(n.Title)
+			} else {
+				keepLinkValue(n.Reference.Value)
 			}
 		case *ast.Image:
 			if n.Reference == nil {
 				keep(n.Destination)
+				keepLinkValue(n.Title)
+			} else {
+				keepLinkValue(n.Reference.Value)
 			}
 		case *ast.LinkReferenceDefinition:
 			keep(n.Destination)
+			keepLinkValue(n.Title)
+			keepLinkValue(n.Label)
+		case *ast.Text:
+			if keepLinkLabels && !n.Value.IsOwned() {
+				for parent := n.Parent(); parent != nil; parent = parent.Parent() {
+					if parent.Kind() == ast.KindLink || parent.Kind() == ast.KindImage {
+						pos := n.Value.Index()
+						mark(pos.Start, pos.Stop, plainKeepLinkLabel)
+						break
+					}
+				}
+			}
 		case *ast.AutoLink:
 			keep(n.Text)
 		case *ast.CodeSpan:

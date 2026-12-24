@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
+	"github.com/alessiosavi/go-knowledge-graph/internal/productobs"
+	"github.com/yuin/goldmark/v2/util"
 )
 
 var errAskViewToolsUnsupported = errors.New("the AI provider does not accept tool calls, which this mode needs")
@@ -39,8 +43,8 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, events askEvents) (
 		case errors.Is(err, context.Canceled):
 			return AskResponse{}, context.Canceled
 		case err != nil:
+			// The structured run treats missing bindings as an empty list for this domain.
 			slog.WarnContext(ctx, "agent: domain stores lookup failed", "err", err)
-			return AskResponse{}, errors.New("could not read graph data for the agent")
 		case exists:
 			stores = domainStores
 		}
@@ -137,47 +141,58 @@ func (v *askViewRun) render(run answerRun) string {
 		return marks.summary(text)
 	}
 	evidenceIDs := plainAnswerIDs(v.evidence)
-	var pending []passageMarker
-	var literal []byte
+	if !strings.Contains(text, "[[") {
+		return cleanSummaryExcept(text, nil, evidenceIDs)
+	}
+	literal := make([]byte, len(text))
+	markPlainMarkdown(text, literal, evidenceIDs, true)
+	edits := unresolvedAskMarkers(text, literal, marks.Spans)
+	for _, span := range marks.Spans {
+		edits = append(edits, askMarkerEdit{start: span[0], end: span[1]})
+	}
+	slices.SortFunc(edits, func(a, b askMarkerEdit) int { return cmp.Compare(a.start, b.start) })
+	singleWord := false
 	if len(marks.passages) != 0 {
-		withoutMarks, _ := cutSummarySpans(text, marks.Spans)
-		word := strings.TrimFunc(withoutMarks, func(r rune) bool { return !summaryWordRune(r) })
-		if strings.ContainsFunc(word, func(r rune) bool { return !summaryWordRune(r) }) {
-			pending = marks.passages
-			literal = make([]byte, len(text))
-			markPlainMarkdown(text, literal, nil)
+		spans := make([][2]int, 0, len(edits))
+		for _, edit := range edits {
+			if edit.label == "" {
+				spans = append(spans, [2]int{edit.start, edit.end})
+			}
 		}
+		withoutMarks, _ := cutSummarySpans(text, spans)
+		word := strings.TrimFunc(withoutMarks, func(r rune) bool { return !summaryWordRune(r) })
+		singleWord = !strings.ContainsFunc(word, func(r rune) bool { return !summaryWordRune(r) })
 	}
 
 	var out strings.Builder
 	var remove [][2]int
 	emitted := make(map[string]bool)
+	pending := marks.passages
+	hasReferenceDefinition := strings.Contains(text, "]:")
 	last := 0
-	for _, span := range marks.Spans {
-		out.WriteString(text[last:span[0]])
-		last = span[1]
+	for _, edit := range edits {
+		for len(pending) > 0 && pending[0].start < edit.start {
+			pending = pending[1:]
+		}
+		if literal[edit.start] == plainOmit {
+			continue // answerResponse removes the entire citation-only code span.
+		}
+		out.WriteString(text[last:edit.start])
+		last = edit.end
 		start := out.Len()
-		for len(pending) > 0 && pending[0].start == span[0] {
+		out.WriteString(edit.label)
+		bindsNext := last < len(text) && strings.ContainsRune(":([", rune(text[last]))
+		for len(pending) > 0 && pending[0].start == edit.start {
 			doc := v.documents[pending[0].chunkID]
 			pending = pending[1:]
 			title := strings.TrimSpace(v.titles[doc])
-			if title == "" || emitted[doc] || literal[span[0]] == plainKeep {
+			if title == "" || emitted[doc] || literal[edit.start] == plainKeep || (singleWord && !bindsNext) {
 				continue
 			}
 			if prev, _ := utf8.DecodeLastRuneInString(out.String()); out.Len() != 0 && !unicode.IsSpace(prev) {
 				out.WriteByte(' ')
 			}
-			out.WriteByte('[')
-			for _, r := range title {
-				if r == '\r' || r == '\n' {
-					r = ' '
-				}
-				if strings.ContainsRune("\\`*_{}[]<>()#+-.!|~&$", r) {
-					out.WriteByte('\\')
-				}
-				out.WriteRune(r)
-			}
-			out.WriteByte(']')
+			writeAskTitle(&out, title, hasReferenceDefinition || bindsNext)
 			emitted[doc] = true
 		}
 		if start == out.Len() {
@@ -190,4 +205,132 @@ func (v *askViewRun) render(run answerRun) string {
 	}
 	out.WriteString(text[last:])
 	return cleanSummaryExcept(out.String(), remove, evidenceIDs)
+}
+
+type askMarkerEdit struct {
+	start, end int
+	label      string
+}
+
+var askInternalMarkerToken = regexp.MustCompile(`^(?:[[:xdigit:]]{12}|[a-z0-9_./:-]*$)`)
+
+// unresolvedAskMarkers removes citation debris left by the structured resolver
+// while keeping readable labels and Markdown literals in the text view.
+func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
+	internal := func(token string) bool {
+		if askInternalMarkerToken.MatchString(token) {
+			return true
+		}
+		_, err := productobs.ProductStoreFromID(token)
+		return err == nil
+	}
+	var edits []askMarkerEdit
+	for i, pos := 0, 0; pos < len(text); {
+		limit := len(text)
+		if i < len(resolved) {
+			limit = resolved[i][0]
+			if pos == limit {
+				pos = resolved[i][1]
+				i++
+				continue
+			}
+		}
+		open := strings.Index(text[pos:limit], "[[")
+		if open < 0 {
+			pos = limit
+			continue
+		}
+		start := pos + open
+		pos = start + 2
+		if literal[start] != 0 {
+			continue
+		}
+		rest := text[pos:limit]
+		end := 0
+		for end < len(rest) && rest[end] != '\r' && rest[end] != '\n' &&
+			!strings.HasPrefix(rest[end:], "[[") && !strings.HasPrefix(rest[end:], "]]") {
+			end++
+		}
+		tail := rest[:end]
+		edit := askMarkerEdit{start: start, end: pos}
+		switch {
+		case strings.HasPrefix(rest[end:], "]]"):
+			var labels []string
+			for part := range strings.FieldsFuncSeq(tail, func(r rune) bool { return r == '|' || r == ',' }) {
+				// Models sometimes nest single brackets inside a group.
+				part = strings.TrimSpace(strings.TrimPrefix(strings.Trim(part, "[] \t"), "?"))
+				if !internal(part) {
+					labels = append(labels, part)
+				}
+			}
+			edit.end += end + 2
+			edit.label = strings.Join(labels, ", ")
+		case pos+end == len(text) && !strings.ContainsAny(tail, "[],"):
+			edit.end = len(text)
+		default:
+			end := strings.IndexFunc(tail, func(r rune) bool { return r == ']' || r == ',' || r == '[' || unicode.IsSpace(r) })
+			if end < 0 {
+				end = len(tail)
+			}
+			if internal(tail[:end]) {
+				edit.end += end
+			}
+			// Stray brackets and separators from truncated citation lists.
+			rest := text[edit.end:limit]
+			switch {
+			case strings.HasPrefix(rest, "[]"):
+				edit.end += len("[]")
+			case strings.HasPrefix(rest, "]"):
+				edit.end++
+			}
+			rest = text[edit.end:limit]
+			if strings.HasPrefix(rest, ",]") {
+				edit.end += len(",]")
+			} else if strings.HasPrefix(rest, ",") {
+				next := strings.TrimLeft(rest[1:], " \t")
+				if strings.HasPrefix(next, "[[") || strings.HasPrefix(next, ".") {
+					edit.end++
+				}
+			}
+		}
+		if !slices.ContainsFunc(literal[start:edit.end], func(b byte) bool { return b != 0 }) {
+			edits = append(edits, edit)
+			pos = edit.end
+		}
+	}
+	return edits
+}
+
+var askTitleEntity = regexp.MustCompile(`^&(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]{1,7}|#[xX][[:xdigit:]]{1,6});`)
+
+func writeAskTitle(out *strings.Builder, title string, escapeOpening bool) {
+	if escapeOpening {
+		out.WriteByte('\\')
+	}
+	out.WriteByte('[')
+	alphanumeric := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var prev rune
+	for i, r := range title {
+		switch {
+		case strings.ContainsRune("\\`*[]<~|", r):
+			out.WriteByte('\\')
+		case r == '_':
+			next, _ := utf8.DecodeRuneInString(title[i+1:])
+			if !alphanumeric(prev) || !alphanumeric(next) {
+				out.WriteByte('\\')
+			}
+		case r == '&':
+			if entity := askTitleEntity.FindString(title[i:]); entity != "" {
+				_, named := util.LookUpHTML5EntityByName(entity[1 : len(entity)-1])
+				if named || entity[1] == '#' {
+					out.WriteByte('\\')
+				}
+			}
+		case r == '\r' || r == '\n':
+			r = ' '
+		}
+		out.WriteRune(r)
+		prev = r
+	}
+	out.WriteByte(']')
 }
