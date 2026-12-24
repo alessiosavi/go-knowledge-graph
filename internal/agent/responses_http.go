@@ -131,8 +131,8 @@ func (s *Server) ResponsesHandler() http.Handler {
 			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()
 			if !unattested {
-				if err := s.prepareResponseConversation(w, ctx, req, &state, started); err != nil {
-					return err
+				if failure := s.prepareResponseConversation(ctx, req, &state, started); failure != nil {
+					return writeAnswerFailure(w, failure)
 				}
 			}
 		}
@@ -143,11 +143,11 @@ func (s *Server) ResponsesHandler() http.Handler {
 		if saving || includes["tool_calls"] {
 			state.calls = []EvidenceItem{}
 		}
-		result, err := s.executeHTTPAnswer(w, ctx, AnswerRequest{
+		result, failure := s.executeAnswer(ctx, AnswerRequest{
 			Question: req.Input, Domain: req.Domain, Generation: (*GenerationSettings)(req.Generation), MaxProducts: maxProducts,
 		}, input, &state, started)
-		if err != nil {
-			return err
+		if failure != nil {
+			return writeAnswerFailure(w, failure)
 		}
 		return s.writeCreatedResponse(w, ctx, req, result, state, includes, started)
 	})

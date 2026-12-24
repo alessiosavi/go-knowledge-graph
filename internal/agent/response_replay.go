@@ -193,7 +193,7 @@ func (s *Server) rehydratePassages(ctx context.Context, seen *seenIndex, ref *re
 	return nil
 }
 
-func (s *seenIndex) responseEvidence(turn conversation.Turn, result answerHTTPResult) conversation.Evidence {
+func (s *seenIndex) responseEvidence(turn conversation.Turn, result answerResult) conversation.Evidence {
 	evidence := conversation.Evidence{CitedProducts: slices.Clone(turn.Cards)}
 	for _, card := range result.answer.Alternatives {
 		evidence.CitedProducts = append(evidence.CitedProducts, card.ProductID)
