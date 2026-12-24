@@ -50,22 +50,28 @@ type Provider interface {
 
 // OpenAI is the OpenAI-compatible embeddings client.
 type OpenAI struct {
-	client  *http.Client
-	baseURL string
-	apiKey  string
-	model   string
-	dim     int
+	client         *http.Client
+	queryTransport http.RoundTripper
+	baseURL        string
+	apiKey         string
+	model          string
+	dim            int
 }
 
 // NewOpenAI builds the client from Embedder config; an empty model falls
 // back to defaultModel. Dim > 0 is validated against every response.
 func NewOpenAI(cfg config.Config) *OpenAI {
+	return newOpenAI(cfg, nil)
+}
+
+func newOpenAI(cfg config.Config, query http.RoundTripper) *OpenAI {
 	return &OpenAI{
-		client:  &http.Client{Timeout: 30 * time.Second},
-		baseURL: strings.TrimRight(cfg.Embedder.BaseURL, "/"),
-		apiKey:  cfg.Embedder.APIKey,
-		model:   ResolveModel("openai", cfg.Embedder.Model),
-		dim:     cfg.Embedder.Dim,
+		client:         &http.Client{Timeout: 30 * time.Second},
+		queryTransport: query,
+		baseURL:        strings.TrimRight(cfg.Embedder.BaseURL, "/"),
+		apiKey:         cfg.Embedder.APIKey,
+		model:          ResolveModel("openai", cfg.Embedder.Model),
+		dim:            cfg.Embedder.Dim,
 	}
 }
 
@@ -112,6 +118,9 @@ func (o *OpenAI) embed(ctx context.Context, texts []string, once bool) ([][]floa
 	if once {
 		req.GetBody = nil
 		client = withoutRedirects(client)
+		if o.queryTransport != nil {
+			client.Transport = o.queryTransport
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

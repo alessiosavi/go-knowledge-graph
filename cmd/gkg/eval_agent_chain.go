@@ -67,7 +67,7 @@ func resumeEvalAgentChain(q evalAgentQuestion, done map[string]*evalgate.ChainRe
 }
 
 func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llmusage.Transport, q evalAgentQuestion,
-	metadata evalAgentMetadata, profile string, check func() error, appendRow func(evalAgentStructuredAnswer) error) error {
+	metadata evalAgentMetadata, profile string, check func() error, appendRow func(evalAgentStructuredAnswer) error, safety bool) error {
 	progress := q.progress
 	var stop error
 	for i := progress.next; i < len(q.turns); i++ {
@@ -83,6 +83,9 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 			row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: evalResponsesRoute,
 				ErrorClass: turn.Reason, VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{},
 				ChainTurn: turn}
+			if ctx.Value(evalEmbeddingTelemetryKey{}) != nil {
+				row.evalEmbeddingCounts = &evalEmbeddingCounts{}
+			}
 			if err := appendRow(row); err != nil {
 				return err
 			}
@@ -101,6 +104,9 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 		}
 		request := evalAgentQuestion{id: metadata.ID, answer: payload}
 		row, answerErr := evalAgentAnswerRow(ctx, handler, transport, request, metadata)
+		if err := check(); evalAgentInterrupted(err, safety) {
+			return err
+		}
 		if row.HTTPStatus >= http.StatusBadRequest && row.ErrorClass == "decode" {
 			// A non-JSON HTTP error still supplies a failure status for this turn.
 			row.ErrorClass, answerErr = "http", nil

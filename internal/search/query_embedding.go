@@ -20,6 +20,33 @@ type QueryEmbedding struct {
 	timeout  time.Duration
 }
 
+type evalQueryEmbeddingJoinKey struct{}
+
+// WithEvalQueryEmbeddingJoin lets evaluation drain query attempts before
+// moving on from a tool, even if an individual search leg timed out.
+func WithEvalQueryEmbeddingJoin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, evalQueryEmbeddingJoinKey{}, true)
+}
+
+// JoinEval drains a started query attempt within its original provider
+// budget and the remaining search deadline.
+func (f *QueryEmbedding) JoinEval(ctx context.Context) {
+	if f == nil || ctx.Value(evalQueryEmbeddingJoinKey{}) == nil || f.provider == nil {
+		return
+	}
+	deadline, ok := f.provider.Deadline()
+	if !ok {
+		deadline = time.Now().Add(queryProviderTimeout)
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 const queryProviderTimeout = 1500 * time.Millisecond
 
 func NewQueryEmbedding(ctx context.Context, emb QueryEmbedder, query string) *QueryEmbedding {

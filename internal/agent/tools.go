@@ -495,6 +495,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		availability = search.ProductMeaningAvailability(true, emb)
 		if availability == "" {
 			future = search.NewQueryEmbedding(ctx, emb, args.Query)
+			defer future.JoinEval(ctx)
 			emb = future
 		}
 	}

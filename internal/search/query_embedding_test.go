@@ -65,3 +65,22 @@ func TestSearchQueryEmbeddingIndependentWaiters(t *testing.T) {
 		})
 	}
 }
+
+func TestJoinEvalHonorsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(WithEvalQueryEmbeddingJoin(t.Context()), 50*time.Millisecond)
+	defer cancel()
+	future := NewQueryEmbedding(ctx, nil, "fixture")
+	// Model an embedder that has started and has yet to return after cancellation.
+	future.provider = ctx
+	joined := make(chan struct{})
+	go func() {
+		future.JoinEval(ctx)
+		close(joined)
+	}()
+	defer close(future.done)
+	select {
+	case <-joined:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("join exceeded the search deadline")
+	}
+}

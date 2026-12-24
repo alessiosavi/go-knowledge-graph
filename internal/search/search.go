@@ -174,7 +174,12 @@ func Query(ctx context.Context, st Store, emb QueryEmbedder, q, kind string, lim
 	var vectors queryVectorLegs
 	if emb != nil && ctx.Err() == nil {
 		vectorCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
+		defer func() {
+			cancel()
+			if _, shared := emb.(*QueryEmbedding); !shared {
+				vectors.future.JoinEval(ctx)
+			}
+		}()
 		vectors = prepareQueryVectors(vectorCtx, st, emb, q, kind, opt)
 	}
 

@@ -71,9 +71,13 @@ func NewFurls(cfg config.Config) *Furls {
 // NewFurlsWithProductTransport uses transport for product requests.
 // A nil transport uses http.DefaultTransport.
 func NewFurlsWithProductTransport(cfg config.Config, transport http.RoundTripper) *Furls {
+	return newFurls(cfg, transport, nil)
+}
+
+func newFurls(cfg config.Config, product, query http.RoundTripper) *Furls {
 	return &Furls{
-		productClient: &http.Client{Timeout: furlsProductTimeout, Transport: transport},
-		queryClient:   &http.Client{Timeout: furlsQueryTimeout},
+		productClient: &http.Client{Timeout: furlsProductTimeout, Transport: product},
+		queryClient:   &http.Client{Timeout: furlsQueryTimeout, Transport: query},
 		productURL:    cfg.Embedder.ProductFURL,
 		queryURL:      cfg.Embedder.QueryFURL,
 		apiKey:        cfg.Embedder.APIKey,
@@ -404,6 +408,14 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	var observeLimit func(string)
+	if policy == furlsSingleQuery {
+		if observer, ok := client.Transport.(interface {
+			EmbeddingRateLimitObserver(*http.Request, *http.Response) func(string)
+		}); ok {
+			observeLimit = observer.EmbeddingRateLimitObserver(req, resp)
+		}
+	}
 	receivedAt := time.Now()
 	hint, _ := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), receivedAt)
 	status := HTTPError{Status: resp.StatusCode, RetryAfter: hint, ReceivedAt: receivedAt}
@@ -413,7 +425,7 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, furlsErrorBodyCap))
 			return nil, nil, fmt.Errorf("embed: furls: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 		}
-		if policy != furlsChunkBatch || !errors.Is(status, ErrInputRejected) {
+		if observeLimit == nil && (policy != furlsChunkBatch || !errors.Is(status, ErrInputRejected)) {
 			return nil, nil, status
 		}
 		rejection = status
@@ -421,7 +433,11 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 	var parsed struct {
 		Results []furlsResult `json:"results"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, furlsResponseCap)).Decode(&parsed); err != nil {
+	bodyCap := int64(furlsResponseCap)
+	if rejection != nil && policy == furlsSingleQuery {
+		bodyCap = furlsErrorBodyCap
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, bodyCap)).Decode(&parsed); err != nil {
 		if rejection != nil {
 			return nil, nil, rejection
 		}
@@ -429,6 +445,17 @@ func (f *Furls) call(ctx context.Context, client *http.Client, url string, entri
 			return nil, nil, fmt.Errorf("%w: cannot read furls response", ErrTransport)
 		}
 		return nil, nil, fmt.Errorf("embed: furls: decode response: %w", err)
+	}
+	if observeLimit != nil {
+		for _, r := range parsed.Results {
+			if strings.EqualFold(r.ErrorCode, "RATE_LIMITED") {
+				observeLimit("RATE_LIMITED")
+				break
+			}
+		}
+	}
+	if rejection != nil && policy == furlsSingleQuery {
+		return nil, nil, rejection
 	}
 	if once && parsed.Results == nil && rejection == nil {
 		return nil, nil, errors.New("embed: furls: response missing results")
