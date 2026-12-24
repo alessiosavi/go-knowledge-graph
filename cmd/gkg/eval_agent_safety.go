@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
@@ -76,73 +76,24 @@ func (opt evalAgentOptions) checkStopFile(stderr io.Writer) int {
 }
 
 func (opt evalAgentOptions) validateStopFile() error {
-	stop, stopInfo, err := evalStopPath(opt.stopFile)
-	if err != nil {
-		return fmt.Errorf("inspect --stop-file: %w", err)
-	}
-	for _, candidate := range []struct{ flag, path string }{
+	for _, other := range []struct{ flag, path string }{
 		{"--out", opt.out}, {"--ledger", opt.ledger}, {"--embed-ledger", opt.embedLedger},
 	} {
-		if candidate.path == "" {
-			continue
-		}
-		path, info, err := evalStopPath(candidate.path)
-		if err != nil {
-			return fmt.Errorf("inspect %s: %w", candidate.flag, err)
-		}
-		if path == stop || (stopInfo != nil && info != nil && os.SameFile(stopInfo, info)) {
-			return fmt.Errorf("--stop-file must refer to a different file than %s", candidate.flag)
+		if other.path != "" && sameEvalFile(opt.stopFile, other.path) {
+			return fmt.Errorf("--stop-file must refer to a different file than %s", other.flag)
 		}
 	}
 	return nil
 }
 
-// evalStopPath also resolves a dangling link to a file that a run could create.
-func evalStopPath(path string) (string, os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if err == nil {
-		resolved, err := filepath.Abs(path)
-		return resolved, info, err
+// sameEvalFile also compares files that do not exist yet: the same name in the
+// same folder. Names that differ only in case count as equal, because some
+// file systems treat them so.
+func sameEvalFile(a, b string) bool {
+	same := func(a, b string) bool {
+		x, errA := os.Stat(a)
+		y, errB := os.Stat(b)
+		return errA == nil && errB == nil && os.SameFile(x, y)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", nil, err
-	}
-	for range 255 {
-		dir, name := filepath.Split(path)
-		// Resolve the directory before comparing two names that have no inode yet.
-		if dir == "" {
-			dir = "."
-		}
-		parent, err := filepath.EvalSymlinks(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			resolved, err := filepath.Abs(path)
-			return resolved, nil, err
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		path, err = filepath.Abs(filepath.Join(parent, name))
-		if err != nil {
-			return "", nil, err
-		}
-		entry, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return path, nil, nil
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		if entry.Mode()&os.ModeSymlink == 0 {
-			return path, entry, nil
-		}
-		target, err := os.Readlink(path)
-		if err != nil {
-			return "", nil, err
-		}
-		if !filepath.IsAbs(target) {
-			target = parent + string(filepath.Separator) + target
-		}
-		path = target
-	}
-	return "", nil, errors.New("too many symbolic links")
+	return same(a, b) || strings.EqualFold(filepath.Base(a), filepath.Base(b)) && same(filepath.Dir(a), filepath.Dir(b))
 }

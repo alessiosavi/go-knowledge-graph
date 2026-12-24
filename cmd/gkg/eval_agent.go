@@ -582,6 +582,9 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 	row.ToolErrors, row.UnknownTools = observation.ToolErrors, observation.UnknownTools
 	row.DiscardedExtraContent = observation.DiscardedExtraContent
 	class, permanent := agent.EvalErrorClass(askErr)
+	if class == "" {
+		class = observation.Unanswered
+	}
 	if class != "" {
 		row.ErrorClass = &class
 	} else {
@@ -648,6 +651,8 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 			class = response.Error
 		}
 		row.ErrorClass = class
+	} else if observation.Unanswered != "" {
+		row.ErrorClass = observation.Unanswered
 	} else if w.status >= 400 {
 		row.ErrorClass = response.Error
 		if row.ErrorClass == "" {

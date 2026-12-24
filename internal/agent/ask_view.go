@@ -61,7 +61,10 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 			return AskResponse{}, err
 		}
 		// After any other failure the structured run treats the missing bindings
-		// as an empty list for this domain.
+		// as an empty list for this domain. An evaluation must not score that.
+		if err != nil && evalObservation(ctx) != nil {
+			return AskResponse{}, err
+		}
 	}
 	view := askViewRun{
 		events: events, evidence: make([]EvidenceItem, 0, s.maxSteps),
@@ -75,6 +78,9 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 	}, &view)
 	if err != nil {
 		return AskResponse{}, err
+	}
+	if o := evalObservation(ctx); o != nil && (run.Outcome == outcomeNoAnswer || run.Outcome == outcomeFinalTurnFailed) {
+		o.Unanswered = string(run.Outcome)
 	}
 	return answerResponse(view.render(run), view.evidence, run.Steps), nil
 }
