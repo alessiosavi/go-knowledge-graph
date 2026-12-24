@@ -23,7 +23,7 @@ func (s *Server) startHTTPAsk(w http.ResponseWriter, r *http.Request, route stri
 		ctx, log = obs.StartAgentAsk(ctx, s.cfg, route)
 	}
 	w.Header().Set(obs.AgentAskIDHeader, log.ID)
-	return r.WithContext(ctx), log
+	return r.WithContext(s.startAnswerTelemetry(ctx)), log
 }
 
 type askHTTPWriter struct {

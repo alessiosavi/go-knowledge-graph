@@ -26,6 +26,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
@@ -33,6 +34,7 @@ import (
 type evalAgentOptions struct {
 	questions, out, arm, family, manifest, ledger, genesis, runID, allotment, only string
 	route, providerArm, snapshotID, settingsHash, validRows, validSubset           string
+	engineDigest                                                                   string
 	historyProfile                                                                 string
 	stopFile, embedLedger, embedCap, embedPrice                                    string
 	bindInvocation                                                                 bool
@@ -59,13 +61,25 @@ type evalAgentQuestion struct {
 }
 
 type evalAgentMetadata struct {
-	ID           string `json:"id"`
-	Arm          string `json:"arm"`
-	Model        string `json:"model"`
-	Manifest     string `json:"manifest"`
-	SnapshotID   string `json:"snapshot_id,omitempty"`
-	SettingsHash string `json:"settings_hash,omitempty"`
-	RunID        string `json:"run_id,omitempty"`
+	ID           string          `json:"id"`
+	Arm          string          `json:"arm"`
+	Model        string          `json:"model"`
+	Manifest     string          `json:"manifest"`
+	SnapshotID   string          `json:"snapshot_id,omitempty"`
+	SettingsHash string          `json:"settings_hash,omitempty"`
+	RunID        string          `json:"run_id,omitempty"`
+	Engine       obs.AgentEngine `json:"engine"`
+	Counts       obs.AgentCounts `json:"counts"`
+}
+
+func (m *evalAgentMetadata) recordTelemetry(o agent.EvalObservation) {
+	m.Counts = o.Counts
+	if m.Counts.FirstSearch == "" {
+		m.Counts.FirstSearch = "none"
+	}
+	if o.ProviderModel != "" {
+		m.Engine.ProviderModel = o.ProviderModel
+	}
 }
 
 type evalAgentAnswer struct {
@@ -335,6 +349,12 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 		}
 	}
 
+	engine := agent.EngineForConfig(cfg)
+	if engine.Digest == "" {
+		return fail(errors.New("could not encode answer engine settings"))
+	}
+	opt.engineDigest = engine.Digest
+
 	// Require the ledger to exist before creating an answer file that could
 	// otherwise also create the ledger (for example through a dangling symlink).
 	ledgerInfo, err := os.Stat(opt.ledger)
@@ -447,7 +467,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 		vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
 		options = append(options, agent.WithEvalVocabulary(vocab))
 	}
-	newServer := func() *agent.Server { return agent.NewEvalServer(cfg, st, emb, options...) }
+	newServer := func() *agent.Server { return agent.NewEvalServerWithEngine(cfg, st, emb, engine, options...) }
 	var plain *agent.Server
 	enc := json.NewEncoder(out)
 	for _, q := range pending {
@@ -473,7 +493,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 			server = plain
 		}
 		metadata := evalAgentMetadata{ID: q.id, Arm: opt.arm, Model: model, Manifest: opt.manifest,
-			SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash}
+			SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash, Engine: engine}
 		if opt.bindInvocation {
 			metadata.RunID = opt.runID
 		}
@@ -577,6 +597,7 @@ func evalAgentAskRow(ctx context.Context, server *agent.Server, transport *llmus
 	row.evalEmbeddingCounts = stats.counts()
 	row.LatencyMS = time.Since(started).Milliseconds()
 	row.Calls = transport.TakeCalls(q.id)
+	row.recordTelemetry(observation)
 	row.Evidence = observation.Evidence
 	if row.Evidence == nil {
 		row.Evidence = []agent.EvalEvidence{}
@@ -618,6 +639,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 	req.Header.Set("Content-Type", "application/json")
 	w := evalAgentAnswerWriter{header: make(http.Header), status: http.StatusOK}
 	handler.ServeHTTP(&w, req)
+	row.recordTelemetry(observation)
 	row.evalEmbeddingCounts = stats.counts()
 	if transport != nil {
 		row.Calls = transport.TakeCalls(q.id)
@@ -897,6 +919,12 @@ func openEvalAgentResume(opt evalAgentOptions, model string, ledgerFiles ...os.F
 		}
 		if _, duplicate := done[row.ID]; row.ID == "" || duplicate {
 			return errors.New("missing or duplicate answer id")
+		}
+		if row.Engine.Digest == "" {
+			return errors.New("answer engine digest missing; use a new answer file and run id")
+		}
+		if row.Engine.Digest != opt.engineDigest {
+			return errors.New("answer engine digest mismatch; use a new answer file and run id")
 		}
 		if (opt.bindInvocation || row.Turn != nil || row.RunID != "") && (row.RunID == "" || row.RunID != opt.runID) {
 			return errors.New("answer invocation run id mismatch")

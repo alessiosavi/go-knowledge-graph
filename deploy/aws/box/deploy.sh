@@ -38,6 +38,7 @@ startup_failed() {
 repo_git() ( umask 022; git "$@"; )
 checkout_previous() {
   repo_git checkout --detach "$prev" >"$work/rollback" 2>&1 || return 1
+  export GKG_BUILD_COMMIT=$prev
   if [ -n "$journal_override" ] && [ ! -f "$logging_selector" ]; then
     printf '%s\n' 'gkg-box: warning: rollback revision lacks logging.mode support; logs fall back to json-file until the next deploy' >&2
   fi
@@ -77,6 +78,7 @@ if ! bash "$root/deploy/aws/box/fetch-secrets.sh"; then
   restore_revision 'secret fetch and rollback failed'
   failed 'secret fetch failed; previous revision restored'
 fi
+export GKG_BUILD_COMMIT=$sha
 # make build uses the same compose file and substitutions as make up.
 if ! stack_make build >"$work/build" 2>&1; then
   restore_revision 'build and checkout rollback failed'

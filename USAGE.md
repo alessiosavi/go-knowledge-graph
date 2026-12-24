@@ -1437,7 +1437,12 @@ projection's compact JSON with sorted keys and HTML escaping disabled.
 fact visibility, ingest floors and whether the agent is enabled. Eval commands
 run without judge workers, so `overrides.judge.mode` is always `off`.
 The rest of `overrides` records the configured graph URI and server settings.
-Both blocks are excluded from the hash. The server API key and endpoint
+The separate `engine` object shows `digest`, `build`, `prompts_sha256`,
+`tools_sha256` and `provider_model`. The provider model is `unknown` here
+because this command makes no provider request. The build is the revision
+supplied when compiling the binary, with the binary's Go VCS revision as a
+fallback. If neither is available, the build is `unknown`. The hash covers
+only `projection`. The server API key and endpoint
 credentials use literal `<set>` or `<unset>` markers. The agent block records
 `search_products` (the mixed-search cap outside answer mode) and the SHA-256 of
 the effective system prompt, which includes the described-product rule when
@@ -1965,7 +1970,22 @@ The agent emits structured INFO records with `ask_id`, `route` (`ask`,
 | `msg` | Additional fields |
 |---|---|
 | `agent tool call` | `step` and `call` start at 1. `tool`, `arguments` (the full argument JSON text), `outcome` (`ok`, `client_error`, or `error`), `error` when applicable, `refused` (empty or `step_cap`, `response_cap`, `context_budget`, `tool_not_allowed`), `result_bytes` before transcript capping, and `transcript_truncated` when the original result exceeded the transcript cap. In `full` mode, `result` is redacted before applying the transcript's byte cap to the log copy. When the structured run substitutes a budget notice for an oversized result, the log records that notice. |
-| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `completed`, `error`, `timeout`, `canceled`, or `client_write_error` when a response write or SSE flush fails). HTTP fields are `kind` (`create`, `get`, or `delete`), `http_status` (the committed status, including 200 for errors sent after SSE starts), `failure_class` (the classified failure code or empty), and `delivery` (`json` or `sse`). For MCP, the string fields in this HTTP group are empty and `http_status` is 0. `supplied_history_turns` and `replayed_turns` count caller-supplied and replayed turns, respectively. `history_sha256` hashes the decoded caller-supplied history, when present. `context_product_ids` lists accepted context product IDs. `cards` and `alternatives` list projected product IDs. `dropped_markers` counts dropped markers and `warnings` lists projection warnings. `usage` contains `prompt`, `completion`, and `total` token counts and an `estimated` flag. |
+| `agent ask` | `domain`, `model`, full `question`, full `answer` (raw final model text before rendering or marker cleaning), `steps` (tool-requesting turns), `tool_calls` (including refusals), `refused_step_cap`, `refused_response_cap`, `refused_context_budget`, `refused_tool_not_allowed`, `step_budget_reached`, `context_budget_reached`, and `outcome` (`answered`, `no_answer`, `truncated`, `final_turn_failed`, `completed`, `error`, `timeout`, `canceled`, or `client_write_error` when a response write or SSE flush fails). HTTP fields are `kind` (`create`, `get`, or `delete`), `http_status` (the committed status, including 200 for errors sent after SSE starts), `failure_class` (the classified failure code or empty), and `delivery` (`json` or `sse`). For MCP, the string fields in this HTTP group are empty and `http_status` is 0. `supplied_history_turns` and `replayed_turns` count caller-supplied and replayed turns, respectively. `history_sha256` hashes the decoded caller-supplied history, when present. `context_product_ids` lists accepted context product IDs. `cards` and `alternatives` list projected product IDs. `dropped_markers` counts dropped markers and `warnings` lists projection warnings. `usage` contains `prompt`, `completion`, and `total` token counts and an `estimated` flag. Answer engine fields are `engine` (the digest), `build`, `prompts_sha256`, `tools_sha256`, and `provider_model`. The `counts` object summarizes the tool calls and final projection. |
+
+The same `counts` fields appear in logs and eval rows.
+
+| Field | What it counts |
+|---|---|
+| `first_search`, `searches` | Kind of the first executed search and total searches executed. The kind is `product`, `mixed` (the default or `auto`), `chunk`, `entity`, or `none`. |
+| `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete first-search hits in the model transcript after fitting, including how many lack an opening tool in the active mode. |
+| `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
+| `opened_products`, `opened_passages` | Distinct IDs returned by successful product and passage opens. |
+| `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Outside answer mode, `cards` is absent. |
+| `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. |
+
+`provider_model` is the model reported by the provider on completed turns, `mixed` when reported
+models differ across turns, or `unknown` when none was reported in the allowed
+format. Accepted names are at most 80 characters from `A-Za-z0-9._:/-`.
 
 `response_cap` marks calls refused after the Responses request reaches its
 total tool-call limit. They count in the logs and are omitted from the
@@ -2299,6 +2319,9 @@ The command checks JSON, unique nonempty IDs and boolean `sse` fields for every
 row and validates only the selected asks against the configured agent.
 A completed invocation closes its ledger run once every selected ID has an
 attempt row. Resume with the same `--run-id`, `--out` and `--only` selection.
+Every row, including each turn of a chain, carries an `engine` object and
+the same `counts` object as the request log. The row's `engine.digest`
+corresponds to `engine` on the log line. The other engine field names match.
 The runner syncs every completed attempt before handling cancellation, a
 ledger stop or a permanent provider failure. Recorded failures count as
 attempts and are skipped on resume. Exit `0` means all selected attempts are
@@ -2390,12 +2413,29 @@ HTTP 200 responses.
 For an invalid JSON body, `response` is null and `response_text` retains any
 body that was received. The provider ledger still accounts for usage.
 
-Answer resume checks the snapshot, arm, model, route, ledger manifest and
-settings hash. The settings hash covers the selected request bodies, model and
-prompt configuration, scope, valid-row manifest and leg overrides. With the ask view disabled,
-existing ask runs can continue in their original format without `--snapshot`.
-The version 2 settings projection requires fresh output files and run IDs
-for older snapshot-bound runs.
+Answer resume checks the snapshot, arm, model, route, ledger manifest,
+settings hash and engine digest. The settings hash covers the selected
+request bodies, model and prompt configuration, scope, valid-row manifest
+and leg overrides. Plain ask runs can omit `--snapshot`. A row with a
+missing or different engine digest requires a fresh output file and run ID.
+
+### Compare two versions
+
+Use the same frozen questions, graph snapshot and read settings for both
+versions. Engine digest version 1 covers the effective text prompt, the
+Responses prompt variants rendered with fixed placeholders, both emitted
+tool schemas, and the redacted agent, product text search and embedder
+settings. The build commit, reported provider model and selected questions
+are outside the engine digest.
+
+Set `GKG_AGENT_MAX_STEPS=1` for a one-step probe. It allows one tool round
+followed by a tools-free final turn. The first request is the same as in a
+normal run. Compare `first_search` and the `listed_*` counts, regardless of
+whether the probe row has an answer.
+
+Run the old version again on the same day as a control. A provider can
+change the model behind the same name. Report differences smaller than the
+spread between two runs of one version as “no change shown”.
 
 ### Run a frozen answer gate on the box
 

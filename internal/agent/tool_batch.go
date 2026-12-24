@@ -62,6 +62,8 @@ type toolOutcome struct {
 	searchLegs []map[string]int
 }
 
+var errAnswerToolResultBudget = errors.New("tool result exceeds the answer result budget; narrow the query")
+
 var errToolContextBudget = errors.New("tool-result context budget exhausted; answer from the results already gathered")
 
 // runToolBatch admits calls in request order and publishes their outcomes in
@@ -108,6 +110,7 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 		batchSize = 1 // In serial mode each result can stop admission before the next call runs.
 	}
 	eval := evalObservation(ctx)
+	telemetry := currentAnswerTelemetry(ctx)
 	visible := make([]string, len(calls))
 	for batch := range slices.Chunk(outcomes, batchSize) {
 		var workers errgroup.Group
@@ -181,10 +184,11 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 			}
 			call.ResultBytes = len(raw)
 			call.Truncated = len(raw) > toolResultCap
+			replaced := answer != nil && call.Truncated
 			if answer != nil {
 				answer.Tools = append(answer.Tools, call.Tool)
 				if call.Truncated {
-					raw = json.RawMessage(`{"error":"tool result exceeds the answer result budget; narrow the query"}`)
+					raw, _ = json.Marshal(toolPayload(nil, errAnswerToolResultBudget))
 				} else if call.Err == nil && encErr == nil {
 					answer.Seen.record(call.Tool, outcome.result)
 					if record, ok := outcome.result.(productDetailOut); ok && transcript.opened != nil {
@@ -203,7 +207,6 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				}
 				view.record(item, display)
 			}
-			outcome.result = nil
 			if response != nil && call.Refused == "" {
 				response.executed++
 				if response.calls != nil {
@@ -219,6 +222,14 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 			visible[call.Call-1] = result
 			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]
 			log.ToolCall(ctx, call)
+			if telemetry != nil {
+				counted := call
+				if replaced {
+					counted.Err = errAnswerToolResultBudget
+				}
+				telemetry.recordTool(counted, s.toolRunner(call.Tool) != nil, answer != nil, outcome.result, result)
+			}
+			outcome.result = nil
 			if eval != nil {
 				eval.SearchLegs = append(eval.SearchLegs, outcome.searchLegs...)
 			}

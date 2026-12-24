@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -38,12 +39,23 @@ func checkAskSummaryGolden(t *testing.T, name string, line map[string]any) {
 	for _, key := range []string{
 		"msg", "route", "outcome", "kind", "http_status", "failure_class", "delivery",
 		"supplied_history_turns", "replayed_turns", "history_sha256", "context_product_ids",
-		"cards", "alternatives", "dropped_markers", "warnings", "usage",
+		"cards", "alternatives", "dropped_markers", "warnings", "usage", "provider_model", "counts",
 	} {
 		if value, ok := line[key]; ok {
 			fields[key] = value
 		}
 	}
+	for _, key := range []string{"engine", "prompts_sha256", "tools_sha256"} {
+		value, _ := line[key].(string)
+		if digest, err := hex.DecodeString(value); err != nil || len(digest) != 32 {
+			t.Fatalf("%s = %q, want a SHA-256 digest", key, value)
+		}
+		fields[key] = "fixture-sha256"
+	}
+	if build, _ := line["build"].(string); build == "" {
+		t.Fatal("ask summary has no build")
+	}
+	fields["build"] = "fixture-build"
 	got, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)

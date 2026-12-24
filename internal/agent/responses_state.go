@@ -107,7 +107,9 @@ func (s *Server) writeCreatedResponse(w http.ResponseWriter, ctx context.Context
 	log := obs.AgentAsk(ctx)
 	askID := log.ID
 	write := func(body any) error {
-		logAnswerProjection(log, result.answer, includes["alternatives"])
+		answer := result.answer
+		recordAnswerProjection(ctx, len(answer.Products), len(answer.Alternatives), len(answer.Sources), answer.Dropped.markerCount())
+		logAnswerProjection(log, answer, includes["alternatives"])
 		return writeJSON(w, http.StatusOK, body)
 	}
 	c := run.conversation

@@ -64,6 +64,8 @@ type AgentAskLog struct {
 	droppedMarkers                int
 	usage                         agentAskUsage
 	term                          *AgentTerm
+	engine                        AgentEngine
+	counts                        AgentCounts
 }
 
 type AgentTerm struct {
@@ -234,6 +236,11 @@ func summaryStrings(values []string, summarize func(string) string) []string {
 		out[i] = summarize(value)
 	}
 	return out
+}
+
+// AgentCredentialRedactor masks configured credentials in provider metadata.
+func AgentCredentialRedactor(cfg config.Config) func(string) string {
+	return agentLogRedactor(configuredAgentLogCredentials(cfg)...)
 }
 
 func configuredAgentLogCredentials(cfg config.Config) []string {
@@ -477,6 +484,11 @@ func (l *AgentAskLog) Finish(ctx context.Context, err error) {
 		"warnings", summaryStrings(l.warnings, l.summaryString),
 		"usage", l.usage,
 		"duration_ms", time.Since(l.start).Milliseconds(),
+	}
+	if l.engine.Build != "" {
+		fields = append(fields, "engine", l.engine.Digest, "build", l.engine.Build,
+			"prompts_sha256", l.engine.PromptsSHA256, "tools_sha256", l.engine.ToolsSHA256,
+			"provider_model", l.engine.ProviderModel, "counts", l.counts)
 	}
 	if term := l.term; term != nil {
 		fields = append(fields,

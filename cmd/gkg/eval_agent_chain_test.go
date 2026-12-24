@@ -44,8 +44,13 @@ func TestEvalAgentUnchainedByteGolden(t *testing.T) {
 		}
 		io.WriteString(w, reply)
 	})
+	engine := agent.EngineForConfig(config.Config{})
+	engineJSON, err := json.Marshal(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
 	row, err := evalAgentAnswerRow(t.Context(), h, nil, questions[0], evalAgentMetadata{
-		ID: "fixed", Arm: "DS", Model: "fixture-model", Manifest: "manifest", SnapshotID: "snapshot", SettingsHash: hash,
+		ID: "fixed", Arm: "DS", Model: "fixture-model", Manifest: "manifest", SnapshotID: "snapshot", SettingsHash: hash, Engine: engine,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +59,8 @@ func TestEvalAgentUnchainedByteGolden(t *testing.T) {
 	if err := json.NewEncoder(&output).Encode(row); err != nil {
 		t.Fatal(err)
 	}
-	// The measured elapsed time is the only nondeterministic field.
-	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"e892fa47583f60ae8c248394b26b6afcd42e2066b16ba99df8223b0a06af5923","route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", reply, row.MS)
+	// Build metadata and elapsed time depend on the test invocation.
+	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"e892fa47583f60ae8c248394b26b6afcd42e2066b16ba99df8223b0a06af5923","engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"alternatives":0,"sources":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", engineJSON, reply, row.MS)
 	if output.String() != want {
 		t.Fatalf("output = %s\nwant %s", &output, want)
 	}
@@ -320,8 +325,10 @@ func TestEvalAgentFourTurnChain(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				engine := agent.EngineForConfig(cfg)
+				opt.engineDigest = engine.Digest
 				metadata := evalAgentMetadata{ID: q.id, Arm: opt.arm, Model: agentEvalTestModel, Manifest: f.manifest,
-					SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash, RunID: opt.runID}
+					SnapshotID: opt.snapshotID, SettingsHash: opt.settingsHash, RunID: opt.runID, Engine: engine}
 				execute := func(ctx context.Context, out *os.File, after func(evalAgentStructuredAnswer)) error {
 					enc := json.NewEncoder(out)
 					return runEvalAgentChain(ctx, handler, transport, q, metadata, profile, func() error {

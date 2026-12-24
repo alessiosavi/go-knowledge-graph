@@ -591,7 +591,7 @@ func TestEvalAgentAskRouteUnchanged(t *testing.T) {
 	q := agentEvalQuestion("legacy", false)
 	q["context"] = "ignored by ask"
 	timing := regexp.MustCompile(`"latency_ms":[0-9]+`)
-	baseline := `{"id":"legacy","arm":"DS","model":%q,"manifest":%q,"answer":"Legacy answer.","steps":0,"latency_ms":0,"error_class":null,"evidence":[],"tool_errors":0,"unknown_tools":0,"calls":[{"ask_id":"legacy","host":%q,"status":200,"latency_ms":0,"stream":false,"tools":true,"response_format":"","tool_calls":0,"signature_in":false,"signature_echoed":null,"usage":{"prompt":10,"completion":2,"reasoning":3,"total":15}}],"sse":null,"discarded_extra_content":0}` + "\n"
+	baseline := `{"id":"legacy","arm":"DS","model":%q,"manifest":%q,"engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"alternatives":0,"sources":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"answer":"Legacy answer.","steps":0,"latency_ms":0,"error_class":null,"evidence":[],"tool_errors":0,"unknown_tools":0,"calls":[{"ask_id":"legacy","host":%q,"status":200,"latency_ms":0,"stream":false,"tools":true,"response_format":"","tool_calls":0,"signature_in":false,"signature_echoed":null,"usage":{"prompt":10,"completion":2,"reasoning":3,"total":15}}],"sse":null,"discarded_extra_content":0}` + "\n"
 	for _, route := range []string{"default", "ask"} {
 		t.Run(route, func(t *testing.T) {
 			f := newAgentEvalFixture(t, srv, q)
@@ -608,7 +608,15 @@ func TestEvalAgentAskRouteUnchanged(t *testing.T) {
 				t.Fatalf("want row and call timings, got %q", matches)
 			}
 			got := timing.ReplaceAllString(string(data), `"latency_ms":0`)
-			if want := fmt.Sprintf(baseline, agentEvalTestModel, f.manifest, strings.TrimPrefix(srv.URL, "http://")); got != want {
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine, err := json.Marshal(agent.EngineForConfig(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprintf(baseline, agentEvalTestModel, f.manifest, engine, strings.TrimPrefix(srv.URL, "http://")); got != want {
 				t.Fatalf("ask JSONL changed\n got: %s\nwant: %s", got, want)
 			}
 		})
@@ -957,7 +965,13 @@ func TestEvalAgentAlreadyAnsweredBlock(t *testing.T) {
 		http.Error(w, "unexpected provider send", http.StatusBadRequest)
 	})
 	f := newAgentEvalFixture(t, srv, agentEvalQuestion("a", false), agentEvalQuestion("b", false))
-	answer := map[string]any{"id": "a", "arm": "DS", "model": agentEvalTestModel, "manifest": f.manifest}
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := agent.EngineForConfig(cfg)
+	answer := map[string]any{"id": "a", "arm": "DS", "model": agentEvalTestModel, "manifest": f.manifest,
+		"engine": map[string]any{"digest": engine.Digest}}
 	writeJudgeEvalInput(t, f.out, answer)
 
 	f.dispatch(t, 0, "--only", "a")
