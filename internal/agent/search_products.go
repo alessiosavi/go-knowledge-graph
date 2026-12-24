@@ -54,13 +54,28 @@ func (s *Server) searchProductHits(ctx context.Context, hits []searchHitOut, que
 	return hits, ""
 }
 
-func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbedding, out *searchOut, domain string, limit int) {
+func (s *Server) searchMeaningHits(ctx context.Context, future *search.QueryEmbedding, out *searchOut, domain string, limit int, kind string) {
+	tool := ctx
+	if kind == "auto" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(tool, s.cfg.ProductText.AutoBudget())
+		defer cancel()
+	}
 	remaining := limit - len(out.Hits)
 	excluded := make([]string, 0, len(out.Hits))
 	for _, hit := range out.Hits {
 		excluded = append(excluded, hit.ID)
 	}
 	err := s.store.CheckProductTextIndex(ctx)
+	if err == nil && kind == "auto" && answerMode(ctx) != nil && !future.Started() {
+		// Answer mode has no entity leg that waits for the question embedding.
+		// Allow the same wait here, then start the budget for the read.
+		if _, err = future.WaitWithinVectorBudget(tool); err == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(tool, s.cfg.ProductText.AutoBudget())
+			defer cancel()
+		}
+	}
 	var result graph.ProductTextSearchResult
 	if err == nil {
 		var vec []float64

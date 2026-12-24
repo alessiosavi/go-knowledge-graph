@@ -480,6 +480,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 	}
 	scope := requestScope(ctx)
 	domain := scope.Root
+	regularKind := kind
 	productLimit := 0
 	if kind == "product" {
 		if strings.TrimSpace(args.Query) == "" {
@@ -490,7 +491,12 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		}
 		productLimit = limit
 	} else if kind == "auto" {
-		productLimit = min(s.cfg.Agent.SearchProductSlots(), limit/2)
+		productLimit = limit / 2
+		if answerMode(ctx) != nil {
+			regularKind = "chunk"
+		} else {
+			productLimit = min(s.cfg.Agent.SearchProductSlots(), productLimit)
+		}
 	}
 
 	emb := s.emb
@@ -509,12 +515,12 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 
 	var regular []search.Hit
 	var bestPassage search.Hit
-	if kind != "product" {
+	if regularKind != "product" {
 		opts := []search.Option{search.InScope(scope), search.InDateWindow(window)}
-		if kind == "auto" {
+		if regularKind == "auto" {
 			opts = append(opts, search.ReservePassage(func(hit search.Hit) { bestPassage = hit }))
 		}
-		regular, err = search.Query(ctx, s.store, emb, args.Query, kind, limit, evalSearchOptions(ctx, opts)...)
+		regular, err = search.Query(ctx, s.store, emb, args.Query, regularKind, limit, evalSearchOptions(ctx, opts)...)
 		if err != nil {
 			return searchOut{}, err
 		}
@@ -535,12 +541,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 			if searchMeaning && len(out.Hits) < productLimit {
 				out.MeaningError = availability
 				if future != nil {
-					if kind == "auto" {
-						var cancel context.CancelFunc
-						meaningCtx, cancel = context.WithTimeout(ctx, s.cfg.ProductText.AutoBudget())
-						defer cancel()
-					}
-					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit)
+					s.searchMeaningHits(meaningCtx, future, &out, domain, productLimit, kind)
 				}
 			}
 		}

@@ -590,9 +590,10 @@ product tool returns an error if its required metadata exceeds the budget.
 For product questions, the agent is prompted to read the product record and
 linked passages, cite both, and say whether they agree. Agent search can return
 product hits, and product pages expose `chunk_ids` for reading passages with
-`get_chunks`. In mixed search (`kind=auto`), `GKG_AGENT_SEARCH_PRODUCTS`
-(`agent.search_products`) caps product hits (default 3, valid integers 1–20).
-Product hits can fill at most half the requested limit. With
+`get_chunks`. In mixed search (`kind=auto` or omitted), answer mode gives products
+up to half the result limit and fills the remaining slots with passages.
+Outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3,
+valid integers 1–20) caps product hits, up to half the result limit. With
 `GKG_PRODUCT_TEXT_SEARCH=on`, both agent prompt modes ask for an additional
 `kind=product` search with `limit=10` using the shopper's whole description in
 their language.
@@ -1118,6 +1119,7 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
 | `agent.ask_view` | `GKG_AGENT_ASK_VIEW` | Uses the structured run for HTTP text answers. Defaults to `false`. |
+| `agent.search_products` | `GKG_AGENT_SEARCH_PRODUCTS` | Caps product hits in mixed search outside answer mode. Defaults to 3, with valid integers 1–20 and at most half the result limit. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a
 separate cache identity for GCP auth or non-default generation settings. The
@@ -1456,10 +1458,11 @@ run without judge workers, so `overrides.judge.mode` is always `off`.
 The rest of `overrides` records the configured graph URI and server settings.
 Both blocks are excluded from the hash. The server API key and endpoint
 credentials use literal `<set>` or `<unset>` markers. The agent block records
-`search_products` and the SHA-256 of the effective system prompt, which includes
-the described-product rule when `GKG_PRODUCT_TEXT_SEARCH=on`. Hashes captured
-with an earlier release therefore differ even at default settings; recapture
-baselines with the release used for the comparison.
+`search_products` (the mixed-search cap outside answer mode) and the SHA-256 of
+the effective system prompt, which includes the described-product rule when
+`GKG_PRODUCT_TEXT_SEARCH=on`. Hashes captured with an earlier release therefore
+differ even at default settings; recapture baselines with the release used for
+the comparison.
 
 Exit codes are 0 for success, 1 for a configuration or output error, and 2
 for incorrect usage. `gkg eval-settings -h` prints usage to stdout and exits 0.
@@ -2125,11 +2128,13 @@ scope returns not found.
 
 Chunk and mixed search can fuse BM25 and cosine rankings over stored passage
 embeddings. Entity-only and product-only lookups keep their dedicated search
-paths. Mixed search puts an exact entity name first, then alternates passages
-and entities by rank within each kind. The agent reserves the best fused
-passage when it has room for evidence alongside product hits. An exact entity
-takes priority in a one-hit search. Without an exact entity, a one-hit agent
-search prefers the passage when dense retrieval contributes.
+paths. Outside answer mode, mixed search with dense hits puts an exact entity
+name first, then alternates passages and entities by rank within each kind.
+The agent reserves the best fused passage when it has room for evidence
+alongside product hits. A one-hit agent search gives priority to an exact
+entity name. When dense retrieval finds a passage and there is no exact
+entity match, the passage takes the slot. In answer mode, mixed search lists
+products and passages, with a passage in a one-hit search.
 
 Set `GKG_CHUNK_VECTORS` on the gkg process, or `chunk_vectors.mode` in YAML.
 

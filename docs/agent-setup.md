@@ -64,9 +64,10 @@ For HTTP endpoints, `X-Gkg-Ask-Id` correlates the response with its log records.
 Use `full` to add tool results or `off` to disable agent records. See
 [agent request logs](../USAGE.md#agent-request-logs).
 
-Inside `ask`, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product
-hits in mixed searches (default 3, valid integers 1–20, at most half the
-requested result limit). With `GKG_PRODUCT_TEXT_SEARCH=on`, the agent is also
+In mixed searches outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS`
+(`agent.search_products`) caps product hits (default 3, valid integers 1–20,
+at most half the result limit). In answer mode, products get up to half and
+passages fill the rest. With `GKG_PRODUCT_TEXT_SEARCH=on`, the agent is also
 prompted to search products using the shopper's full description in their
 language, alongside keyword searches.
 
