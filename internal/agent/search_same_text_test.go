@@ -154,3 +154,17 @@ func TestAgentSameTextDropsLastReferencesBeforeHits(t *testing.T) {
 		})
 	}
 }
+
+// The model picks the search kind from the search description. Mentioning
+// passages there draws it away from product searches.
+func TestSameTextIsExplainedWherePassagesAreRead(t *testing.T) {
+	for _, def := range toolDefs() {
+		wire, err := json.Marshal(def.Function)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Contains(string(wire), "same_text"), def.Function.Name == "get_chunks"; got != want {
+			t.Errorf("%s mentions same_text: %t, want %t", def.Function.Name, got, want)
+		}
+	}
+}

@@ -195,7 +195,7 @@ func toolDefs() []toolDef {
 				"A products_error such as timeout or index_unavailable means title matches are unknown. "+
 				"Product hits can carry match=title|meaning, with key (matched attribute), checked (whether the store and key belong to the active release) and excerpt (matched text) for meaning hits, and meaning_error=timeout|unavailable means meaning matches are unknown. "+
 				"A true meaning_partial or meaning_truncated means meaning results may be incomplete, so treat a missing product as inconclusive. "+
-				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10. "+search.SameTextDescription,
+				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10.",
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -227,7 +227,7 @@ func toolDefs() []toolDef {
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": chunkread.MaxIDs, "description": "1–20 chunk ids from search hits or a product page's chunk_ids"},
+					"ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": chunkread.MaxIDs, "description": "1–20 chunk ids from search hits, a hit's same_text list (other passages with the same text) or a product page's chunk_ids"},
 					"neighbours":     map[string]any{"type": "integer", "minimum": 0, "maximum": chunkread.MaxNeighbours, "description": "chunks before and after each requested chunk (default 0, maximum 2)"},
 					"with_products":  map[string]any{"type": "boolean", "default": true, "description": "Include products linked to the chunk's document and exact identifier matches on its full text (default true)"},
 					"products_limit": map[string]any{"type": "integer", "minimum": 1, "maximum": chunkread.MaxProductsLimit, "default": chunkread.DefaultProductsLimit, "description": chunkread.ProductsLimitDescription},
