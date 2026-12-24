@@ -132,6 +132,18 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 	if total <= budget {
 		return out, nil
 	}
+	if dropped := dropSearchReferences(out.Hits, total-budget); dropped > 0 {
+		total -= dropped
+		if total <= budget {
+			return out, nil
+		}
+		for i, hit := range out.Hits {
+			sizes[i], err = searchHitSize(hit)
+			if err != nil {
+				return searchOut{}, err
+			}
+		}
+	}
 	matchedProducts := out.Hits[0].Match != ""
 	if matchedProducts {
 		// Keep identifying and matched evidence on every product before
@@ -216,6 +228,27 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 	out.HitsOmitted = len(out.Hits) - len(hits)
 	out.Hits = hits
 	return out, nil
+}
+
+// dropSearchReferences cuts the lowest-ranked references first, preserving
+// each group's total. It returns the number of encoded bytes saved.
+func dropSearchReferences(hits []searchHitOut, excess int) int {
+	saved := 0
+	for i := len(hits) - 1; i >= 0 && saved < excess; i-- {
+		hit := &hits[i]
+		for len(hit.SameText) > 0 && saved < excess {
+			last := len(hit.SameText) - 1
+			raw, _ := json.Marshal(hit.SameText[last]) // The reference contains only strings.
+			hit.SameText = hit.SameText[:last]
+			saved += len(raw)
+			if last == 0 {
+				saved += len(`,"same_text":[]`) // omitempty drops the entire field.
+			} else {
+				saved++ // separator
+			}
+		}
+	}
+	return saved
 }
 
 func searchHitSize(hit searchHitOut) (int, error) {

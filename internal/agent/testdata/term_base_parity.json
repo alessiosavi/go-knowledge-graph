@@ -1,7 +1,7 @@
 {
   "ask": {
     "request_sha256": [
-      "8c1b34823c76d6ee52201b76a7f121536ac1462f3fadaab31ca55f64dd41cea0",
+      "bc7ced619b3d34d73f1e43c19f1ef5f30938276da637492d02d02bc46d56736e",
       "5853c2cafcc15e6bfc7f245bbe4602b1a215f9f88216d31c30bf2dc1fc10b5d6"
     ],
     "http_status": 200,
@@ -51,8 +51,8 @@
   },
   "responses/no-vocabulary/append": {
     "request_sha256": [
-      "030348574025366a9f8751e3040ecef70b978bd2b425a0db1c6284e0014ced54",
-      "7846e568876de1cbfaeae97af0630ff579d548b205c69afa0d78e14c550cd1e6"
+      "c69f6b498b0220fc29582aa9d2a36bfccf5c63857d2e40849dd837efd99923b7",
+      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
     ],
     "http_status": 200,
     "reply": {
@@ -160,9 +160,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5586,
+        "input_tokens": 5213,
         "output_tokens": 20,
-        "total_tokens": 5606,
+        "total_tokens": 5233,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -174,8 +174,8 @@
   },
   "responses/no-vocabulary/replace": {
     "request_sha256": [
-      "cb748a8b998c4f3d51e1cfe55ba1da5ecbe5be54f3ed08ca053d5ebdf8683fb6",
-      "137d78342b085823cb6b410d068b39b8d7b3ea44f46027e5c84bf5d61dd726d4"
+      "a7a43e7e335a5d26079198a6f715ca87fcd191a39cbb4c1056d3ab3ce9e592f8",
+      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
     ],
     "http_status": 200,
     "reply": {
@@ -283,9 +283,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5484,
+        "input_tokens": 5112,
         "output_tokens": 20,
-        "total_tokens": 5504,
+        "total_tokens": 5132,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -297,8 +297,8 @@
   },
   "responses/stored/append": {
     "request_sha256": [
-      "ee6886a9cce087841e8562acf6f924807df4abaf5d4b2eb96af6d986053a9667",
-      "d8014dc08cf78211fe1a9d46993d2ef12cbc02d2a5b616ea84bffede5a2907b8"
+      "106581b7176f047708fa73824546585e67cb76e65f0b62de581957148ac7e914",
+      "23ee0d0cad53312d34176028281168ce4094adaa25ec59cf3ff898d68a58fc50"
     ],
     "http_status": 200,
     "reply": {
@@ -406,9 +406,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5582,
+        "input_tokens": 5210,
         "output_tokens": 20,
-        "total_tokens": 5602,
+        "total_tokens": 5230,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -420,8 +420,8 @@
   },
   "responses/stored/replace": {
     "request_sha256": [
-      "1572475a2a275f0db22bfe2470db48ca4616c439fa852a2594dd39840f964f1e",
-      "009b15d7915c51f9086420bfe8fd261f1198f9335267479c4ed362e707796f3a"
+      "519497cfe81148cc71c30d927a42cb06fdfc977dc97b713c4ea81d8bfa96a0f2",
+      "1590383428fba8a806928b1e405e038eeae1dd2d2b540d4376db879bdb465ac3"
     ],
     "http_status": 200,
     "reply": {
@@ -529,9 +529,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5482,
+        "input_tokens": 5109,
         "output_tokens": 20,
-        "total_tokens": 5502,
+        "total_tokens": 5129,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -543,8 +543,8 @@
   },
   "responses/unapplied/append": {
     "request_sha256": [
-      "030348574025366a9f8751e3040ecef70b978bd2b425a0db1c6284e0014ced54",
-      "7846e568876de1cbfaeae97af0630ff579d548b205c69afa0d78e14c550cd1e6"
+      "c69f6b498b0220fc29582aa9d2a36bfccf5c63857d2e40849dd837efd99923b7",
+      "3fdebc85407dffa65e21b2635eb2e3d6c91bdaa976cd41c5eb1a76df8cb7c795"
     ],
     "http_status": 200,
     "reply": {
@@ -652,9 +652,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5586,
+        "input_tokens": 5213,
         "output_tokens": 20,
-        "total_tokens": 5606,
+        "total_tokens": 5233,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true
@@ -666,8 +666,8 @@
   },
   "responses/unapplied/replace": {
     "request_sha256": [
-      "cb748a8b998c4f3d51e1cfe55ba1da5ecbe5be54f3ed08ca053d5ebdf8683fb6",
-      "137d78342b085823cb6b410d068b39b8d7b3ea44f46027e5c84bf5d61dd726d4"
+      "a7a43e7e335a5d26079198a6f715ca87fcd191a39cbb4c1056d3ab3ce9e592f8",
+      "6570b506c61f90007f29e01cf9a2577c7b7e568f9099f46ae40d2edaa129b752"
     ],
     "http_status": 200,
     "reply": {
@@ -775,9 +775,9 @@
         ]
       },
       "usage": {
-        "input_tokens": 5484,
+        "input_tokens": 5112,
         "output_tokens": 20,
-        "total_tokens": 5504,
+        "total_tokens": 5132,
         "steps": 1,
         "tool_calls": 1,
         "estimated": true

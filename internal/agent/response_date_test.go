@@ -54,7 +54,7 @@ func TestResponseDateRules(t *testing.T) {
 							in.instructions = ""
 						}
 						if !conversation {
-							in.reference = responsePromptReference{catalogue: in.reference.catalogue}
+							in.reference = responsePromptReference{}
 						}
 						if !domain {
 							ctx = t.Context()

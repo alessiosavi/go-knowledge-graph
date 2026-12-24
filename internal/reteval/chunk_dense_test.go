@@ -19,7 +19,7 @@ func (*denseGateStore) ChunkDenseEligible(_ context.Context, override *bool, spa
 }
 
 func (*denseGateStore) ChunkDenseRound(context.Context, []float64, int, graph.Scope, graph.DateWindow, string) ([]graph.ChunkDenseHit, error) {
-	return []graph.ChunkDenseHit{{ChunkSearchRow: graph.ChunkSearchRow{ID: "dense-gold", Domain: "child"}}}, nil
+	return []graph.ChunkDenseHit{{ChunkSearchRow: graph.ChunkSearchRow{ID: "dense-gold", Domain: "child", Text: "Dense evidence."}}}, nil
 }
 
 func TestEvalSearchAtAppliesChunkDenseOverride(t *testing.T) {

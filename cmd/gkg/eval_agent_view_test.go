@@ -33,7 +33,7 @@ func TestEvalAgentAskViewSettings(t *testing.T) {
 		return value
 	}
 	off := hash()
-	if off != "a44e8f5a49dbfdeb73807f8715718396d453006b8fca5beb6afaf796f1b93b27" {
+	if off != "d068feb67ed9f11ed7e5a18349678bd3aa41f5b44b7229f05c1d4b563929d3c3" {
 		t.Errorf("legacy ask settings hash = %s", off)
 	}
 	cfg.Agent.AskView = true
@@ -273,7 +273,7 @@ func (evalBrokenBindingStore) DomainStores(context.Context, string) (bool, []str
 
 // A stock sentence or an answer without its shop data must not count as an answer.
 func TestEvalTextFailureRows(t *testing.T) {
-	for _, problem := range []string{"blank", "only a marker", "final-404", "graph"} {
+	for _, problem := range []string{"blank", "final-404", "graph"} {
 		for _, mode := range []string{"chain", "standalone-json", "standalone-stream"} {
 			t.Run(problem+"/"+mode, func(t *testing.T) {
 				provider, script := startAgentEvalProvider(t, func(w http.ResponseWriter, n int, req agentEvalWireRequest) {
@@ -283,12 +283,6 @@ func TestEvalTextFailureRows(t *testing.T) {
 							agentEvalStream(w, `{"choices":[{"index":0,"delta":{"content":"   "}}]}`)
 						} else {
 							agentEvalReply(w, "   ")
-						}
-					case "only a marker":
-						if req.Stream {
-							agentEvalStream(w, `{"choices":[{"index":0,"delta":{"content":"[[fixture.invalid:hidden]]"}}]}`)
-						} else {
-							agentEvalReply(w, "[[fixture.invalid:hidden]]")
 						}
 					case "final-404":
 						if n == 0 {

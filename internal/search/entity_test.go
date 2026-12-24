@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -39,13 +40,13 @@ func TestTopHitsKeepsIDAroundTiedChunk(t *testing.T) {
 	lessMentioned := Hit{Kind: "entity", ID: "a", Score: score, mentions: 1}
 	t.Run("entity_and_chunk", func(t *testing.T) {
 		hits := topHits([]Hit{moreMentioned, chunk}, 2)
-		if want := []Hit{chunk, moreMentioned}; !slices.Equal(hits, want) {
+		if want := []Hit{chunk, moreMentioned}; !reflect.DeepEqual(hits, want) {
 			t.Fatalf("topHits = %+v, want %+v", hits, want)
 		}
 	})
 	t.Run("chunk_between_entities_at_cutoff", func(t *testing.T) {
 		hits := topHits([]Hit{moreMentioned, lessMentioned, chunk}, 2)
-		if want := []Hit{lessMentioned, chunk}; !slices.Equal(hits, want) {
+		if want := []Hit{lessMentioned, chunk}; !reflect.DeepEqual(hits, want) {
 			t.Fatalf("topHits = %+v, want %+v", hits, want)
 		}
 	})
@@ -96,7 +97,7 @@ func TestEntityHitsBatchesAndFiltersVectorIDs(t *testing.T) {
 				{Domain: "scope", Kind: "entity", ID: "first", Title: "First", Score: RRF(0), Snippet: "person", mentions: 2},
 				{Domain: "scope", Kind: "entity", ID: "second", Title: "Second", Score: RRF(1), mentions: 3},
 			}
-			if !slices.Equal(hits, want) {
+			if !reflect.DeepEqual(hits, want) {
 				t.Fatalf("entityHits = %+v, want %+v", hits, want)
 			}
 		})
@@ -117,7 +118,7 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	defer cancel()
 	hits := entityCandidates(ctx, st, st.text, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), 3, options{scope: graph.Exact("scope")})
 	want := []Hit{{Domain: "scope", Kind: "entity", ID: "known", Title: "Known", Score: RRF(0) + RRF(0), mentions: 3}}
-	if !slices.Equal(hits, want) {
+	if !reflect.DeepEqual(hits, want) {
 		t.Fatalf("entityCandidates = %+v, want %+v", hits, want)
 	}
 	if got := logs.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, st.err.Error()) {
@@ -127,7 +128,7 @@ func TestEntityHitsKeepsKnownIDsAfterBatchError(t *testing.T) {
 	st.lookups = nil
 	logs.Reset()
 	hits = entityCandidates(ctx, st, st.text, NewQueryEmbedding(ctx, fixedQueryVector{}, "query"), 3, options{scope: graph.Exact("scope")})
-	if !slices.Equal(hits, want) || len(st.lookups) != 0 || logs.Len() != 0 {
+	if !reflect.DeepEqual(hits, want) || len(st.lookups) != 0 || logs.Len() != 0 {
 		t.Fatalf("known-only vector hits = %+v, lookups = %v, logs = %q, want %+v and no lookups or logs", hits, st.lookups, logs.String(), want)
 	}
 }

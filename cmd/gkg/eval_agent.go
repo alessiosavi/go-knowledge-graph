@@ -99,7 +99,6 @@ type evalAgentStructuredAnswer struct {
 	Calls            []llmusage.Call      `json:"calls"`
 	SearchLegs       []map[string]int     `json:"search_legs"`
 
-	NamedProducts *agent.EvalNamedProducts `json:"named_products,omitempty"`
 	*evalgate.ChainTurn
 }
 
@@ -639,7 +638,7 @@ func evalAgentAnswerRow(ctx context.Context, handler http.Handler, transport *ll
 		row.Calls = transport.TakeCalls(q.id)
 	}
 	row.MS, row.HTTPStatus = time.Since(started).Milliseconds(), w.status
-	row.PreCleaningReply, row.NamedProducts = observation.AnswerText, observation.NamedProducts
+	row.PreCleaningReply = observation.AnswerText
 	if observation.Evidence != nil {
 		row.VisibleEvidence = observation.Evidence
 	}

@@ -21,7 +21,12 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	got, _ := readEvalSettings(t)
 	assertSettingsKeys(t, got, "projection", "overrides", "asserted", "hash")
 	proj := got["projection"].(map[string]any)
-	assertSettingsKeys(t, proj, "version", "judge", "agent", "gcp", "embedder", "limits")
+	assertSettingsKeys(t, proj, "version", "leg_overrides", "judge", "agent", "gcp", "embedder", "limits")
+	legs := proj["leg_overrides"].(map[string]any)
+	assertSettingsKeys(t, legs, "chunk_same_text")
+	if legs["chunk_same_text"] != true {
+		t.Errorf("default grouping = %v, want true", legs["chunk_same_text"])
+	}
 	if proj["version"] != float64(2) {
 		t.Errorf("settings projection version = %v, want 2", proj["version"])
 	}

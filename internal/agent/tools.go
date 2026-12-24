@@ -39,8 +39,10 @@ type searchHitOut struct {
 	ExcerptCut    *bool   `json:"excerpt_cut,omitempty"`
 	TextTruncated *bool   `json:"text_truncated,omitempty"`
 
-	DocumentDate       *time.Time `json:"document_date,omitempty"`
-	DocumentDateSource *string    `json:"document_date_source,omitempty"`
+	DocumentDate       *time.Time                `json:"document_date,omitempty"`
+	DocumentDateSource *string                   `json:"document_date_source,omitempty"`
+	SameText           []search.PassageReference `json:"same_text,omitempty"`
+	SameTextTotal      int                       `json:"same_text_total,omitempty"`
 }
 
 type searchOut struct {
@@ -191,7 +193,7 @@ func toolDefs() []toolDef {
 				"A products_error such as timeout or index_unavailable means title matches are unknown. "+
 				"Product hits can carry match=title|meaning, with key (matched attribute), checked (whether the store and key belong to the active release) and excerpt (matched text) for meaning hits, and meaning_error=timeout|unavailable means meaning matches are unknown. "+
 				"A true meaning_partial or meaning_truncated means meaning results may be incomplete, so treat a missing product as inconclusive. "+
-				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10.",
+				"Since/until filter chunk hits by document date and do not apply to products. Start with limit 10. "+search.SameTextDescription,
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -556,6 +558,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		out.Hits = append(out.Hits, searchHitOut{
 			Kind: h.Kind, ID: h.ID, Title: h.Title, Score: &h.Score, Snippet: &h.Snippet, DocumentID: h.DocID, Domain: &h.Domain,
 			DocumentDate: h.DocumentDate, DocumentDateSource: h.DocumentDateSource,
+			SameText: h.SameText, SameTextTotal: h.SameTextTotal,
 		})
 	}
 	return out, nil

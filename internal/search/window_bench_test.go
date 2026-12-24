@@ -28,7 +28,7 @@ CREATE (d:Document {id:$tag + 'd' + toString(i), window_bench:$tag, domain:$tag,
                     document_date:CASE WHEN i < 80 THEN '2102-01-01T00:00:00.000000000Z'
                                        ELSE '2102-01-02T00:00:00.000000000Z' END})
 CREATE (d)-[:HAS_CHUNK]->(:Chunk {id:d.id + '-c0', doc_id:d.id, window_bench:$tag, domain:$tag, domain_tok:$token,
-                                text:CASE WHEN i < 800 THEN $tag + ' matching catalogue passage'
+                                text:CASE WHEN i < 800 THEN $tag + ' matching catalogue passage ' + toString(i)
                                           ELSE 'unrelated catalogue passage' END})`, params); err != nil {
 		b.Fatal(err)
 	}

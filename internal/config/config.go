@@ -270,8 +270,6 @@ type AgentConfig struct {
 	CompactTokens       int           `yaml:"compact_tokens"`
 	ContextWindowTokens int           `yaml:"context_window_tokens"` // zero when the model window is unknown
 	SearchProducts      int           `yaml:"search_products"`       // product slots in mixed search before applying the result limit
-
-	AnswerNamedProducts bool `yaml:"answer_named_products"` // Owner: Claude (gkg answer quality). Make default-on and remove after the live gate passes and the owner enables it on all boxes.
 }
 
 // SearchProductSlots also supplies the default for callers using a literal Config.

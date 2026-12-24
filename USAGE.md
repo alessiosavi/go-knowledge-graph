@@ -383,6 +383,14 @@ options:
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
 
+  Passages with the same text share one search result across REST, MCP, the
+  web UI and the agent. Search removes HTML comments and collapses whitespace
+  for comparison, preserving case, digits and punctuation. The best ranked
+  passage keeps its place. With repeats, search can return fewer hits than
+  requested. A hit can list up to 20 other passages in `same_text` and gives
+  the candidate count for those copies in `same_text_total`. Open a listed
+  passage by ID with `get_chunks` to see its document, pages and products.
+
   In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
   `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
   such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify
@@ -761,13 +769,6 @@ must be bound to the domain. History text can use up to 1,000 characters
 per turn and 4 KiB total. The caller must provide history from the same
 domain. Each request reads its own evidence.
 
-With `GKG_AGENT_ANSWER_NAMED_PRODUCTS=true`, the agent starts with catalogue
-candidates from stores bound to the request domain when a phrase of two to five
-words in the current question starts a product title. For a named product line,
-the agent is prompted to open and cite one fitting example and offer to show
-others. Single-word names, exact codes and references found only in the
-conversation history continue to use normal retrieval.
-
 The response uses contract `gkg-answer/2`. Treat `output_text` as unverified
 model text. `products` contains cards for products the answer cites, including
 matches and products the shopper asked about. Fit is unverified. When the
@@ -1103,7 +1104,6 @@ environment overrides, and the GCP clients reject redirects. See the
 | `judge.reasoning_effort` | `GKG_JUDGE_REASONING_EFFORT` | Omitted by default. |
 | `agent.reasoning_efforts` | `GKG_AGENT_REASONING_EFFORTS` | YAML list or comma-separated env value. An explicitly empty list disables the capability. |
 | `agent.ask_view` | `GKG_AGENT_ASK_VIEW` | Uses the structured run for HTTP text answers. Defaults to `false`. |
-| `agent.answer_named_products` | `GKG_AGENT_ANSWER_NAMED_PRODUCTS` | Adds title-prefix catalogue candidates to structured answers. Defaults to `false`. |
 
 The judge uses `json_object` as its response format. Judge v1 requests use a
 separate cache identity for GCP auth or non-default generation settings. The
@@ -2248,7 +2248,8 @@ Arm names label the reports. Set `--leg chunk_dense=true` to enable dense
 reads for the eval against a ready snapshot while regular reads stay in
 `backfill`. The eval opens the index read-only, checks the embedding space and
 applies the same scope, date and admission rules. Set
-`--leg chunk_dense=false` for the lexical passage baseline.
+`--leg chunk_dense=false` for the lexical passage baseline. Set
+`--leg chunk_same_text=false` to list passages with the same text separately.
 
 Comparison reports treatment-minus-baseline recall deltas and paired
 percentile 95% confidence intervals by slice, kind, query variant and K.

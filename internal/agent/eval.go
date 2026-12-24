@@ -120,14 +120,6 @@ type EvalEvidence struct {
 	Error     bool            `json:"error"`
 }
 
-// EvalNamedProducts captures detected spans and the catalogue block sent in answer mode.
-type EvalNamedProducts struct {
-	Names      []string `json:"names"`
-	Shown      int      `json:"shown"`
-	BlockBytes int      `json:"block_bytes"`
-	Block      string   `json:"block"`
-}
-
 // EvalObservation collects data for one eval request. Read it after the request finishes.
 type EvalObservation struct {
 	Evidence              []EvalEvidence
@@ -138,7 +130,6 @@ type EvalObservation struct {
 	Err                   error
 	Unanswered            string // Why a text ask replied with a stock sentence: no_answer or final_turn_failed.
 	AnswerText            string // Final reply before citation markers are removed, for answer mode only.
-	NamedProducts         *EvalNamedProducts
 	SearchLegs            []map[string]int
 }
 
@@ -217,11 +208,6 @@ func EvalResponsePrompts(cfg config.Config) map[string]EvalResponsePrompt {
 		ProductIDs: []string{"shop.example:fixture"},
 		History:    []HistoryTurn{{Role: "user", Text: "Compare \"the first one\".\nUse the manual."}},
 	}}
-	if cfg.Agent.AnswerNamedProducts {
-		reference.catalogue, _ = renderAnswerNamedProductRows(graph.ProductNameMatches{{
-			Span: "Fixture Lamp", Total: 1, Products: []graph.Product{{ProductID: "shop.example:fixture", Title: "Fixture Lamp"}},
-		}})
-	}
 	in := responsePromptInput{
 		input: "What fits?", reference: reference,
 		maxProducts: cfg.Agent.AnswerProductLimit(), callLimit: cfg.Agent.ToolCallLimit(),
@@ -241,7 +227,7 @@ func EvalResponsePrompts(cfg config.Config) map[string]EvalResponsePrompt {
 		prompt := renderResponsePrompts(context.Background(), cfg, in, "0000000000000000")
 		variants[variant.name] = EvalResponsePrompt{
 			System: prompt.messages[0].Content, User: prompt.messages[1].Content,
-			FinalSystem: prompt.finalSystem, FinalUser: prompt.finalUser,
+			FinalSystem: prompt.finalSystem, FinalUser: prompt.messages[1].Content,
 		}
 	}
 	return variants

@@ -49,9 +49,13 @@ func TestAnswerSeenIndexFromEachTool(t *testing.T) {
 		},
 	}
 	for i := range 100 {
+		text := passage
+		if i != 0 {
+			text = fmt.Sprintf("Lamp passage %d.", i)
+		}
 		st.chunks = append(st.chunks, graph.ChunkSearchRow{
 			ID: fmt.Sprintf("search-%03d", i), DocID: "search-doc", Title: strings.Repeat("lamp ", 400),
-			Text: passage, Domain: answerTestDomain,
+			Text: text, Domain: answerTestDomain,
 		})
 	}
 	var ids []string

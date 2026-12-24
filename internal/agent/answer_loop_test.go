@@ -22,15 +22,6 @@ type answerTestStore struct {
 	found     graph.ProductSearchResult
 	index     *graph.ProductMentionIndex
 	readChunk func(string) (graph.Chunk, error)
-
-	matchNames func(context.Context, string, string) (graph.ProductNameMatches, error)
-}
-
-func (s *answerTestStore) MatchProductNames(ctx context.Context, text, domain string) (graph.ProductNameMatches, error) {
-	if s.matchNames == nil {
-		return nil, nil
-	}
-	return s.matchNames(ctx, text, domain)
 }
 
 func (s *answerTestStore) DocumentsInWindow(_ context.Context, _ graph.Status, scope graph.Scope, limit int, _ graph.DateWindow) ([]graph.Document, error) {
@@ -283,7 +274,7 @@ func testAnswerSearchFitted(t *testing.T, kind string) {
 	for i := range 100 {
 		id := fmt.Sprintf("hit-%03d", i)
 		st.entities = append(st.entities, graph.EntitySearchRow{ID: id, Name: title, Domain: answerTestDomain})
-		st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: id, Title: title, Text: "Lamp passage.", Domain: answerTestDomain})
+		st.chunks = append(st.chunks, graph.ChunkSearchRow{ID: id, Title: title, Text: "Lamp passage " + id + ".", Domain: answerTestDomain})
 	}
 	args := fmt.Sprintf(`{"query":"lamp","kind":%q,"limit":100}`, kind)
 	s, stub := newAnswerTestServer(t, st, 2, toolCallReply("search", "search", args), contentReply("Lamp"))

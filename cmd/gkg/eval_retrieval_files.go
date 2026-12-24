@@ -15,6 +15,7 @@ import (
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 func evalLegFlags(fs *flag.FlagSet, legs *map[string]bool) {
@@ -24,7 +25,7 @@ func evalLegFlags(fs *flag.FlagSet, legs *map[string]bool) {
 		if !ok || err != nil || name == "" || strings.ContainsAny(name, " \t\r\n") {
 			return errors.New("expected a leg name and boolean")
 		}
-		if name != "chunk_dense" {
+		if name != "chunk_dense" && name != search.ChunkSameTextLeg {
 			return fmt.Errorf("unsupported retrieval leg %q", name)
 		}
 		if _, exists := (*legs)[name]; exists {

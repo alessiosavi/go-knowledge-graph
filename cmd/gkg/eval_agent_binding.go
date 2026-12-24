@@ -12,6 +12,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/reteval"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions []evalAgentQuestion, manifest *reteval.Manifest) (string, error) {
@@ -24,7 +25,7 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 	settings["today"] = today
 	settings["provider_arm"] = opt.providerArm
 	settings["exact_scope"] = opt.exactScope || opt.route == evalAskRoute
-	settings["leg_overrides"] = opt.legs
+	settings["leg_overrides"] = search.EvalLegSettings(opt.legs)
 	settings["valid_rows"] = manifest
 	settings["facts"] = cfg.Facts
 	settings["product_text_search"] = map[string]any{

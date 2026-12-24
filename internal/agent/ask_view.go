@@ -120,6 +120,9 @@ func (v *askViewRun) record(item EvidenceItem, result any) {
 		for _, hit := range out.Hits {
 			if hit.Kind == "chunk" {
 				v.recordPassage(hit.ID, hit.DocumentID, hit.Title)
+				for _, ref := range hit.SameText {
+					v.recordPassage(ref.ID, ref.DocID, ref.Title)
+				}
 			}
 		}
 	case chunkread.Result:

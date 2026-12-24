@@ -31,6 +31,13 @@ type Store interface {
 	EntitySearchRowsByID(ctx context.Context, ids []string) ([]graph.EntitySearchRow, error)
 }
 
+// PassageReference identifies another passage in the same text group.
+type PassageReference struct {
+	ID    string `json:"id"`
+	DocID string `json:"document_id"`
+	Title string `json:"-"`
+}
+
 // Hit is one search result.
 type Hit struct {
 	Domain  string
@@ -43,6 +50,9 @@ type Hit struct {
 
 	DocumentDate       *time.Time `json:"document_date,omitempty"`
 	DocumentDateSource *string    `json:"document_date_source,omitempty"`
+
+	SameText      []PassageReference `json:"same_text,omitempty"`
+	SameTextTotal int                `json:"same_text_total,omitempty"`
 
 	mentions int
 }
@@ -97,7 +107,7 @@ func ObserveLegs(observe func(string, int)) Option {
 	return func(o *options) { o.observeLeg = observe }
 }
 
-// WithEvalLegOverrides carries eval-only read settings for optional search legs.
+// WithEvalLegOverrides carries eval-only settings for search.
 func WithEvalLegOverrides(overrides map[string]bool) Option {
 	overrides = maps.Clone(overrides)
 	return func(o *options) { o.legOverrides = overrides }
@@ -380,15 +390,23 @@ func chunkHits(ctx context.Context, recs []graph.ChunkSearchRow, dense chunkDens
 	}
 	fused := FuseRanks([][]string{lexical, semantic})
 	hits := make([]Hit, 0, len(fused))
-	words := snippetQuery(q)
 	for id, score := range fused {
 		r := byID[id]
 		hits = append(hits, Hit{
 			Domain: r.Domain, Kind: "chunk", ID: id, DocID: r.DocID, Title: r.Title, Score: score,
-			Snippet: Snippet(r.Text, words), DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
+			DocumentDate: r.DocumentDate, DocumentDateSource: r.DocumentDateSource,
 		})
 	}
-	return topHits(hits, limit), len(semantic) > 0
+	hits = topHits(hits, len(hits))
+	if group, set := opt.legOverrides[ChunkSameTextLeg]; group || !set {
+		hits = groupSameText(hits, byID)
+	}
+	hits = hits[:min(limit, len(hits))]
+	words := snippetQuery(q)
+	for i := range hits {
+		hits[i].Snippet = Snippet(byID[hits[i].ID].Text, words)
+	}
+	return hits, len(semantic) > 0
 }
 
 // snippetQuery returns the query's search words, longest first, so the

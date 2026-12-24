@@ -118,9 +118,6 @@ func (s *Server) buildResponsesRequest(ctx context.Context, question string, ans
 	if in.instructions == "" && !in.reference.hasConversation() && (c == nil || c.parent == nil) {
 		in.input = strings.TrimSpace(in.input)
 	}
-	if s.cfg.Agent.AnswerNamedProducts && s.store != nil {
-		in.reference.catalogue = s.answerNamedProductRows(ctx, in.input)
-	}
 	prompt := buildResponsePrompts(ctx, s.cfg, in)
 	if c != nil && c.parent != nil {
 		var err error
@@ -199,7 +196,6 @@ func (s *Server) preflightResponseFinal(req chatRequest, prompt responsePrompt) 
 func (prompt responsePrompt) finalRequest(req chatRequest) chatRequest {
 	req.Messages = slices.Clone(req.Messages)
 	req.Messages[0].Content = prompt.finalSystem
-	req.Messages[1].Content = prompt.finalUser
 	req.Tools, req.ToolChoice = nil, ""
 	return req
 }
