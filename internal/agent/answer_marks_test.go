@@ -256,7 +256,7 @@ func TestResponseMarksGrammar(t *testing.T) {
 		!slices.Equal(marks.Chunks, []string{chunkID}) || marks.NotReturned != 1 {
 		t.Errorf("marks = %+v, want one product, one chunk and one unseen marker", marks)
 	}
-	const want = "Keep [[arbitrary]], [[other text]] and [[unclosed. Pick A. Cite. Skip."
+	const want = "Keep, other text and unclosed. Pick A. Cite. Skip."
 	if got := marks.summary(input); got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
@@ -308,7 +308,7 @@ func TestResponseMarksRecoverPrefixedIDs(t *testing.T) {
 		{name: "full variant", text: "Pick [[item:" + fullVariant + "]].", summary: "Pick.", dropped: 1},
 		{name: "full replay alias", text: "Pick [[item:shop.example:member]].", summary: "Pick.", dropped: 1},
 		{name: "unknown compact", text: "Pick [[shop.example:" + unknown + "]].", summary: "Pick.", dropped: 1},
-		{name: "unknown spaced", text: "Pick [[product id: other.example:missing]].", summary: "Pick [[product id: other.example:missing]]."},
+		{name: "unknown spaced", text: "Pick [[product id: other.example:missing]].", summary: "Pick."},
 		{name: "case-sensitive", text: "Pick [[item:" + strings.ToUpper(graphA) + "]].", summary: "Pick.", dropped: 1},
 		{name: "whole suffix required", text: "Pick [[item:" + graphA + "-more]].", summary: "Pick.", dropped: 1},
 		{name: "punctuation in chunk ID", text: "Read [[evidence:" + chunk + "]].", summary: "Read.", chunks: []string{chunk}},
@@ -316,10 +316,10 @@ func TestResponseMarksRecoverPrefixedIDs(t *testing.T) {
 		{name: "group spaced and exact", text: "Pick [[product id: " + lampA + ", " + productB + "]].", summary: "Pick.", products: []string{lampA, productB}},
 		{name: "partly known group", text: "Pick [[" + lampA + ", " + unknown + ", " + chunk + "]].", summary: "Pick.", products: []string{lampA}, chunks: []string{chunk}, dropped: 1},
 		{name: "partly known group with recovery", text: "Pick [[product id: " + lampA + ", " + unknown + ", " + chunk + "]].", summary: "Pick.", products: []string{lampA}, chunks: []string{chunk}, dropped: 1},
-		{name: "group with prose", text: "Pick [[product id: " + lampA + ", keep this text]].", summary: "Pick [[product id: " + lampA + ", keep this text]]."},
+		{name: "group with prose", text: "Pick [[product id: " + lampA + ", keep this text]].", summary: "Pick keep this text."},
 		{name: "legacy spaces separate tokens", text: "Pick [[" + lampA + " " + productB + "]].", summary: "Pick.", products: []string{lampA, productB}},
 		{name: "code span with bracketed prose", text: "Keep `[[chunk id: unknown]]`.", summary: "Keep `[[chunk id: unknown]]`."},
-		{name: "unterminated marker", text: "Keep [[item:" + lampA + " on the same line.", summary: "Keep [[item:" + lampA + " on the same line."},
+		{name: "unterminated marker", text: "Keep [[item:" + lampA + " on the same line.", summary: "Keep on the same line."},
 		{name: "deduplication and alternative promotion", text: "Try [[!alt: product id: " + lampA + ", " + productB + "]]. Pick [[shop.example:" + graphA + ", " + lampA + "]].", summary: "Try. Pick.", products: []string{lampA}, alternatives: []string{productB}},
 		{name: "JSON value only", text: `{"[[shop.example:` + graphA + `]]":"Pick [[shop.example:` + graphA + `]].","number":[[12345678901234567890123456789012]]}`, summary: `{"[[shop.example:` + graphA + `]]":"Pick .","number":[[12345678901234567890123456789012]]}`, products: []string{lampA}},
 	} {

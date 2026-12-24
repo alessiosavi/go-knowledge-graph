@@ -223,10 +223,13 @@ var (
 	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
 )
 
-// unresolvedAskMarkers removes citation debris left by the structured resolver
-// while keeping readable labels and Markdown literals in the text view.
+// unresolvedAskMarkers finds citation debris left by the structured resolver,
+// for text asks and output_text. Readable labels and Markdown literals stay.
 func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
 	isID := func(token string) bool {
+		if _, named, ok := strings.Cut(token, ": "); ok {
+			token = strings.TrimSpace(named) // "product id: <id>"
+		}
 		if token == "" || askGraphIDToken.MatchString(token) {
 			return true
 		}
