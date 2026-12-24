@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,5 +91,18 @@ func TestEvalAgentTodayAcrossRoutes(t *testing.T) {
 				t.Fatal("settings hash must distinguish fixed dates and the request clock")
 			}
 		})
+	}
+}
+
+func TestEvalAgentTodayNeedsDatedPrompts(t *testing.T) {
+	today := time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)
+	out := filepath.Join(t.TempDir(), "answers.jsonl")
+	var stderr bytes.Buffer
+	code := runEvalAgentWithGraph(t.Context(), evalAgentOptions{route: evalAskRoute, today: &today, out: out}, config.Config{}, &stderr, evalSafetyNoGraph)
+	if code != 2 || !strings.Contains(stderr.String(), "GKG_AGENT_ASK_VIEW") {
+		t.Fatalf("exit %d, stderr %q", code, &stderr)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("output was created: %v", err)
 	}
 }

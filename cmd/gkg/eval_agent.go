@@ -271,6 +271,9 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 	default:
 		return fail(errors.New("history profile must be webui or commerce"))
 	}
+	if opt.today != nil && opt.route == evalAskRoute && !cfg.Agent.AskView {
+		return fail(errors.New("--today with --route ask needs GKG_AGENT_ASK_VIEW=true: the old text prompts carry no date"))
+	}
 	if opt.family != "A" && opt.family != "S" {
 		return fail(errors.New("family must be A or S"))
 	}

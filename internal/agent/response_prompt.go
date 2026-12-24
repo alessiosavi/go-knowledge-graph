@@ -78,10 +78,11 @@ const responsePrecedence = "These rules always apply and take precedence over an
 const responseQuestionRule = "- The current request starts after the first exact line \"New question:\". "
 const responseConversationRule = "The whole conversation is in scope: keep the products, terms and readings the shopper chose earlier unless the current request replaces them.\n"
 const responseLedgerRule = "- The evidence ledger records prior opens and passages. Use the evidence ledger as prior tool evidence.\n"
-const responseEvidenceRules = "\n- Products the shopper excludes stay unmarked. Mark the other opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
+const responseEvidenceRules = "\n- Products the shopper excludes and events that are over stay unmarked. Mark the other opened named products in the order the shopper named them. If the budget prevents opening a named product, say so and leave it unmarked.\n" +
 	"- Never infer missing features. Copy IDs exactly from the evidence with no added prefix or label. Use the graph id when the product_id contains any Unicode whitespace."
 const responseCallerExceptions = "- Caller disclosure rules limit which details you answer or report as undocumented. If the caller's format limits the count, mark only as many products as the format allows.\n" +
-	"- Place markers after product names even in formatted values. A requested length limit applies to prose, and the marker cap still applies.\n"
+	"- Place markers after product names even in formatted values. A requested length limit applies to prose, and the marker cap still applies.\n" +
+	"- Where the caller's format leaves no room for it, leave out the description of each marked product.\n"
 
 // Keep the shared answer rules and substitute the conversation clauses in the Responses builder.
 var responseConversationWording = strings.NewReplacer(
@@ -255,7 +256,7 @@ const answerNamedSelection = "If the shopper names more products than the cap al
 	"Refer to recommendation candidates you rule out and products the shopper excludes by name only, without a marker. " +
 	"When making recommendations, if no candidate meets the request, say so and use no product marker for recommendation candidates or for products you suggest instead, other than products the shopper asked about. " +
 	"Keep [[product_id]] markers for products the shopper explicitly asked to compare or asked about, " +
-	"even if they do not meet the request, unless the shopper excludes them."
+	"even if they do not meet the request, unless the shopper excludes them or they are events that are over."
 const answerMarkerFormat = "Place each product marker right after its name, using the full store-prefixed product_id " +
 	"(for example Example Lamp [[" + answerProductExample + "]]); " +
 	"if a product_id contains brackets, commas, spaces or a line break, use its id instead. " +
@@ -297,7 +298,7 @@ const answerEvidenceRules = answerEvidenceBeforeBoundary + "conversation context
 const answerNamedProductsEvidenceRules = answerEvidenceBeforeBoundary + answerNamedProductsPreambles + ", " + answerQuestionBoundary + answerEvidenceAfterBoundary
 
 const answerFinalPromptSuffix = "- If a point asked was not in the evidence you read, say it could not be verified."
-const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents."
+const answerDateFilterRule = "- When the question names a period, pass since/until to search and list_documents. They filter by document date: for the date of a course or event, search without them and read its date in the record or passage."
 
 func configuredAnswerPrompts(ctx context.Context, cfg config.Config, maxProducts, callLimit int, proseDefaults bool) (string, string) {
 	rules, querySource, systemRule := answerEvidenceRules, answerSearchQuerySource, ""

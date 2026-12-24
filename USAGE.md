@@ -2283,7 +2283,7 @@ for smoke, probe or warm-up runs.
 
 Use `--today YYYY-MM-DD` to fix the UTC prompt date for the whole evaluation,
 including conversation turns on either route. Without it, each request uses its
-start date. The settings hash binds the date policy so a run can resume across
+start date. With `--route ask` it needs `GKG_AGENT_ASK_VIEW=true`. The settings hash binds the date policy so a run can resume across
 midnight.
 
 Each question must set a boolean `sse`. A value of `true` exercises
