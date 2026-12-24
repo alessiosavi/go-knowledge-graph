@@ -121,8 +121,8 @@ func (m markResult) summary(text string) string {
 		return out
 	}
 	if m.responses {
-		// Cleaning must not turn a reply into an empty one.
-		if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.TrimSpace(cleaned) != "" {
+		// Cleaning must leave something to read.
+		if cleaned := cleanSummary(replaceLeftoverLabels(text, m.Spans)); strings.ContainsFunc(cleaned, summaryWordRune) {
 			return cleaned
 		}
 	}

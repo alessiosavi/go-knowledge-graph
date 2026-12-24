@@ -459,6 +459,7 @@ func TestResponsesUnresolvedMarkers(t *testing.T) {
 		{"beside a resolved marker", "Use [[AB1234XY]] as shown" + passage + " and [[chunk]].", "Use AB1234XY as shown and."},
 		// Cleaning never turns a reply into an empty one.
 		{"only leftovers", "[[chunk]]", "[[chunk]]"},
+		{"only leftovers and punctuation", "[[chunk]].", "[[chunk]]."},
 		{"code", "Keep `[[chunk]]`.", "Keep `[[chunk]]`."},
 		{"array", "The matrix is [[1, 0], [0, 1]].", "The matrix is [[1, 0], [0, 1]]."},
 		{"JSON", `{"note":"[[chunk]]"}`, `{"note":"[[chunk]]"}`},
