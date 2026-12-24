@@ -219,6 +219,9 @@ type askMarkerEdit struct {
 var (
 	// A graph or chunk ID or a prefix of one, or a product ID (host:id), as one token.
 	askIDToken = regexp.MustCompile(`(?i)^(?:[[:xdigit:]]{12}|(?:[\w-]+:)*[a-z0-9-]+(?:\.[a-z0-9-]+)+:)\S*$`)
+	// The signs and labels a marker may start with: "!alt:", "?", "product id:".
+	askMarkerSign = regexp.MustCompile(`(?i)^(?:!alt:|\?)\s*`)
+	askNamedID    = regexp.MustCompile(`(?i)^(?:product|chunk|passage|graph|document)[ _]id\s*:`)
 	// Field and tool names carry no digits; a lowercase product code usually does.
 	askFieldToken = regexp.MustCompile(`^[a-z_./:-]*$`)
 )
@@ -227,12 +230,7 @@ var (
 // for text asks and output_text. It touches only what looks like a citation:
 // readable labels, arrays, table cells, escapes and Markdown literals stay.
 func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askMarkerEdit {
-	isID := func(token string) bool {
-		if _, named, ok := strings.Cut(token, ": "); ok {
-			token = strings.TrimSpace(named) // "product id: <id>"
-		}
-		return token == "" || askIDToken.MatchString(token)
-	}
+	isID := func(token string) bool { return token == "" || askIDToken.MatchString(token) }
 	var edits []askMarkerEdit
 	for i, pos := 0, 0; pos < len(text); {
 		limit := len(text)
@@ -271,8 +269,11 @@ func unresolvedAskMarkers(text string, literal []byte, resolved [][2]int) []askM
 			var labels []string
 			for part := range strings.FieldsFuncSeq(tail, func(r rune) bool { return r == '|' || r == ',' }) {
 				// Models sometimes nest single brackets inside a group.
-				part = strings.TrimSpace(strings.TrimPrefix(strings.Trim(part, "[] \t"), "?"))
-				if !isID(part) && !askFieldToken.MatchString(part) {
+				part = askMarkerSign.ReplaceAllString(strings.Trim(part, "[] \t"), "")
+				if name, id, ok := strings.Cut(part, ": "); ok && !askNamedID.MatchString(part) && isID(strings.TrimSpace(id)) {
+					part = name // "Lamp A: <id>"
+				}
+				if !isID(part) && !askNamedID.MatchString(part) && !askFieldToken.MatchString(part) {
 					labels = append(labels, part)
 				}
 			}

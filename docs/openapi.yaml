@@ -3152,7 +3152,7 @@ components:
         status: { type: string, enum: [completed, incomplete, failed] }
         domain: { type: string }
         conversation_id: { type: string, pattern: '^conv_[0-9a-f]{24}$', description: Stable ID for the conversation across continuations. }
-        output_text: { type: string, description: "Unverified model text with citation markers removed. In a citation group that matches nothing, readable names stay and internal tokens go. May be empty." }
+        output_text: { type: string, description: "Unverified model text with citation markers removed. In prose, a citation group that matches nothing keeps its readable name and loses its internal tokens. JSON replies keep such a group. May be empty." }
         products:
           type: array
           maxItems: 10
