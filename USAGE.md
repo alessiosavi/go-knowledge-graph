@@ -2251,7 +2251,8 @@ Arm names label the reports. Set `--leg chunk_dense=true` to enable dense
 reads for the eval against a ready snapshot while regular reads stay in
 `backfill`. The eval opens the index read-only, checks the embedding space and
 applies the same scope, date and admission rules. Set
-`--leg chunk_dense=false` for the lexical passage baseline.
+`--leg chunk_dense=false` for the lexical passage baseline. Set
+`--leg chunk_same_text=false` to list passages with the same text separately.
 
 Comparison reports treatment-minus-baseline recall deltas and paired
 percentile 95% confidence intervals by slice, kind, query variant and K.
