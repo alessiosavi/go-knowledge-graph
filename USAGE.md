@@ -383,6 +383,14 @@ options:
   (entity card with evidenced facts), `POST /v1/traverse` (fact-edge walk),
   `POST /v1/cypher` (guarded read-only Cypher).
 
+  Passages with the same text share one search result across REST, MCP, the
+  web UI and the agent. Search removes HTML comments and collapses whitespace
+  for comparison, preserving case, digits and punctuation. The best ranked
+  passage keeps its place. With repeats, search can return fewer hits than
+  requested. A hit can list up to 20 other passages in `same_text` and gives
+  the candidate count for those copies in `same_text_total`. Open a listed
+  passage by ID with `get_chunks` to see its document, pages and products.
+
   In Memgraph 3.15, `text_search.search` through `POST /v1/cypher` or the MCP
   `cypher` tool rejects unquoted `/.../` terms. Quote slash-containing literals
   such as `"/usr/"`. Move regex queries to `text_search.regex_search` and verify
@@ -2243,7 +2251,8 @@ Arm names label the reports. Set `--leg chunk_dense=true` to enable dense
 reads for the eval against a ready snapshot while regular reads stay in
 `backfill`. The eval opens the index read-only, checks the embedding space and
 applies the same scope, date and admission rules. Set
-`--leg chunk_dense=false` for the lexical passage baseline.
+`--leg chunk_dense=false` for the lexical passage baseline. Set
+`--leg chunk_same_text=false` to list passages with the same text separately.
 
 Comparison reports treatment-minus-baseline recall deltas and paired
 percentile 95% confidence intervals by slice, kind, query variant and K.

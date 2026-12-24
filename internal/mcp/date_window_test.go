@@ -61,3 +61,71 @@ func TestDateWindowMCP(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchSameTextMCPJSON(t *testing.T) {
+	f := graphtest.DatedEvidence(t)
+	cs := connectInMemory(t, config.Config{}, f.Store, nil)
+	args := map[string]any{"query": f.Domain, "kind": "chunk", "domain": f.Domain}
+	res := callTool(t, cs, "search", args)
+	got := structured[struct{ Hits []map[string]json.RawMessage }](t, res)
+	if len(got.Hits) != 1 || string(got.Hits[0]["same_text_total"]) != "1" {
+		t.Fatalf("grouped hits=%+v", got)
+	}
+	var refs []map[string]string
+	if err := json.Unmarshal(got.Hits[0]["same_text"], &refs); err != nil || len(refs) != 1 || len(refs[0]) != 2 {
+		t.Fatalf("references=%+v err=%v", refs, err)
+	}
+	winner, other := f.OldID, f.NewID
+	if string(got.Hits[0]["document_id"]) == `"`+f.NewID+`"` {
+		winner, other = other, winner
+	}
+	if string(got.Hits[0]["document_id"]) != `"`+winner+`"` || refs[0]["document_id"] != other || refs[0]["id"] != other+"-c0" {
+		t.Fatalf("winner=%s references=%+v", got.Hits[0]["document_id"], refs)
+	}
+	args["since"] = "2026-01-01"
+	windowed := structured[struct{ Hits []map[string]json.RawMessage }](t, callTool(t, cs, "search", args))
+	if len(windowed.Hits) != 1 || windowed.Hits[0]["same_text"] != nil || windowed.Hits[0]["same_text_total"] != nil {
+		t.Fatalf("windowed hits=%+v", windowed)
+	}
+}
+
+func TestSearchSameTextMCPOutputSchema(t *testing.T) {
+	cs := connectInMemory(t, config.Config{}, nil, nil)
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name != "search" {
+			continue
+		}
+		type schema struct {
+			Properties map[string]schema
+			Items      *schema
+		}
+		var out schema
+		raw, err := json.Marshal(tool.OutputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		hits := out.Properties["hits"].Items
+		if hits == nil {
+			t.Fatalf("missing hits in %s", raw)
+		}
+		ref := hits.Properties["same_text"].Items
+		_, hasTotal := hits.Properties["same_text_total"]
+		if ref == nil || !hasTotal || !strings.Contains(tool.Description, "same_text lists other passages") {
+			t.Fatalf("output schema=%s description=%s", raw, tool.Description)
+		}
+		_, hasID := ref.Properties["id"]
+		_, hasDocumentID := ref.Properties["document_id"]
+		if len(ref.Properties) != 2 || !hasID || !hasDocumentID {
+			t.Fatalf("unexpected reference fields: %v", ref.Properties)
+		}
+		return
+	}
+	t.Fatal("search tool missing")
+}

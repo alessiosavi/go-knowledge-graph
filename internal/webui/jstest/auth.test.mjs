@@ -349,3 +349,22 @@ for (const kind of ["auth_permanent", "auth_transient"]) {
     assert.equal(asks.length, 1);
   });
 }
+
+test("grouped search results open the other passage's document", async () => {
+  const p = await page();
+  p.replies.set("/v1/search", { hits: [{
+    kind: "chunk", id: "c1", title: "Main guide", document_id: "d1",
+    same_text: [{ id: "c2", document_id: "d2" }], same_text_total: 1,
+  }] });
+  p.replies.set("/v1/documents/d2/content", { document: { id: "d2", title: "Alternate guide" } });
+  p.elements.get("search-input").value = "sample";
+  await p.fire("search-form", "submit");
+  const [hit] = p.elements.get("results").children;
+  const details = hit.children.find((child) => child.tag === "details");
+  assert.ok(details, "expected links to passages with the same text");
+  const link = details.children.find((child) => child.tag === "a");
+  assert.equal(link.textContent, "c2");
+  link.dispatch("click");
+  await setImmediate();
+  assert.equal(p.elements.get("reader-title").textContent, "Alternate guide");
+});

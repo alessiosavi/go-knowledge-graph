@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -91,7 +90,7 @@ func Run(ctx context.Context, d Deps, set QuestionSet, opt Options) (Report, err
 	}
 	r := Report{Schema: 1, Source: "live", Ks: ks, Questions: []QuestionResult{}, Invalid: map[string]string{}, Failed: []FailedQuestion{}, Strata: map[string]map[string]Stat{},
 		Arm: opt.Arm, SnapshotID: opt.SnapshotID, ManifestHash: manifestHash, ExactScope: opt.ExactScope,
-		CandidateDepth: opt.CandidateDepth, LegOverrides: maps.Clone(opt.LegOverrides)}
+		CandidateDepth: opt.CandidateDepth, LegOverrides: search.EvalLegSettings(opt.LegOverrides)}
 	if opt.Manifest != nil {
 		for id, reason := range opt.Manifest.Invalid {
 			r.Invalid[id] = reason

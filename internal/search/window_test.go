@@ -118,14 +118,15 @@ MATCH (d:Document {id:$id}) SET d.domain = $domain, d.domain_tok = $token`,
 				return hits
 			}
 			baseline := query()
-			if len(baseline) != 2 || baseline[0].DocID == baseline[1].DocID ||
-				!slices.Contains(ids[:], baseline[0].DocID) || !slices.Contains(ids[:], baseline[1].DocID) {
+			if len(baseline) != 1 || baseline[0].SameTextTotal != 1 || len(baseline[0].SameText) != 1 ||
+				baseline[0].DocID == baseline[0].SameText[0].DocID ||
+				!slices.Contains(ids[:], baseline[0].DocID) || !slices.Contains(ids[:], baseline[0].SameText[0].DocID) {
 				t.Fatalf("unwindowed search = %+v, want both documents", baseline)
 			}
 			check := func(w graph.DateWindow, id, date string) {
 				t.Helper()
 				hits := query(search.InDateWindow(w))
-				if len(hits) != 1 || hits[0].DocID != id || hits[0].DocumentDate == nil ||
+				if len(hits) != 1 || hits[0].DocID != id || hits[0].SameTextTotal != 0 || hits[0].DocumentDate == nil ||
 					hits[0].DocumentDate.Format(time.DateOnly) != date {
 					t.Fatalf("windowed hits = %+v, want one from %s on %s", hits, id, date)
 				}

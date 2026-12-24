@@ -42,7 +42,7 @@ func DomainScope(t *testing.T) DomainScopeFixture {
 		}
 	}
 	ctx := t.Context()
-	for _, slug := range []string{f.Parent, f.First, f.Second, f.Other} {
+	for i, slug := range []string{f.Parent, f.First, f.Second, f.Other} {
 		doc, err := st.UpsertDocument(ctx, graph.DocumentInput{
 			Kind: "text", Source: slug, Hash: tag, Domain: slug,
 		})
@@ -55,7 +55,7 @@ func DomainScope(t *testing.T) DomainScopeFixture {
 				t.Error(err)
 			}
 		})
-		if err := st.PutChunks(ctx, doc.ID, []graph.Chunk{{Text: tag}}); err != nil {
+		if err := st.PutChunks(ctx, doc.ID, []graph.Chunk{{Text: fmt.Sprintf("%s passage %d", tag, i)}}); err != nil {
 			t.Fatal(err)
 		}
 		entity := graph.EntityUpsert{Key: graph.DomainKey(slug, tag), Name: tag}

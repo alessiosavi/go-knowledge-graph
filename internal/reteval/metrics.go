@@ -29,6 +29,10 @@ func anchorRanks(anchors [][]string, ranked []string) []int {
 			pos[id] = i + 1
 		}
 	}
+	return ranksForPositions(anchors, pos)
+}
+
+func ranksForPositions(anchors [][]string, pos map[string]int) []int {
 	ranks := make([]int, len(anchors))
 	for i, ids := range anchors {
 		for _, id := range ids {

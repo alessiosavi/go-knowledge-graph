@@ -17,6 +17,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/embed"
 	"github.com/alessiosavi/go-knowledge-graph/internal/judge"
+	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
 // Eval commands run without judge workers, regardless of the loaded mode.
@@ -86,7 +87,8 @@ func evalSettingsProjection(cfg config.Config) map[string]any {
 	agentBase, agentModel := agent.ResolveEndpoint(cfg.Agent)
 	embedderModel := embed.ResolveModel(cfg.Embedder.Provider, cfg.Embedder.Model)
 	return map[string]any{
-		"version": evalSettingsVersion,
+		"version":       evalSettingsVersion,
+		"leg_overrides": search.EvalLegSettings(nil),
 		"judge": map[string]any{
 			"auth": cfg.Judge.Auth, "base_url": redactSettingsURL(judgeBase), "model": judgeModel,
 			"temperature": cfg.Judge.Temperature, "max_tokens": cfg.Judge.MaxTokens, "reasoning_effort": cfg.Judge.ReasoningEffort,

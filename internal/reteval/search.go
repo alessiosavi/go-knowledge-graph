@@ -28,7 +28,7 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 			if q.Stratum == "multi" || slices.Contains(q.Slices, "multi-hop") {
 				result.EvidenceRecall = map[string]float64{}
 			}
-			var ranked []string
+			var ranked []search.Hit
 			var legs map[string]int
 			for i, k := range ks {
 				if depth == 0 || i == 0 {
@@ -37,26 +37,19 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 						limit = depth
 					}
 					var err error
-					var hits []search.Hit
-					hits, legs, err = searchAt(ctx, d, v.text, kind, limit, scope, q.window, override)
+					ranked, legs, err = searchAt(ctx, d, v.text, kind, limit, scope, q.window, override)
 					if err != nil {
 						return nil, fmt.Errorf("reteval: %s/%s/%s at k=%d: %w", q.ID, kind, v.name, k, err)
 					}
-					ranked = make([]string, len(hits))
-					for i, hit := range hits {
-						if hit.Kind == "chunk" {
-							ranked[i] = hit.ID
-						}
-					}
 				}
 				key := strconv.Itoa(k)
-				cutoff := ranked[:min(k, len(ranked))]
-				ranks := anchorRanks(g.anchors, cutoff)
+				positions := passagePositions(ranked[:min(k, len(ranked))])
+				ranks := ranksForPositions(g.anchors, positions)
 				result.RanksAtK[key] = ranks
 				result.Recall[key] = recallFromRanks(ranks, k)
 				result.Legs[key] = legs
 				if result.ItemRecall != nil {
-					result.ItemRecall[key] = ItemRecallAtK(g.items, cutoff, k)
+					result.ItemRecall[key] = recallFromRanks(ranksForPositions(g.items, positions), k)
 				}
 				if result.EvidenceRecall != nil {
 					result.EvidenceRecall[key] = 0
@@ -72,6 +65,25 @@ func runSearches(ctx context.Context, d Deps, q Question, g resolvedGold, ks []i
 		}
 	}
 	return results, nil
+}
+
+// Each reference shares the representative's rank, including in mixed searches.
+func passagePositions(hits []search.Hit) map[string]int {
+	positions := make(map[string]int, len(hits))
+	for i, hit := range hits {
+		if hit.Kind != "chunk" {
+			continue
+		}
+		if hit.ID != "" && positions[hit.ID] == 0 {
+			positions[hit.ID] = i + 1
+		}
+		for _, ref := range hit.SameText {
+			if ref.ID != "" && positions[ref.ID] == 0 {
+				positions[ref.ID] = i + 1
+			}
+		}
+	}
+	return positions
 }
 
 func searchAt(ctx context.Context, d Deps, query, kind string, limit int, scope graph.Scope, window graph.DateWindow, override search.Option) ([]search.Hit, map[string]int, error) {
