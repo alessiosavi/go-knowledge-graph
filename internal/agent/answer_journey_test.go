@@ -121,12 +121,14 @@ func TestAnswerJourneyFind(t *testing.T) {
 
 func TestAnswerJourneyProductLimit(t *testing.T) {
 	for _, tc := range []struct {
-		name, configuredLimit string
-		limit                 int
-		cards                 []string
+		name, configuredLimit, requestField string
+		limit                               int
+		cards                               []string
 	}{
-		{"default", "10", 10, []string{lampA, lampB, lampC}},
-		{"server limit", "2", 2, []string{lampA, lampB}},
+		{"default", "10", "", 10, []string{lampA, lampB, lampC}},
+		{"server limit", "2", "", 2, []string{lampA, lampB}},
+		{"caller lowers limit", "2", `,"max_products":1`, 1, []string{lampA}},
+		{"caller cannot raise limit", "2", `,"max_products":10`, 2, []string{lampA, lampB}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GKG_AGENT_ANSWER_MAX_PRODUCTS", tc.configuredLimit)
@@ -149,7 +151,7 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 			s := NewServer(cfg, nil, nil)
 			s.store = store
 
-			result := performAnswerJourney(t, s, validResponseInput)
+			result := performAnswerJourney(t, s, responseBody(tc.requestField))
 			stub.srv.Close()
 			if len(result.Products) != 1 || result.Products[0].ProductID != lampA ||
 				len(result.Alternatives) != len(tc.cards)-1 || len(result.Passages) != 2 || result.Dropped == nil || *result.Dropped != (answerDropped{}) {

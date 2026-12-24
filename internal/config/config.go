@@ -482,19 +482,10 @@ func defaults() Config {
 	}
 }
 
-const (
-	removedAgentField = "answer_named_products"
-	removedAgentEnv   = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
-	removedAgentError = "agent." + removedAgentField + " / " + removedAgentEnv + " was removed; delete it from the configuration"
-)
-
 // Load returns the effective configuration: defaults, then the YAML file at
 // path when non-empty, then environment overrides. A non-empty path that
 // cannot be read or parsed is an error; an empty document keeps the defaults.
 func Load(path string) (Config, error) {
-	if _, ok := os.LookupEnv(removedAgentEnv); ok {
-		return Config{}, errors.New(removedAgentError)
-	}
 	cfg := defaults()
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -504,14 +495,6 @@ func Load(path string) (Config, error) {
 		dec := yaml.NewDecoder(strings.NewReader(string(data)))
 		dec.KnownFields(true)
 		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-			var fields *yaml.LoadErrors
-			if errors.As(err, &fields) {
-				for _, field := range fields.Errors {
-					if field.Message == "field "+removedAgentField+" not found in type config.AgentConfig" {
-						return Config{}, fmt.Errorf("config: parse %s: %s", path, removedAgentError)
-					}
-				}
-			}
 			return Config{}, fmt.Errorf("config: parse %s: %w", path, err)
 		}
 	}

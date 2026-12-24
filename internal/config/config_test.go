@@ -948,58 +948,40 @@ func TestAgentSearchProductsYAMLAndEnv(t *testing.T) {
 	}
 }
 
-func TestRemovedNamedProductsSetting(t *testing.T) {
-	const field = "answer_named_products"
-	const key = "GKG_AGENT_ANSWER_NAMED_PRODUCTS"
-	const want = "agent." + field + " / " + key + " was removed; delete it from the configuration"
-	for _, value := range []string{"true", "false", ""} {
-		t.Run("yaml="+value, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte("agent:\n  "+field+": "+value+"\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Load YAML error = %v, want %q", err, want)
-			}
-		})
-		t.Run("env="+value, func(t *testing.T) {
-			t.Setenv(key, value)
-			if _, err := config.Load(""); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Load environment error = %v, want %q", err, want)
-			}
-		})
+func TestRemovedNamedProductsYAMLKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("agent:\n  answer_named_products: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), "answer_named_products") {
+		t.Fatalf("Load error = %v, want unknown answer_named_products key", err)
 	}
 }
 
 func TestAgentAskViewConfig(t *testing.T) {
-	testAgentOptIn(t, "GKG_AGENT_ASK_VIEW", "ask_view",
-		func(c config.AgentConfig) bool { return c.AskView })
-}
-
-func testAgentOptIn(t *testing.T, key, field string, valueOf func(config.AgentConfig) bool) {
-	t.Helper()
+	const key = "GKG_AGENT_ASK_VIEW"
 	// An unset flag should exercise the default regardless of the parent environment.
 	t.Setenv(key, "")
 	if err := os.Unsetenv(key); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load("")
-	if err != nil || valueOf(cfg.Agent) {
-		t.Fatalf("default flag=%t error=%v", valueOf(cfg.Agent), err)
+	if err != nil || cfg.Agent.AskView {
+		t.Fatalf("default flag=%t error=%v", cfg.Agent.AskView, err)
 	}
 	p := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(p, []byte("agent:\n  "+field+": true\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte("agent:\n  ask_view: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = config.Load(p)
-	if err != nil || !valueOf(cfg.Agent) {
-		t.Fatalf("YAML flag=%t error=%v", valueOf(cfg.Agent), err)
+	if err != nil || !cfg.Agent.AskView {
+		t.Fatalf("YAML flag=%t error=%v", cfg.Agent.AskView, err)
 	}
 	for _, value := range []bool{false, true} {
 		t.Setenv(key, strconv.FormatBool(value))
 		cfg, err := config.Load(p)
-		if err != nil || valueOf(cfg.Agent) != value {
-			t.Fatalf("environment flag=%t error=%v, want %t", valueOf(cfg.Agent), err, value)
+		if err != nil || cfg.Agent.AskView != value {
+			t.Fatalf("environment flag=%t error=%v, want %t", cfg.Agent.AskView, err, value)
 		}
 	}
 	t.Setenv(key, "invalid")

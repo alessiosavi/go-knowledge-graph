@@ -372,3 +372,29 @@ func TestResponsePromptLayers(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesFirstProviderRequestGeneration(t *testing.T) {
+	stub := newLLMStub(t, contentReply("One lamp."))
+	cfg := enabledCfg(stub.srv.URL)
+	cfg.Agent.AnswerEnabled = true
+	cfg.Agent.ContextWindowTokens, cfg.Agent.MaxTokens = 32768, new(1024)
+	cfg.Agent.TopKEnabled, cfg.Agent.ReasoningEfforts = true, []string{"high"}
+	s := NewServer(cfg, nil, nil)
+	s.store = answerJourneyProductDetailsStore()
+	out := checkResponse(t, postResponse(s, `{"input":"  Find Night Light  ","domain":"catalog","store":false,
+		"generation":{"temperature":0.4,"top_p":0.8,"top_k":20,"reasoning_effort":"high"}}`))
+	stub.srv.Close()
+	if string(out["status"]) != `"completed"` || len(stub.requests) != 1 {
+		t.Fatalf("status=%s provider calls=%d, want completed with one call", out["status"], len(stub.requests))
+	}
+	req := stub.requests[0]
+	want := map[string]any{"temperature": 0.4, "top_p": 0.8, "top_k": 20.0, "reasoning_effort": "high", "max_tokens": 1024.0}
+	for key, value := range want {
+		if req[key] != value {
+			t.Errorf("first provider request %s = %v, want %v", key, req[key], value)
+		}
+	}
+	if messages := requestMessages(t, req); len(messages) != 2 || messages[1]["content"] != "Find Night Light" {
+		t.Errorf("first provider request messages = %v, want trimmed shopper input", messages)
+	}
+}

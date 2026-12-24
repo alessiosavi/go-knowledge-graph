@@ -207,6 +207,105 @@ func TestReviewNestedJSONPreservation(t *testing.T) {
 	}
 }
 
+func TestResponsesFinalRequestSizeBoundary(t *testing.T) {
+	const bytesPerToken = int(minBytesPerPromptToken)
+	const input = "Which lamp fits a small desk?"
+	for _, mode := range []instructionsMode{"", instructionsAppend, instructionsReplace} {
+		t.Run(fmt.Sprintf("mode=%q", mode), func(t *testing.T) {
+			cfg := enabledCfg("http://mock.invalid")
+			store := answerJourneyProductDetailsStore()
+			body := map[string]any{"input": input}
+			if mode != "" {
+				body["instructions"], body["instructions_mode"] = "One paragraph.", mode
+			}
+			reply := contentReply("Finished.")
+			_, requests := postCallerProductResponse(t, cfg, store, body, reply)
+			if len(requests) != 1 || len(requests[0].Tools) == 0 {
+				t.Fatal("expected one tool-enabled request before tightening the ceiling")
+			}
+			cfg.Agent.CompactTokens = (encodedCallerRequestBytes(t, requests[0]) - 1) / bytesPerToken
+			_, requests = postCallerProductResponse(t, cfg, store, body, reply)
+			if len(requests) != 1 || len(requests[0].Tools) != 0 {
+				t.Fatal("expected one tools-less request below the tool-enabled size")
+			}
+
+			finalBytes := encodedCallerRequestBytes(t, requests[0])
+			// Use single-byte input characters to make the final wire size an exact token multiple.
+			padding := (bytesPerToken - finalBytes%bytesPerToken) % bytesPerToken
+			body["input"] = input + strings.Repeat("!", padding)
+			cfg.Agent.CompactTokens = (finalBytes + padding) / bytesPerToken
+			result, requests := postCallerProductResponse(t, cfg, store, body, reply)
+			if result.Status != "completed" || len(requests) != 1 {
+				t.Fatalf("exact fit: status=%q calls=%d, want completed with one call", result.Status, len(requests))
+			}
+			final := requests[0]
+			if got, want := encodedCallerRequestBytes(t, final), cfg.Agent.CompactTokens*bytesPerToken; got != want ||
+				len(final.Tools) != 0 || final.ToolChoice != "" || len(final.Messages) != 2 || final.Messages[1].Content != body["input"] {
+				t.Fatalf("final wire=%d bytes, want %d with no tools and the full input", got, want)
+			}
+
+			cfg.Agent.CompactTokens--
+			result, requests = postCallerProductResponse(t, cfg, store, body, reply)
+			if result.Status != "failed" || len(requests) != 0 {
+				t.Fatalf("one token below exact fit: status=%q calls=%d, want failed without calls", result.Status, len(requests))
+			}
+		})
+	}
+}
+
+func TestResponsesToolContinuationSizeBoundary(t *testing.T) {
+	const bytesPerToken = int(minBytesPerPromptToken)
+	cfg := enabledCfg("http://mock.invalid")
+	store := answerJourneyProductDetailsStore()
+	body := map[string]any{
+		"input":             "Does Lamp A fit on a small desk?",
+		"instructions_mode": "replace",
+		"instructions":      "Answer in Italian in at most two sentences. Do not mention prices or discounts.",
+	}
+	replies := []stubResponse{
+		toolCallReply("open-a", "get_product", `{"id":"a"}`),
+		contentReply("Lamp A[[" + lampA + "]] è documentata."),
+	}
+	_, requests := postCallerProductResponse(t, cfg, store, body, replies...)
+	if len(requests) != 2 || len(requests[1].Tools) == 0 {
+		t.Fatal("expected a tool-enabled continuation before tightening the ceiling")
+	}
+	continuationBytes := encodedCallerRequestBytes(t, requests[1])
+	ceiling := (continuationBytes + bytesPerToken - 1) / bytesPerToken
+	for _, tc := range []struct {
+		name       string
+		tokens     int
+		keepsTools bool
+	}{
+		{"continuation fits", ceiling, true},
+		{"tools-less final", ceiling - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Agent.CompactTokens = tc.tokens
+			result, requests := postCallerProductResponse(t, cfg, store, body, replies...)
+			if len(requests) != 2 || result.Status != "completed" || len(result.Products) != 1 || result.Products[0].ProductID != lampA {
+				t.Fatalf("status=%q calls=%d products=%v, want two calls and the opened product", result.Status, len(requests), result.Products)
+			}
+			last := requests[1]
+			spare := tc.tokens*bytesPerToken - encodedCallerRequestBytes(t, last)
+			if len(requests[0].Tools) == 0 || (len(last.Tools) > 0) != tc.keepsTools ||
+				(last.ToolChoice != "") != tc.keepsTools || spare < 0 || (tc.keepsTools && spare >= bytesPerToken) {
+				t.Fatalf("initial tools=%t, last tools=%t choice=%q spare=%d bytes, want last tools=%t within the ceiling",
+					len(requests[0].Tools) > 0, len(last.Tools) > 0, last.ToolChoice, spare, tc.keepsTools)
+			}
+		})
+	}
+}
+
+func encodedCallerRequestBytes(t *testing.T, req chatRequest) int {
+	t.Helper()
+	wire, err := marshalChatRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(wire)
+}
+
 func postCallerProductResponse(t *testing.T, cfg config.Config, store *answerProductDetailsHTTPStore, body map[string]any, replies ...stubResponse) (responseResult, []chatRequest) {
 	t.Helper()
 	cfg.Agent.AnswerEnabled = true
@@ -219,11 +318,12 @@ func postCallerProductResponse(t *testing.T, cfg config.Config, store *answerPro
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			return nil, err
 		}
-		if len(requests) >= len(replies) {
+		turn := len(requests)
+		requests = append(requests, req)
+		if turn >= len(replies) {
 			return nil, fmt.Errorf("unexpected provider turn")
 		}
-		reply := replies[len(requests)]
-		requests = append(requests, req)
+		reply := replies[turn]
 		return &http.Response{StatusCode: reply.status, Body: io.NopCloser(strings.NewReader(reply.body))}, nil
 	})}
 	body["domain"], body["store"], body["include"] = answerTestDomain, false, []string{"tool_calls"}
