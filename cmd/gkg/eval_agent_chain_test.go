@@ -60,7 +60,7 @@ func TestEvalAgentUnchainedByteGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Build metadata and elapsed time depend on the test invocation.
-	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"dcd6033221a9ef5851760c43d0a39cafcd3774b069ef876618cbe57db9281dbe","engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", engineJSON, reply, row.MS)
+	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"dcd6033221a9ef5851760c43d0a39cafcd3774b069ef876618cbe57db9281dbe","engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"withheld_event_cards":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", engineJSON, reply, row.MS)
 	if output.String() != want {
 		t.Fatalf("output = %s\nwant %s", &output, want)
 	}

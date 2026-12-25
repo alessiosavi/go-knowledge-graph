@@ -2018,6 +2018,7 @@ The same `counts` fields appear in logs and eval rows.
 | `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete hits in the first search result after fitting, including how many lack an opening tool in the active mode. A final turn that is trimmed to its token budget can still drop that result. |
 | `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
 | `opened_products`, `opened_passages` | Distinct IDs returned by the model's successful product and passage opens whose result was not clipped. Records the server reads for a trade term are not counted. |
+| `withheld_event_cards` | Products the answer marked that got no card because their event is over, or because the date read failed. |
 | `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Text answers have no `cards`, `alternatives` or `sources`. |
 | `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. Calls discarded before they run, by the token preflight or a compaction turn, are not counted. |
 

@@ -208,7 +208,22 @@ func TestEventSearchWire(t *testing.T) {
 	}
 }
 
+func assertWithheldEventCards(t *testing.T, logs string, want ...int) {
+	t.Helper()
+	rows := logRecords(t, logs, "agent ask")
+	if len(rows) != len(want) {
+		t.Fatalf("agent ask records = %d, want %d", len(rows), len(want))
+	}
+	for i, row := range rows {
+		counts, _ := row["counts"].(map[string]any)
+		if counts["withheld_event_cards"] != float64(want[i]) {
+			t.Errorf("answer %d: withheld_event_cards = %v, want %d", i+1, counts["withheld_event_cards"], want[i])
+		}
+	}
+}
+
 func TestEventCardGateAcrossTurns(t *testing.T) {
+	logs := captureAskLogs(t)
 	const unknownID = "shop.example:1004"
 	fixture := newEventJourneyStore()
 	setEventText(fixture, "a", "17 April 2026")
@@ -242,6 +257,7 @@ func TestEventCardGateAcrossTurns(t *testing.T) {
 		!slices.Equal(turns[1].Evidence.CitedProducts, []string{lampC, unknownID}) {
 		t.Errorf("stored turn evidence = %+v", turns)
 	}
+	assertWithheldEventCards(t, logs.String(), 0, 2)
 	if len(fixture.reads) != 4 || !slices.Equal(fixture.reads[1], []string{"a"}) ||
 		!slices.Equal(fixture.reads[2], []string{"d", "a", "b", "c"}) ||
 		!slices.Equal(fixture.reads[3], []string{"a", "c", "d", "b"}) {
@@ -310,6 +326,7 @@ func TestEventPastCardsDoNotConsumeCardLimit(t *testing.T) {
 func TestEventCardReadFailure(t *testing.T) {
 	for _, mode := range []string{"error", "timeout", "canceled request"} {
 		t.Run(mode, func(t *testing.T) {
+			logs := captureAskLogs(t)
 			store := newEventJourneyStore()
 			setEventText(store, "a", "2026-04-17")
 			ordinary := store.details["b"]
@@ -358,6 +375,7 @@ func TestEventCardReadFailure(t *testing.T) {
 			} else {
 				out := checkResponse(t, w)
 				assertTermCards(t, out, []string{lampB})
+				assertWithheldEventCards(t, logs.String(), 1)
 				if string(out["status"]) != `"completed"` || !strings.Contains(string(out["output_text"]), "starts on 17 April") ||
 					string(out["warnings"]) != `["event_dates_unavailable"]` || !strings.Contains(string(out["tool_calls"]), "still to come") {
 					t.Fatalf("answer or warning lost after card date read failed: %s", w.Body.String())

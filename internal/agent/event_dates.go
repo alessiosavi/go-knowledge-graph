@@ -138,7 +138,9 @@ func (s *Server) withholdEventCards(ctx context.Context, today time.Time, marks 
 		}
 		return past[card.ID]
 	}
+	marked := len(marks.Products) + len(marks.Alternatives)
 	marks.Products = slices.DeleteFunc(marks.Products, withheld)
 	marks.Alternatives = slices.DeleteFunc(marks.Alternatives, withheld)
+	recordWithheldEventCards(ctx, marked-len(marks.Products)-len(marks.Alternatives))
 	return err != nil
 }

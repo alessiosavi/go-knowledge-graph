@@ -227,7 +227,7 @@ func TestAnswerToolCounts(t *testing.T) {
 			}
 			rows := logRecords(t, logs.String(), "agent ask")
 			got, _ := rows[0]["counts"].(map[string]any)
-			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages dropped_markers unknown_tools tool_errors refused_tools")
+			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages withheld_event_cards dropped_markers unknown_tools tool_errors refused_tools")
 			if !tc.plain {
 				fields = append(fields, "cards", "alternatives", "sources")
 			}
