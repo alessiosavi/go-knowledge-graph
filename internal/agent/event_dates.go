@@ -10,6 +10,10 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
+// eventCardSlack is how many marked products beyond the card limit are read, so
+// that events that are over can be replaced by the products marked after them.
+const eventCardSlack = 20
+
 func eventToolDate(ctx context.Context) (time.Time, bool) {
 	today, ok := ctx.Value(responseDateKey{}).(time.Time)
 	return today, ok && answerMode(ctx) != nil

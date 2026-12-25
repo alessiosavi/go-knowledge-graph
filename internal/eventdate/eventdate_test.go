@@ -126,7 +126,7 @@ func TestEventStatus(t *testing.T) {
 
 func TestEventScheduleKeys(t *testing.T) {
 	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
-	for _, word := range strings.Fields("date dates datetime day days start end starts ends schedule scheduled session sessions meeting time when") {
+	for _, word := range strings.Fields("date dates datetime day days start end starts ends schedule scheduled rescheduled postponed session sessions meeting time when") {
 		key := "course_" + word + "_local"
 		got := Evaluate(today, "", []Text{{Key: key, Text: "15 April 2026"}})
 		if got.State != AllDatesPast || len(got.Dates) != 1 || got.Dates[0].Key != key {
@@ -134,7 +134,7 @@ func TestEventScheduleKeys(t *testing.T) {
 		}
 	}
 	excluded := []string{"description", "updatedate", "sometimes", "event-date"}
-	for _, word := range strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline") {
+	for _, word := range strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline launch launched release released expiry expiration expires production delivery shipping availability") {
 		excluded = append(excluded, "schedule_"+word+"_date")
 	}
 	for _, key := range excluded {
@@ -142,6 +142,14 @@ func TestEventScheduleKeys(t *testing.T) {
 		if got.State != NoDate || len(got.Dates) != 0 {
 			t.Errorf("%s = %+v, want no schedule evidence", key, got)
 		}
+	}
+}
+
+func TestRescheduledEventIsNotOver(t *testing.T) {
+	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
+	got := Evaluate(today, "", []Text{{Key: "event_date", Text: "15 April 2026"}, {Key: "rescheduled_to", Text: "17 April 2026"}})
+	if got.State != SomeDatesAhead || got.FirstUpcoming == nil || got.FirstUpcoming.Date != "2026-04-17" {
+		t.Fatalf("event = %+v, want the new date ahead", got)
 	}
 }
 

@@ -793,10 +793,10 @@ subcategory falls back to the category.
 The server compares dates in the title and schedule texts with the UTC request
 date. A schedule text key has an underscore-separated segment equal to `date`,
 `dates`, `datetime`, `day`, `days`, `start`, `end`, `starts`, `ends`, `schedule`,
-`scheduled`, `session`, `sessions`, `meeting`, `time`, or `when`. A segment
-equal to `birth`, `born`, `revision`, `revised`, `update`, `updated`,
-`publication`, `published`, `issue`, `issued`, `created`, `modified`,
-`document`, `registration`, or `deadline` excludes the key.
+`scheduled`, `rescheduled`, `postponed`, `session`, `sessions`, `meeting`, `time`,
+or `when`. A segment that names another kind of date excludes the key: birth,
+revision, update, publication, issue, creation, registration, deadline, launch,
+release, expiry, production, delivery, shipping or availability.
 
 Today counts as ahead, and dates more than 10 years earlier are ignored.
 The `status` sentence says whether the event is over, still to come, partly
@@ -819,7 +819,8 @@ added, the instructions apply through the final turn.
 
 For an event that is over or has no date, `get_product` also reports
 `editions_still_to_come`: up to five same-store events with similar titles and
-a date ahead, ordered by the first such date. Each entry has a graph `id`,
+a date ahead, ordered by the first such date. The list is shortened when the
+record would otherwise exceed the result budget. Each entry has a graph `id`,
 `title` of up to 200 characters, and `date`. An empty array means the lookup
 found none. If the lookup fails, the field is omitted.
 

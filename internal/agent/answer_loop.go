@@ -262,7 +262,11 @@ func (run *answerRun) resolveMarks() markResult {
 		run.Seen = run.term.projectionSeen(run.Seen)
 	}
 	// Eligibility and date checks can remove cards before the shared cap.
-	marks := resolveAnswerMarks(run.Text, run.Seen, math.MaxInt)
+	candidates := run.maxProducts + eventCardSlack
+	if run.term != nil {
+		candidates = math.MaxInt
+	}
+	marks := resolveAnswerMarks(run.Text, run.Seen, candidates)
 	if run.term != nil {
 		run.term.prepareMarks(&marks)
 	}

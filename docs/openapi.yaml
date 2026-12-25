@@ -2907,10 +2907,10 @@ components:
             empty subcategory falls back to the category. The server compares dates
             in the title and schedule texts with the UTC request date. Schedule text
             keys contain an underscore-separated segment equal to date, dates, datetime, day, days,
-            start, end, starts, ends, schedule, scheduled, session, sessions, meeting,
-            time, or when. A segment equal to birth, born, revision, revised, update,
-            updated, publication, published, issue, issued, created, modified,
-            document, registration, or deadline excludes the key. Today counts as
+            start, end, starts, ends, schedule, scheduled, rescheduled, postponed,
+            session, sessions, meeting, time, or when. A segment that names another
+            kind of date, such as a birth, revision, publication, registration,
+            launch, release or expiry date, excludes the key. Today counts as
             ahead. Dates more than 10 years earlier are ignored. The status sentence
             says whether an event is over, still to come, partly over, or has no
             readable date.

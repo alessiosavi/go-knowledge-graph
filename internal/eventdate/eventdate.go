@@ -50,8 +50,8 @@ type Text struct {
 	Key, Text string
 }
 
-var scheduleWords = strings.Fields("date dates datetime day days start end starts ends schedule scheduled session sessions meeting time when")
-var nonScheduleWords = strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline")
+var scheduleWords = strings.Fields("date dates datetime day days start end starts ends schedule scheduled rescheduled postponed session sessions meeting time when")
+var nonScheduleWords = strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline launch launched release released expiry expiration expires production delivery shipping availability")
 
 func isScheduleKey(key string) bool {
 	matched := false

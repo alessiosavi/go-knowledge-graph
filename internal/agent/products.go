@@ -103,7 +103,14 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 	if today, ok := eventToolDate(ctx); ok && isEventProduct(detail.Product) {
 		event = s.readProductEvent(ctx, today, detail.Product)
 	}
-	return fitProductDetailWithEvent(detail, event)
+	for {
+		out, err := fitProductDetailWithEvent(detail, event)
+		if err == nil || event == nil || len(event.LaterEditions) == 0 {
+			return out, err
+		}
+		// The editions are a suggestion: they give way to the record itself.
+		event.LaterEditions = event.LaterEditions[:len(event.LaterEditions)-1]
+	}
 }
 
 func fitProductDetail(detail graph.ProductDetailWithMentions) (productDetailOut, error) {

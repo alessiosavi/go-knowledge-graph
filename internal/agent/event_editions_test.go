@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/eventdate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
@@ -269,5 +270,38 @@ func TestEventLaterEditionTitlesFitProductBudget(t *testing.T) {
 		if edition.Title != wantTitle {
 			t.Errorf("%s title = %q, want %q", edition.ID, edition.Title, wantTitle)
 		}
+	}
+}
+
+func TestEventLaterEditionsYieldToProductBudget(t *testing.T) {
+	store := newEventJourneyStore()
+	original := store.details["a"]
+	original.Title = "Fixture course " + strings.Repeat("<", 3950)
+	original.Brand, original.Link = strings.Repeat("X", 2400), "https://shop.example/"+strings.Repeat("x", 2300)
+	store.details["a"] = original
+	store.records["a"] = graph.EventProduct{Title: original.Title}
+	setEventText(store, "a", "2026-04-15")
+	var candidates []graph.Product
+	for i := range laterEditionLimit {
+		candidate := original.Product
+		candidate.ID = fmt.Sprintf("%032x", i+2)
+		candidates = append(candidates, candidate)
+		store.records[candidate.ID] = graph.EventProduct{Title: candidate.Title}
+		setEventText(store, candidate.ID, "2026-04-17")
+	}
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) { return candidates, nil }
+	s, _ := newAnswerTestServer(t, store, 2)
+	ctx := context.WithValue(withScope(t.Context(), graph.Exact(answerTestDomain)), answerModeKey{}, &answerLoopState{})
+	ctx = context.WithValue(ctx, responseDateKey{}, eventRunDate(16))
+	out, err := s.toolGetProduct(ctx, json.RawMessage(`{"id":"a"}`))
+	if err != nil {
+		t.Fatalf("editions broke get_product: %v", err)
+	}
+	detail := out.(productDetailOut)
+	if detail.Event == nil || detail.Event.State != eventdate.AllDatesPast || len(detail.Event.LaterEditions) == 0 || len(detail.Event.LaterEditions) >= laterEditionLimit {
+		t.Fatalf("event = %+v, want its status and the first editions that fit", detail.Event)
+	}
+	if wire, err := json.Marshal(detail); err != nil || len(wire) > agentResultBudget {
+		t.Fatalf("result has %d bytes (%v)", len(wire), err)
 	}
 }

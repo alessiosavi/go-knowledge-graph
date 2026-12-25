@@ -369,3 +369,17 @@ func TestEventCardReadFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestAnswerCardCandidatesStayBounded(t *testing.T) {
+	seen := newSeenIndex()
+	var text strings.Builder
+	for i := range 200 {
+		id := fmt.Sprintf("shop.example:%d", i+1)
+		seen.addProduct(fmt.Sprintf("%032x", i+1), id)
+		fmt.Fprintf(&text, "[[%s]] ", id)
+	}
+	run := answerRun{Text: text.String(), Seen: seen, maxProducts: 1}
+	if marks := run.resolveMarks(); len(marks.Products) != 1+eventCardSlack {
+		t.Fatalf("%d candidates for one card, want %d", len(marks.Products), 1+eventCardSlack)
+	}
+}
