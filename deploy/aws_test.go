@@ -471,6 +471,14 @@ func awsStub() {
 			unexpected()
 		}
 	case "make":
+		if has("build") || has("up") {
+			record, err := os.OpenFile(filepath.Join(dir, "build-commits"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				die("could not record build commit")
+			}
+			fmt.Fprintf(record, "%s:%s\n", a[0], os.Getenv("GKG_BUILD_COMMIT"))
+			record.Close()
+		}
 		if has("passwd") && os.Getenv("STUB_REAL_PASSWD") == "1" {
 			c := exec.Command("/usr/bin/make", a...)
 			c.Env = []string{}
@@ -2665,6 +2673,31 @@ fi
 			}
 			if h.count(`--username "$MEMGRAPH_USER"`) != 1 || h.count(`--password "$MEMGRAPH_PASSWORD"`) != 1 {
 				t.Fatal("credentials must expand inside the container shell")
+			}
+		})
+	}
+}
+
+func TestAWSBuildCommitFollowsCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, mode, builds string
+	}{
+		{"bootstrap", "bootstrap.sh", "", "up:abc123\n"},
+		{"deploy", "deploy.sh", "", "build:abc123\nup:abc123\n"},
+		{"rollback", "deploy.sh", "up-fail", "build:abc123\nup:abc123\nbuild:prev123\nup:prev123\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAWS(t)
+			h.mode(tc.mode)
+			if tc.script == "deploy.sh" {
+				h.write("repo/.deployed-sha", "prev123\n")
+			}
+			out, code := h.run("box/"+tc.script, "next123")
+			if (code != 0) != (tc.mode != "") {
+				t.Fatalf("exit=%d: %s", code, out)
+			}
+			if got := h.read("build-commits"); got != tc.builds {
+				t.Fatalf("build commit sequence = %q, want %q", got, tc.builds)
 			}
 		})
 	}

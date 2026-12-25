@@ -158,7 +158,9 @@ func TestEvalAgentMixedViewChain(t *testing.T) {
 					server.ResponsesHandler().ServeHTTP(w, r)
 				}
 			})
-			metadata := evalAgentMetadata{Arm: opt.arm, Model: "fixture", Manifest: opt.manifest, SnapshotID: opt.snapshotID, RunID: opt.runID}
+			engine := agent.EngineForConfig(cfg)
+			opt.engineDigest = engine.Digest
+			metadata := evalAgentMetadata{Arm: opt.arm, Model: "fixture", Manifest: opt.manifest, SnapshotID: opt.snapshotID, RunID: opt.runID, Engine: engine}
 			out, err := createEvalOutput(opt.out)
 			if err != nil {
 				t.Fatal(err)

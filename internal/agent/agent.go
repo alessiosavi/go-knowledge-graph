@@ -178,17 +178,25 @@ type Server struct {
 	metrics       *obs.Metrics
 	conversations conversation.ConversationStore
 	vocabulary    VocabularyStartup
+	engine        obs.AgentEngine
+	redactModel   func(string) string
 }
 
 // NewServer wires the agent over the open graph store; emb feeds the search
 // tool's vector leg (nil keeps it text-only).
 func NewServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder) *Server {
+	return newServer(cfg, store, emb, EngineForConfig(cfg))
+}
+
+func newServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, engine obs.AgentEngine) *Server {
 	s := &Server{
-		cfg:      cfg,
-		emb:      emb,
-		llm:      newClient(cfg.Agent),
-		maxSteps: clampSteps(cfg.Agent.MaxSteps),
-		timeout:  agentTimeout(cfg.Agent),
+		cfg:         cfg,
+		emb:         emb,
+		llm:         newClient(cfg.Agent),
+		maxSteps:    clampSteps(cfg.Agent.MaxSteps),
+		timeout:     agentTimeout(cfg.Agent),
+		engine:      engine,
+		redactModel: obs.AgentCredentialRedactor(cfg),
 	}
 	if store != nil {
 		s.store = store
@@ -277,6 +285,7 @@ func (s *Server) AskWithProgress(ctx context.Context, req AskRequest, progress f
 }
 
 func (s *Server) askRequest(ctx context.Context, req AskRequest, progress func(context.Context, int, string)) (AskResponse, error) {
+	ctx = s.startAnswerTelemetry(ctx)
 	if req.Domain != "" && !graph.ValidDomain(req.Domain) {
 		return AskResponse{}, errors.New("invalid domain slug")
 	}
@@ -338,6 +347,9 @@ type askEvents struct {
 // or a budget is reached. The stream flag opts into provider streaming
 // when supported. Ask can fall back to the constrained JSON plan if tools are rejected.
 func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEvents) (resp AskResponse, err error) {
+	if t := currentAnswerTelemetry(ctx); t != nil {
+		defer t.publish(ctx)
+	}
 	if o := evalObservation(ctx); o != nil {
 		defer func() { o.Steps, o.Err = resp.Steps, err }()
 	}
@@ -443,7 +455,20 @@ func finalAnswerRequest(req chatRequest, prompt string) chatRequest {
 // the retry proves it can complete non-streamed: an empty turn's retry must
 // return tool calls to memoize content-only streaming; a rejected or closed
 // stream's retry must succeed to memoize unsupported streaming.
-func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (chatReply, error) {
+func (s *Server) runTurn(ctx context.Context, req chatRequest, stream bool) (result chatReply, turnErr error) {
+	if t := currentAnswerTelemetry(ctx); t != nil {
+		defer func() {
+			if turnErr != nil {
+				return
+			}
+			model := result.providerModel
+			if model.mixed {
+				t.model.mixed = true
+			} else if model.name != "" && s.redactModel(model.name) == model.name {
+				t.model.observe(model.name)
+			}
+		}()
+	}
 	var response *responseRunState
 	if answer := answerMode(ctx); answer != nil {
 		response = answer.responses
@@ -605,7 +630,7 @@ func (s *Server) askWithPlan(ctx context.Context, ask AskRequest, events askEven
 	if err != nil {
 		return AskResponse{}, err
 	}
-	logFinalToolRefusals(ctx, reply.ToolCalls)
+	s.logFinalToolRefusals(ctx, reply.ToolCalls)
 	return loopResponse(ctx, nil, reply, transcript.evidence, 1), nil
 }
 
@@ -668,7 +693,7 @@ func (s *Server) contextBudgetBytes() int {
 // deadline. Ordinary provider failures fall back to the bounded notice.
 func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidence []EvidenceItem, steps int, stream bool) (AskResponse, error) {
 	reply, err := s.runTurn(ctx, req, stream)
-	logFinalToolRefusals(ctx, reply.ToolCalls)
+	s.logFinalToolRefusals(ctx, reply.ToolCalls)
 	if ctx.Err() != nil {
 		return AskResponse{}, ctx.Err()
 	}
@@ -711,21 +736,23 @@ func (s *Server) budgetFinalAnswer(ctx context.Context, req chatRequest, evidenc
 	return loopResponse(ctx, answer, reply, evidence, steps), nil
 }
 
-func logFinalToolRefusals(ctx context.Context, calls []toolCall) {
+func (s *Server) logFinalToolRefusals(ctx context.Context, calls []toolCall) {
 	if len(calls) == 0 {
 		return
 	}
 	log := obs.AgentAsk(ctx)
 	step := log.NextStep(0)
-	if step == 0 {
-		return
-	}
+	telemetry := currentAnswerTelemetry(ctx)
 	err := errors.New("tool not available in final turn")
 	for i, call := range calls {
-		log.ToolCall(ctx, obs.AgentToolCall{
+		refusal := obs.AgentToolCall{
 			Step: step, Call: i + 1, Tool: call.Function.Name, Arguments: call.Function.Arguments,
 			Err: err, Refused: obs.RefusedToolNotAllowed,
-		})
+		}
+		log.ToolCall(ctx, refusal)
+		if telemetry != nil {
+			telemetry.recordTool(refusal, s.toolRunner(refusal.Tool) != nil, answerMode(ctx) != nil, nil, "")
+		}
 	}
 }
 

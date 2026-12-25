@@ -82,7 +82,7 @@ func (s *Server) runAsk(ctx context.Context, req AskRequest, stores []string, ev
 	if o := evalObservation(ctx); o != nil && (run.Outcome == outcomeNoAnswer || run.Outcome == outcomeFinalTurnFailed) {
 		o.Unanswered = string(run.Outcome)
 	}
-	return answerResponse(view.render(run), view.evidence, run.Steps), nil
+	return answerResponse(view.render(ctx, run), view.evidence, run.Steps), nil
 }
 
 // modelToolResult removes display metadata before serializing or sizing a tool
@@ -158,8 +158,9 @@ func (v *askViewRun) recordTerm(evidence TermEvidence, round []chatMessage, pass
 	return nil
 }
 
-func (v *askViewRun) render(run answerRun) string {
+func (v *askViewRun) render(ctx context.Context, run answerRun) string {
 	text, marks := run.Text, run.resolveMarks()
+	recordDroppedMarkers(ctx, marks.NotReturned)
 	if marks.json {
 		return marks.summary(text)
 	}

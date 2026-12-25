@@ -19,7 +19,12 @@ func TestEvalSettingsOutputKeysAndCanonicalHash(t *testing.T) {
 	const baseURL = "https://judge.invalid/v1?one=<fixture>&two=>"
 	t.Setenv("GKG_JUDGE_BASE_URL", baseURL)
 	got, _ := readEvalSettings(t)
-	assertSettingsKeys(t, got, "projection", "overrides", "asserted", "hash")
+	assertSettingsKeys(t, got, "projection", "overrides", "asserted", "hash", "engine")
+	engine := got["engine"].(map[string]any)
+	assertSettingsKeys(t, engine, "digest", "build", "prompts_sha256", "tools_sha256", "provider_model")
+	if engine["provider_model"] != "unknown" {
+		t.Errorf("offline provider model = %v", engine["provider_model"])
+	}
 	proj := got["projection"].(map[string]any)
 	assertSettingsKeys(t, proj, "version", "leg_overrides", "judge", "agent", "gcp", "embedder", "limits")
 	legs := proj["leg_overrides"].(map[string]any)

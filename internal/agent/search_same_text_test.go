@@ -78,7 +78,7 @@ func TestAgentSameTextOpensSeventhPassage(t *testing.T) {
 	if !seen.Chunk(ref.ID) || view.documents[ref.ID] != ref.DocID || view.titles[ref.DocID] != "Guide 7" {
 		t.Fatalf("reference visibility: seen=%t view=%+v", seen.Chunk(ref.ID), view)
 	}
-	if rendered := view.render(answerRun{Seen: seen, Text: "Read this [[" + ref.ID + "]]."}); rendered != "Read this [Guide 7]." {
+	if rendered := view.render(t.Context(), answerRun{Seen: seen, Text: "Read this [[" + ref.ID + "]]."}); rendered != "Read this [Guide 7]." {
 		t.Fatalf("rendered citation = %q", rendered)
 	}
 	opened, err := s.execTool(t.Context(), "get_chunks", json.RawMessage(fmt.Sprintf(`{"ids":[%q]}`, ref.ID)))
