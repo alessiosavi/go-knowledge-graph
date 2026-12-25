@@ -16,7 +16,8 @@ import (
 )
 
 func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions []evalAgentQuestion, manifest *reteval.Manifest) (string, error) {
-	settings := evalSettingsProjection(cfg)
+	projected := agent.ProjectEvalSettings(cfg)
+	settings := evalSettingsProjectionWithAgent(cfg, projected)
 	settings["route"] = opt.route
 	today := "request"
 	if opt.today != nil {
@@ -28,10 +29,7 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 	settings["leg_overrides"] = search.EvalLegSettings(opt.legs)
 	settings["valid_rows"] = manifest
 	settings["facts"] = cfg.Facts
-	settings["product_text_search"] = map[string]any{
-		"enabled": cfg.ProductText.Search, "floor": cfg.ProductText.Floor,
-		"search_timeout": cfg.ProductText.SearchTimeout, "auto_timeout": cfg.ProductText.AutoTimeout,
-	}
+	settings["product_text_search"] = projected.ProductTextSearch
 	askView := cfg.Agent.AskView && (opt.route == evalAskRoute || slices.ContainsFunc(questions, func(q evalAgentQuestion) bool {
 		return slices.Contains(q.routes, evalAskRoute)
 	}))

@@ -44,6 +44,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.gkg
+      args:
+        GKG_BUILD_COMMIT: ${GKG_BUILD_COMMIT:-}
     depends_on:
       memgraph:
         condition: service_healthy

@@ -220,6 +220,7 @@ type chatReply struct {
 	ReasoningContent  string          `json:"reasoning_content"`
 	ExtraContent      json.RawMessage `json:"extra_content"`
 	FinishReason      string          `json:"-"`
+	providerModel     reportedModel
 	usage             llmusage.TurnUsage
 	requestBytes      int
 	streamOutputBytes *int // non-nil once an SSE data frame decodes
@@ -238,6 +239,7 @@ func (r *chatReply) redact(replace func(string) string) {
 }
 
 type chatWireResponse struct {
+	Model   json.RawMessage `json:"model"`
 	Choices []struct {
 		Message      chatReply       `json:"message"`
 		FinishReason json.RawMessage `json:"finish_reason"`
@@ -497,6 +499,7 @@ func (c *client) doChat(ctx context.Context, body []byte) (chatReply, error) {
 	}
 	reply := wire.Choices[0].Message
 	reply.usage, reply.requestBytes = wire.Usage, len(body)
+	reply.providerModel.observe(decodeProviderModel(wire.Model, redact))
 	// Finish reasons are optional metadata. Invalid values leave the reason empty.
 	_ = json.Unmarshal(wire.Choices[0].FinishReason, &reply.FinishReason)
 	if c.tokens != nil {
@@ -611,6 +614,7 @@ func (c *client) doStream(ctx context.Context, body []byte, keepReasoning bool, 
 
 // streamWireChunk is one SSE frame of a chat-completions stream.
 type streamWireChunk struct {
+	Model   json.RawMessage `json:"model"`
 	Choices []struct {
 		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        struct {
@@ -690,6 +694,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 		calls        []streamCall
 		slots        llmusage.ToolCallSlots
 		usage        llmusage.TurnUsage
+		model        reportedModel
 		frames       int
 		assembled    int
 		toolBytes    int
@@ -721,6 +726,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				reply = chatReply{
 					Content: content.String(), ReasoningContent: reasoning.String(),
 					ExtraContent: validateExtra(extra), FinishReason: finishReason,
+					providerModel: model,
 				}
 				slices.SortStableFunc(calls, func(a, b streamCall) int { return cmp.Compare(a.index, b.index) })
 				for _, sc := range calls {
@@ -746,6 +752,7 @@ func readSSE(body io.Reader, keepReasoning bool, onDelta func(string) error, red
 				// below instead of blaming the truncated JSON.
 			} else {
 				usage = chunk.Usage
+				model.observe(decodeProviderModel(chunk.Model, redact))
 				frames++
 				if chunk.Error != nil {
 					return chatReply{}, &providerError{status: http.StatusBadGateway, inBand: true, detail: llmauth.TrimPreview(redact(chunk.Error.Message), llmauth.PreviewPrefixBytes)}

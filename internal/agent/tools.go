@@ -54,6 +54,8 @@ type searchOut struct {
 	MeaningPartial   bool           `json:"meaning_partial,omitempty"`
 	MeaningTruncated bool           `json:"meaning_truncated,omitempty"`
 	HitsOmitted      int            `json:"hits_omitted,omitempty"`
+	titleLookup      bool
+	titleMatches     int
 }
 
 type entityRefOut struct {
@@ -452,7 +454,11 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 		s.enrichEventHits(ctx, today, out.Hits)
 	}
 	if args.Kind == "auto" || args.Kind == "product" || answerMode(ctx) != nil {
-		return fitSearchHits(out)
+		fitted, err := fitSearchHits(out)
+		if err != nil {
+			return out, err
+		}
+		return fitted, nil
 	}
 	return out, nil
 }
@@ -534,6 +540,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 			defer cancel()
 		}
 		out.Hits, out.ProductsError = s.searchProductHits(ctx, out.Hits, args.Query, domain, productLimit)
+		out.titleLookup, out.titleMatches = true, len(out.Hits)
 		if meaningEnabled {
 			for i := range out.Hits {
 				out.Hits[i].Match = "title"

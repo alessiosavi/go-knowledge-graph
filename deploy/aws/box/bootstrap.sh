@@ -34,8 +34,9 @@ if [ -f "$selector" ]; then
     export ENV_FILE=$GKG_ENV_FILE
   fi
 fi
+sha=$(git rev-parse --verify HEAD 2>"$work/git") || failed
+export GKG_BUILD_COMMIT=$sha
 make up >"$work/up" 2>&1 || failed
-sha=$(git rev-parse --verify HEAD)
 install -m 644 "$root/deploy/aws/box/gkg-stack.service" "$units/gkg-stack.service"
 install -m 644 "$root/deploy/aws/box/gkg-renew.service" "$units/gkg-renew.service"
 install -m 644 "$root/deploy/aws/box/gkg-renew.timer" "$units/gkg-renew.timer"

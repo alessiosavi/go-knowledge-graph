@@ -12,6 +12,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmauth"
+	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
 )
 
@@ -50,7 +51,13 @@ func evalSearchOptions(ctx context.Context, opts []search.Option) []search.Optio
 
 // NewEvalServer builds the same ask agent with evaluation-only options.
 func NewEvalServer(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, options ...EvalOption) *Server {
-	s := NewServer(cfg, store, emb)
+	return NewEvalServerWithEngine(cfg, store, emb, EngineForConfig(cfg), options...)
+}
+
+// NewEvalServerWithEngine reuses the invocation's fingerprint when isolating
+// stream negotiation state in a fresh server.
+func NewEvalServerWithEngine(cfg config.Config, store *graph.Store, emb search.QueryEmbedder, engine obs.AgentEngine, options ...EvalOption) *Server {
+	s := newServer(cfg, store, emb, engine)
 	for _, opt := range options {
 		opt(s)
 	}
@@ -123,6 +130,8 @@ type EvalEvidence struct {
 
 // EvalObservation collects data for one eval request. Read it after the request finishes.
 type EvalObservation struct {
+	Counts                obs.AgentCounts
+	ProviderModel         string
 	Evidence              []EvalEvidence
 	ToolErrors            int
 	UnknownTools          int

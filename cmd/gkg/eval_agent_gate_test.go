@@ -247,9 +247,9 @@ func TestEvalAgentResumeBinding(t *testing.T) {
 	}
 	writeJudgeEvalInput(t, path, map[string]any{
 		"id": "row", "arm": "baseline", "model": "fixture", "manifest": "manifest",
-		"route": "responses", "snapshot_id": "snap-a", "settings_hash": "hash-a",
+		"route": "responses", "snapshot_id": "snap-a", "settings_hash": "hash-a", "engine": map[string]string{"digest": "engine-a"},
 	})
-	opt := evalAgentOptions{out: path, arm: "baseline", manifest: "manifest", route: "responses", snapshotID: "snap-a", settingsHash: "hash-a"}
+	opt := evalAgentOptions{out: path, arm: "baseline", manifest: "manifest", route: "responses", snapshotID: "snap-a", settingsHash: "hash-a", engineDigest: "engine-a"}
 	for _, field := range []string{"snapshot", "arm", "settings", ""} {
 		other := opt
 		switch field {

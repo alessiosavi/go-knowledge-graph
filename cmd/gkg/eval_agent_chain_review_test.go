@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/evalgate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/llmusage"
@@ -236,7 +237,7 @@ func TestReviewChainResumeRejectsOutputFromAnotherRunID(t *testing.T) {
 	}
 	enc := json.NewEncoder(out)
 	err = runEvalAgentChain(t.Context(), handler, nil, questions[0], evalAgentMetadata{
-		Arm: opt.arm, Model: agentEvalTestModel, Manifest: opt.manifest, SnapshotID: opt.snapshotID, SettingsHash: hash, RunID: opt.runID,
+		Arm: opt.arm, Model: agentEvalTestModel, Manifest: opt.manifest, SnapshotID: opt.snapshotID, SettingsHash: hash, RunID: opt.runID, Engine: agent.EngineForConfig(cfg),
 	}, opt.historyProfile, first.Check, func(row evalAgentStructuredAnswer) error {
 		if row.ErrorClass != "" {
 			t.Fatalf("first run returned %s for %s", row.ErrorClass, row.ID)
