@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/alessiosavi/go-knowledge-graph/internal/config"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
@@ -48,6 +51,72 @@ func TestAnswerEngineIncludesBothToolSchemas(t *testing.T) {
 		if row["prompts_sha256"] != rows[0]["prompts_sha256"] {
 			t.Error("changing a tool description changed the prompts digest")
 		}
+	}
+}
+
+func TestAnswerEngineCoversReadSettings(t *testing.T) {
+	base := config.Config{Vocabulary: config.VocabularyConfig{Dir: t.TempDir()}}
+	want := EngineForConfig(base).Digest
+	if again := EngineForConfig(base).Digest; again != want {
+		t.Fatalf("equal settings gave %s and %s", want, again)
+	}
+	staged := t.TempDir()
+	if err := os.WriteFile(filepath.Join(staged, answerTestDomain+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{want: "base"}
+	for name, change := range map[string]func(*config.Config){
+		"text view":      func(c *config.Config) { c.Agent.AskView = true },
+		"tool calls":     func(c *config.Config) { c.Agent.MaxToolCalls = 7 },
+		"read timeout":   func(c *config.Config) { c.Limits.ReadTimeoutMS = 1234 },
+		"passage vector": func(c *config.Config) { c.ChunkVectors.Mode = config.ChunkVectorsOn },
+		"vocabulary":     func(c *config.Config) { c.Vocabulary.Dir = staged },
+	} {
+		changed := base
+		change(&changed)
+		digest := EngineForConfig(changed).Digest
+		if other, ok := seen[digest]; ok {
+			t.Errorf("%s has the engine digest of %s", name, other)
+		}
+		seen[digest] = name
+		if !reflect.DeepEqual(ProjectEvalSettings(changed), ProjectEvalSettings(base)) {
+			t.Errorf("%s altered the shared settings projection", name)
+		}
+	}
+}
+
+func TestAskViewCountsLeaveOutCards(t *testing.T) {
+	logs := captureAskLogs(t)
+	s, _ := newAnswerHTTPServer(t, answerJourneyStore(), 1, toolCallReply("search", "search", lampSearch), contentReply("Pick [["+lampA+"]] [[unknown-marker]]."))
+	s.cfg.Agent.AskView = true
+	expectAnswerHTTP(t, postAsk(t, s.AskHandler(), `{"question":"Fixture","domain":"`+answerTestDomain+`"}`), 200, "", "")
+	counts := logRecords(t, logs.String(), "agent ask")[0]["counts"].(map[string]any)
+	for _, name := range []string{"cards", "alternatives", "sources"} {
+		if value, ok := counts[name]; ok {
+			t.Errorf("text view reports %s = %v, but it projects none", name, value)
+		}
+	}
+	if counts["first_search"] != "product" && counts["first_search"] != "mixed" {
+		t.Errorf("counts = %v, want the search", counts)
+	}
+}
+
+func TestAnswerCountsSkipClippedOpen(t *testing.T) {
+	cfg := enabledCfg("https://model.example")
+	cfg.Agent.ContextBudgetKB = 1
+	s, _ := askInstructionServer(t, cfg, strings.Repeat("x", 10000), contentReply("unused"))
+	var observation EvalObservation
+	ctx := s.startAnswerTelemetry(WithEvalObservation(t.Context(), &observation))
+	transcript := toolTranscript{bytes: s.contextBudgetBytes() - 2, limitToolResults: true}
+	var call toolCall
+	call.Function.Name, call.Function.Arguments = "get_chunks", askInstructionChunkCall.args
+	visible, err := s.runToolBatch(ctx, []toolCall{call}, &transcript, nil)
+	if err != nil || len(visible) != 1 || visible[0] != "{}" {
+		t.Fatalf("fixture expects an empty tool reply: %v, %v", visible, err)
+	}
+	currentAnswerTelemetry(ctx).publish(ctx)
+	if observation.Counts.OpenedPassages != 0 {
+		t.Errorf("opened_passages = %d for a result that never reached the model", observation.Counts.OpenedPassages)
 	}
 }
 
@@ -158,9 +227,9 @@ func TestAnswerToolCounts(t *testing.T) {
 			}
 			rows := logRecords(t, logs.String(), "agent ask")
 			got, _ := rows[0]["counts"].(map[string]any)
-			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages alternatives sources dropped_markers unknown_tools tool_errors refused_tools")
+			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages dropped_markers unknown_tools tool_errors refused_tools")
 			if !tc.plain {
-				fields = append(fields, "cards")
+				fields = append(fields, "cards", "alternatives", "sources")
 			}
 			if len(got) != len(fields)+1 || got["first_search"] != tc.first {
 				t.Fatalf("counts = %v, want first_search=%s and all numeric fields", got, tc.first)

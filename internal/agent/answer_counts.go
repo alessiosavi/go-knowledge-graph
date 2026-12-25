@@ -45,7 +45,14 @@ func (t *answerTelemetry) publish(ctx context.Context) {
 
 func recordAnswerProjection(ctx context.Context, cards, alternatives, sources, dropped int) {
 	if t := currentAnswerTelemetry(ctx); t != nil {
-		t.counts.Cards, t.counts.Alternatives, t.counts.Sources, t.counts.DroppedMarkers = new(cards), alternatives, sources, dropped
+		t.counts.Cards, t.counts.Alternatives, t.counts.Sources = new(cards), new(alternatives), new(sources)
+		recordDroppedMarkers(ctx, dropped)
+	}
+}
+
+func recordDroppedMarkers(ctx context.Context, dropped int) {
+	if t := currentAnswerTelemetry(ctx); t != nil {
+		t.counts.DroppedMarkers = dropped
 		t.publish(ctx)
 	}
 }
@@ -64,7 +71,8 @@ func (t *answerTelemetry) recordTool(call obs.AgentToolCall, known, structured b
 	if call.Tool == "search" {
 		t.recordSearch(call.Arguments, outcome, visible, structured)
 	}
-	if call.Err != nil {
+	// A clipped result can reach the model as an empty placeholder.
+	if call.Err != nil || call.Truncated {
 		return
 	}
 	switch result := outcome.(type) {

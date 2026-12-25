@@ -114,6 +114,7 @@ func runEvalAgentChain(ctx context.Context, handler http.Handler, transport *llm
 			row := evalAgentStructuredAnswer{evalAgentMetadata: metadata, Route: route,
 				ErrorClass: turn.Reason, VisibleEvidence: []agent.EvalEvidence{}, SearchLegs: []map[string]int{},
 				ChainTurn: turn}
+			row.recordTelemetry(agent.EvalObservation{})
 			if ctx.Value(evalEmbeddingTelemetryKey{}) != nil {
 				row.evalEmbeddingCounts = &evalEmbeddingCounts{}
 			}

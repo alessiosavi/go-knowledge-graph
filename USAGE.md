@@ -1977,11 +1977,11 @@ The same `counts` fields appear in logs and eval rows.
 | Field | What it counts |
 |---|---|
 | `first_search`, `searches` | Kind of the first executed search and total searches executed. The kind is `product`, `mixed` (the default or `auto`), `chunk`, `entity`, or `none`. |
-| `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete first-search hits in the model transcript after fitting, including how many lack an opening tool in the active mode. |
+| `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete hits in the first search result after fitting, including how many lack an opening tool in the active mode. A final turn that is trimmed to its token budget can still drop that result. |
 | `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
-| `opened_products`, `opened_passages` | Distinct IDs returned by successful product and passage opens. |
-| `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Outside answer mode, `cards` is absent. |
-| `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. |
+| `opened_products`, `opened_passages` | Distinct IDs returned by the model's successful product and passage opens whose result was not clipped. Records the server reads for a trade term are not counted. |
+| `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Text answers have no `cards`, `alternatives` or `sources`. |
+| `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. Calls discarded before they run, by the token preflight or a compaction turn, are not counted. |
 
 `provider_model` is the model reported by the provider on completed turns, `mixed` when reported
 models differ across turns, or `unknown` when none was reported in the allowed
@@ -2424,8 +2424,9 @@ missing or different engine digest requires a fresh output file and run ID.
 Use the same frozen questions, graph snapshot and read settings for both
 versions. Engine digest version 1 covers the effective text prompt, the
 Responses prompt variants rendered with fixed placeholders, both emitted
-tool schemas, and the redacted agent, product text search and embedder
-settings. The build commit, reported provider model and selected questions
+tool schemas, the redacted agent, product text search and embedder settings,
+and the switches for the text view, tool calls, read timeout, fact visibility,
+passage vectors and staged vocabulary files. The build commit, reported provider model and selected questions
 are outside the engine digest.
 
 Set `GKG_AGENT_MAX_STEPS=1` for a one-step probe. It allows one tool round

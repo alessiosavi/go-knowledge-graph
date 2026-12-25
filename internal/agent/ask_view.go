@@ -160,7 +160,7 @@ func (v *askViewRun) recordTerm(evidence TermEvidence, round []chatMessage, pass
 
 func (v *askViewRun) render(ctx context.Context, run answerRun) string {
 	text, marks := run.Text, run.resolveMarks()
-	recordAnswerProjection(ctx, 0, 0, 0, marks.NotReturned)
+	recordDroppedMarkers(ctx, marks.NotReturned)
 	if marks.json {
 		return marks.summary(text)
 	}

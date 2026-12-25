@@ -11,6 +11,7 @@ type AgentEngine struct {
 }
 
 // AgentCounts is the request-local summary shared by ask logs and eval rows.
+// Only a structured answer projects cards, alternatives and sources.
 type AgentCounts struct {
 	FirstSearch                      string `json:"first_search"`
 	Searches                         int    `json:"searches"`
@@ -23,8 +24,8 @@ type AgentCounts struct {
 	OpenedProducts                   int    `json:"opened_products"`
 	OpenedPassages                   int    `json:"opened_passages"`
 	Cards                            *int   `json:"cards,omitempty"`
-	Alternatives                     int    `json:"alternatives"`
-	Sources                          int    `json:"sources"`
+	Alternatives                     *int   `json:"alternatives,omitempty"`
+	Sources                          *int   `json:"sources,omitempty"`
 	DroppedMarkers                   int    `json:"dropped_markers"`
 	UnknownTools                     int    `json:"unknown_tools"`
 	ToolErrors                       int    `json:"tool_errors"`

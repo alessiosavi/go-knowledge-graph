@@ -60,7 +60,7 @@ func TestEvalAgentUnchainedByteGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Build metadata and elapsed time depend on the test invocation.
-	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"e892fa47583f60ae8c248394b26b6afcd42e2066b16ba99df8223b0a06af5923","engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"alternatives":0,"sources":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", engineJSON, reply, row.MS)
+	want := fmt.Sprintf(`{"id":"fixed","arm":"DS","model":"fixture-model","manifest":"manifest","snapshot_id":"snapshot","settings_hash":"e892fa47583f60ae8c248394b26b6afcd42e2066b16ba99df8223b0a06af5923","engine":%s,"counts":{"first_search":"none","searches":0,"listed_products":0,"listed_passages":0,"listed_other":0,"listed_unopenable":0,"product_searches_without_title_match":0,"product_search_errors":0,"opened_products":0,"opened_passages":0,"dropped_markers":0,"unknown_tools":0,"tool_errors":0,"refused_tools":0},"route":"responses","http_status":200,"response":%s,"pre_cleaning_reply":"","visible_evidence":[],"ms":%d,"calls":null,"search_legs":[]}`+"\n", engineJSON, reply, row.MS)
 	if output.String() != want {
 		t.Fatalf("output = %s\nwant %s", &output, want)
 	}
@@ -459,6 +459,9 @@ func TestEvalAgentFailedChainStopsSending(t *testing.T) {
 				if row.ID != fmt.Sprintf("chain#t%d", i+1) || row.Turn != i+1 || row.Status != wantStatus ||
 					row.Reason != reason || row.ErrorClass != reason {
 					t.Fatalf("wrong row for turn %d: %+v, %+v", i+1, row, row.ChainTurn)
+				}
+				if row.Counts.FirstSearch != "none" {
+					t.Errorf("turn %d: first_search = %q, want none", i+1, row.Counts.FirstSearch)
 				}
 				if i >= 2 && (len(row.HistoryWindow) != 0 || len(row.Calls) != 0 || row.HTTPStatus != 0) {
 					t.Fatalf("unsent row has request evidence: %+v", row)
