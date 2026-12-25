@@ -50,6 +50,8 @@ type answerRun struct {
 	maxProducts int
 	term        *termTurn
 	date        *time.Time
+	opened      bool     // A product record reached the model in this request.
+	carried     []string // Products known before the first tool call.
 }
 
 type answerModeKey struct{}
@@ -238,6 +240,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 			run.term.restrictPassageDocuments(docs)
 		}
 	}
+	run.withholdUnopenedCards(ctx, &marks, result.requested, cards.Resolved)
 	eventDatesUnavailable := run.date != nil && s.withholdEventCards(ctx, *run.date, &marks, cards)
 	marks.capProducts(run.maxProducts)
 	answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)
@@ -271,6 +274,25 @@ func (run *answerRun) resolveMarks() markResult {
 		run.term.prepareMarks(&marks)
 	}
 	return marks
+}
+
+// withholdUnopenedCards drops the cards of a run that read no product record.
+// Such a run marks products from a search list, often to say that none of them
+// is what the shopper asked for. Products on screen or known from the stored
+// conversation keep their cards. Term turns have their own stricter filter.
+func (run *answerRun) withholdUnopenedCards(ctx context.Context, marks *markResult, requested []string, resolved map[string]string) {
+	if run.opened || run.term != nil {
+		return
+	}
+	withheld := func(id string) bool {
+		return !slices.Contains(run.carried, id) && !slices.ContainsFunc(requested, func(alias string) bool {
+			return alias == id || resolved[alias] == id
+		})
+	}
+	marked := len(marks.Products) + len(marks.Alternatives)
+	marks.Products = slices.DeleteFunc(marks.Products, withheld)
+	marks.Alternatives = slices.DeleteFunc(marks.Alternatives, withheld)
+	recordWithheldUnopenedCards(ctx, marked-len(marks.Products)-len(marks.Alternatives))
 }
 
 type cardEligibilityStore interface {

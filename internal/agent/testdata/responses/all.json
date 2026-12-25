@@ -105,7 +105,12 @@
           "text": "Lamp A weighs 120 g."
         }
       ],
-      "links": []
+      "links": [
+        {
+          "product_id": "shop.example:1031",
+          "kind": "mention"
+        }
+      ]
     }
   ],
   "products": [
@@ -145,7 +150,9 @@
       "features_omitted": 0,
       "texts": [],
       "texts_omitted": 0,
-      "passage_ids": []
+      "passage_ids": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0"
+      ]
     },
     {
       "product_id": "shop.example:1032",
@@ -268,13 +275,69 @@
           "omitted_for_budget": []
         }
       }
+    },
+    {
+      "tool": "get_product",
+      "arguments": {
+        "id": "a"
+      },
+      "result": {
+        "id": "a",
+        "store": "shop.example",
+        "product_id": "shop.example:1031",
+        "domain": "catalog",
+        "title": "Lamp a",
+        "brand": "",
+        "category": "",
+        "subcategory": "",
+        "link": "",
+        "features": [
+          {
+            "feature": {
+              "id": "weight",
+              "name": "",
+              "kind": "",
+              "cardinality": "",
+              "canonical_unit": null,
+              "key": "",
+              "rev": "",
+              "definition": "",
+              "definition_digest": ""
+            },
+            "source_key": "spec",
+            "raw": "120 g",
+            "split_status": "",
+            "conflict": false,
+            "numeric": false,
+            "release_id": "rel-1"
+          }
+        ],
+        "pages": null,
+        "pages_missing": false,
+        "mentions": [
+          {
+            "doc_id": "doc-a",
+            "chunk_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",
+            "seq": 0,
+            "doc_title": "",
+            "doc_source": "",
+            "domain": "",
+            "excerpt": "Lamp A weighs 120 g.",
+            "matched": null
+          }
+        ],
+        "mentions_total": 1,
+        "mentions_keys": 0,
+        "mentions_partial": false
+      }
     }
   ],
   "trace": {
     "steps": 1,
     "tools": [
       "search",
-      "get_chunks"
+      "get_chunks",
+      "get_product"
     ],
     "ms": 0
   },
@@ -283,7 +346,7 @@
     "output_tokens": 10,
     "total_tokens": 42,
     "steps": 1,
-    "tool_calls": 2,
+    "tool_calls": 3,
     "estimated": false
   },
   "warnings": []

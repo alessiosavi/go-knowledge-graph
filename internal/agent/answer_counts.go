@@ -57,6 +57,13 @@ func recordWithheldEventCards(ctx context.Context, withheld int) {
 	}
 }
 
+func recordWithheldUnopenedCards(ctx context.Context, withheld int) {
+	if t := currentAnswerTelemetry(ctx); t != nil {
+		t.counts.WithheldUnopenedCards = withheld
+		t.publish(ctx)
+	}
+}
+
 func recordDroppedMarkers(ctx context.Context, dropped int) {
 	if t := currentAnswerTelemetry(ctx); t != nil {
 		t.counts.DroppedMarkers = dropped

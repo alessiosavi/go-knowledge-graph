@@ -336,6 +336,9 @@ reported total counts the available associations when either status is set.
   can lower it. The model is prompted to open and cite fitting products
   within the limit. Search coverage and tool budgets can further reduce
   the selection. Passage citations have a separate limit of 10.
+- An answer that opened no product record shows no cards, so a fitting product
+  that the model cites straight from a search list has no card. An answer that
+  opened any record keeps the cards of every product it cites, opened or not.
 - Answer HTML uses the reader’s sanitized Markdown pipeline, with all images
   omitted. Raw HTML is omitted and unsafe link destinations become `#`.
   Progressive deltas remain plain text until the done event replaces them.

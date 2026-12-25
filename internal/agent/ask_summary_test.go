@@ -349,9 +349,12 @@ func TestAgentAskLogEchoedHistoryURLCredentials(t *testing.T) {
 
 func TestAgentAskLogReturnedAlternatives(t *testing.T) {
 	logs := captureAskLogs(t)
-	search := toolCallReply("c1", "search", lampSearch).body
+	retrieval := toolCallsReply(
+		scriptedCall{"c1", "search", lampSearch},
+		scriptedCall{"open", "get_product", `{"id":"a"}`},
+	).body
 	final := contentReply("An alternative [[!alt:" + lampA + "]].").body
-	s := newAskSummaryServer(t, 2, search, final, search, final)
+	s := newAskSummaryServer(t, 2, retrieval, final, retrieval, final)
 	s.SetConversationStore(conversation.NewMemory(conversation.MemoryOptions{}))
 	h := responseStateHTTP(s)
 	const included = `,"include":["alternatives"]`

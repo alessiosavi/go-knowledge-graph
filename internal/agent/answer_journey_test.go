@@ -105,7 +105,10 @@ func assertAnswerHydration(t *testing.T, store *answerHTTPStore, products, chunk
 func TestAnswerJourneyFind(t *testing.T) {
 	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, _ := newAnswerHTTPServer(t, store, 3,
-		toolCallReply("find", "search", lampSearch),
+		toolCallsReply(
+			scriptedCall{"find", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("Pick Lamp A [["+lampA+"]]. Lamp C is unsuitable."),
 	)
 	result := performAnswerJourney(t, s, validResponseInput)
@@ -113,7 +116,7 @@ func TestAnswerJourneyFind(t *testing.T) {
 		result.Products[0].ProductID != lampA || len(result.Products[0].Features) != 1 {
 		t.Fatalf("find = %+v", result)
 	}
-	if result.Trace.Steps != 1 || !slices.Equal(result.Trace.Tools, []string{"search"}) || result.Trace.MS < 0 {
+	if result.Trace.Steps != 1 || !slices.Equal(result.Trace.Tools, []string{"search", "get_product"}) || result.Trace.MS < 0 {
 		t.Errorf("trace = %+v", result.Trace)
 	}
 	assertAnswerHydration(t, store, []string{lampA}, nil)
@@ -141,6 +144,7 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 				toolCallsReply(
 					scriptedCall{"find", "search", lampSearch},
 					scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
+					scriptedCall{"open", "get_product", `{"id":"a"}`},
 				),
 				contentReply("Pick Lamp A [["+lampA+"]]. See [["+responseChunkA+"]] [["+responseChunkB+"]]. [[!alt:"+lampB+", "+lampC+"]]"),
 			)
@@ -240,6 +244,7 @@ func TestAnswerJourneyCompare(t *testing.T) {
 		toolCallsReply(
 			scriptedCall{"find", "search", lampSearch},
 			scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
 		),
 		contentReply("Lamp A [["+lampA+"]] [["+responseChunkA+"]] is lighter than Lamp B [["+lampB+"]] [["+responseChunkB+"]]."),
 	)
@@ -329,7 +334,10 @@ func TestAnswerJourneyDocumentPartSources(t *testing.T) {
 	s := NewServer(cfg, nil, nil)
 	s.store = store
 	replies := []stubResponse{
-		toolCallReply("read", "get_chunks", `{"ids":["000000000000000000000000000000a1-c0","000000000000000000000000000000a2-c0","000000000000000000000000000000a3-c0","000000000000000000000000000000b1-c0","000000000000000000000000000000c1-c0","000000000000000000000000000000c2-c0"]}`),
+		toolCallsReply(
+			scriptedCall{"read", "get_chunks", `{"ids":["000000000000000000000000000000a1-c0","000000000000000000000000000000a2-c0","000000000000000000000000000000a3-c0","000000000000000000000000000000b1-c0","000000000000000000000000000000c1-c0","000000000000000000000000000000c2-c0"]}`},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("Lamp A [[" + lampA + "]] and Lamp B [[" + lampB + "]]. See [[000000000000000000000000000000a3-c0]] [[000000000000000000000000000000c1-c0]] [[000000000000000000000000000000b1-c0]] [[000000000000000000000000000000a2-c0]] [[000000000000000000000000000000a1-c0]] [[000000000000000000000000000000c2-c0]]."),
 	}
 	s.llm.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -408,7 +416,10 @@ func TestAnswerJourneyDescribe(t *testing.T) {
 func TestAnswerJourneyFollowUp(t *testing.T) {
 	store := answerJourneyStoreWithChunks(responseChunkA, responseChunkB)
 	s, stub := newAnswerHTTPServer(t, store, 3,
-		toolCallReply("find", "search", lampSearch),
+		toolCallsReply(
+			scriptedCall{"find", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("Try A [["+lampA+"]] and B [["+lampB+"]]."),
 		toolCallReply("find", "search", lampSearch),
 		contentReply("A [["+lampA+"]] weighs less than B [["+lampB+"]]."),

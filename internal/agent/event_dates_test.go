@@ -233,10 +233,14 @@ func TestEventCardGateAcrossTurns(t *testing.T) {
 		return []graph.Product{fixture.details["a"].Product, fixture.details["b"].Product, fixture.details["c"].Product, fixture.details["d"].Product}, nil
 	}
 	s, _ := newAnswerTestServer(t, fixture, 2,
-		toolCallReply("search", "search", lampSearch),
+		toolCallsReply(
+			scriptedCall{"search", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("First course [["+lampA+"]] starts on 17 April."),
 		contentReply("First [["+lampA+"]] and second [[!alt: "+lampB+"]] are over. The series [["+lampC+"]] has one date left. The date for the last course [["+unknownID+"]] is undocumented."),
 	)
+	s.cfg.Agent.ParallelTools = 1 // The fixture records the order of the date reads.
 	s.cfg.Agent.AnswerEnabled = true
 	s.cfg.Agent.AnswerMaxProducts = 4
 	today := eventRunDate(17)
@@ -258,10 +262,11 @@ func TestEventCardGateAcrossTurns(t *testing.T) {
 		t.Errorf("stored turn evidence = %+v", turns)
 	}
 	assertWithheldEventCards(t, logs.String(), 0, 2)
-	if len(fixture.reads) != 4 || !slices.Equal(fixture.reads[1], []string{"a"}) ||
-		!slices.Equal(fixture.reads[2], []string{"d", "a", "b", "c"}) ||
-		!slices.Equal(fixture.reads[3], []string{"a", "c", "d", "b"}) {
-		t.Errorf("event reads = %v, want search, gate, replay and gate", fixture.reads)
+	if len(fixture.reads) != 5 || !slices.Equal(fixture.reads[1], []string{"a"}) ||
+		!slices.Equal(fixture.reads[2], []string{"a"}) ||
+		!slices.Equal(fixture.reads[3], []string{"d", "a", "b", "c"}) ||
+		!slices.Equal(fixture.reads[4], []string{"a", "c", "d", "b"}) {
+		t.Errorf("event reads = %v, want search, open, gate, replay and gate", fixture.reads)
 	}
 }
 
@@ -314,9 +319,13 @@ func TestEventPastCardsDoNotConsumeCardLimit(t *testing.T) {
 		return []graph.Product{store.details["a"].Product, store.details["b"].Product}, nil
 	}
 	s, _ := newAnswerTestServer(t, store, 2,
-		toolCallReply("search", "search", lampSearch),
+		toolCallsReply(
+			scriptedCall{"search", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("The course [["+lampA+"]] is over. Its next edition [["+lampB+"]] starts tomorrow."),
 	)
+	s.cfg.Agent.ParallelTools = 1
 	s.cfg.Agent.AnswerEnabled = true
 	s.clock = func() time.Time { return eventRunDate(16) }
 	out := checkResponse(t, postResponse(s, responseBody(`,"max_products":1,"include":["all"]`)))

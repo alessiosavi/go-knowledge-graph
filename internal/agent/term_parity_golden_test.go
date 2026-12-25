@@ -45,8 +45,12 @@ func TestTermBaseWireAndReplyParity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cryptotest.SetGlobalRandom(t, 41)
+			calls := []scriptedCall{{"ordinary", "search", lampSearch}}
+			if tc.route == "responses" {
+				calls = append(calls, scriptedCall{"open", "get_product", `{"id":"a"}`})
+			}
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1,
-				toolCallReply("ordinary", "search", lampSearch), contentReply("The first lamp [["+lampA+"]]."))
+				toolCallsReply(calls...), contentReply("The first lamp [["+lampA+"]]."))
 			s.clock = func() time.Time { return time.Date(2026, time.December, 24, 0, 0, 0, 0, time.UTC) }
 			if tc.active {
 				s.SetVocabulary(VocabularyStartup{active: map[string]vocabulary.Active{

@@ -20,7 +20,12 @@
           "text": "Lamp A weighs 120 g."
         }
       ],
-      "links": []
+      "links": [
+        {
+          "product_id": "shop.example:1031",
+          "kind": "mention"
+        }
+      ]
     }
   ],
   "products": [

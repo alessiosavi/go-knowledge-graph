@@ -52,7 +52,7 @@
   "responses/no-vocabulary/append": {
     "request_sha256": [
       "52f1a0e1d098f15dac4b7c92a5a0e5f07a975724370a6f00c626dc22dc93b0fb",
-      "bc9414455d80c2652d5c025ac86f98a9700a66737267222422602bad7b5192d1"
+      "33359fdbffa566bd93640ec1c1a9423dbc3729d0c4671fd934c9479705c2c277"
     ],
     "http_status": 200,
     "reply": {
@@ -151,20 +151,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5455,
-        "output_tokens": 20,
-        "total_tokens": 5475,
+        "input_tokens": 5692,
+        "output_tokens": 26,
+        "total_tokens": 5718,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [
@@ -175,7 +231,7 @@
   "responses/no-vocabulary/replace": {
     "request_sha256": [
       "edc965409ee97fae69cb98b44718aa5e49eacd0cbb1c9b5a1d7cf791913d771f",
-      "8eff7bc1647243ed62f2d7ab9073c1940be84ff73cde7c80f28f0fcac2467c58"
+      "99f71ad38a9c673f8735d4e17f33d2286728d76a4b60152dd42d534a7d55e615"
     ],
     "http_status": 200,
     "reply": {
@@ -274,20 +330,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5355,
-        "output_tokens": 20,
-        "total_tokens": 5375,
+        "input_tokens": 5592,
+        "output_tokens": 26,
+        "total_tokens": 5618,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [
@@ -298,7 +410,7 @@
   "responses/stored/append": {
     "request_sha256": [
       "97647682087f0b3edb8e88af0c46914c84cf67e1a5786ed039045f417f67c8ec",
-      "ecb23a8eb470bd44391bf106873f829cec67f868137d49685e4622108009b183"
+      "763e7794ad29e7deddb6cc57431d150c51d8aa801ea85c98ca5ba5e40a77e2cd"
     ],
     "http_status": 200,
     "reply": {
@@ -397,20 +509,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5453,
-        "output_tokens": 20,
-        "total_tokens": 5473,
+        "input_tokens": 5689,
+        "output_tokens": 26,
+        "total_tokens": 5715,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [
@@ -421,7 +589,7 @@
   "responses/stored/replace": {
     "request_sha256": [
       "5c406962f80a12af57c8ca5dee94d13339e9e7dfbe3e369139c96592f1947b8b",
-      "7e5d1c3176b11dfcfa84d61524aeaafa291c7762348dfb0f3435ac410f250408"
+      "8756299d7fde0ef7648a5c6d7de4f20a25409147ae85f629dfad2ab26e6b0983"
     ],
     "http_status": 200,
     "reply": {
@@ -520,20 +688,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5353,
-        "output_tokens": 20,
-        "total_tokens": 5373,
+        "input_tokens": 5589,
+        "output_tokens": 26,
+        "total_tokens": 5615,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [
@@ -544,7 +768,7 @@
   "responses/unapplied/append": {
     "request_sha256": [
       "52f1a0e1d098f15dac4b7c92a5a0e5f07a975724370a6f00c626dc22dc93b0fb",
-      "bc9414455d80c2652d5c025ac86f98a9700a66737267222422602bad7b5192d1"
+      "33359fdbffa566bd93640ec1c1a9423dbc3729d0c4671fd934c9479705c2c277"
     ],
     "http_status": 200,
     "reply": {
@@ -643,20 +867,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5455,
-        "output_tokens": 20,
-        "total_tokens": 5475,
+        "input_tokens": 5692,
+        "output_tokens": 26,
+        "total_tokens": 5718,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [
@@ -667,7 +947,7 @@
   "responses/unapplied/replace": {
     "request_sha256": [
       "edc965409ee97fae69cb98b44718aa5e49eacd0cbb1c9b5a1d7cf791913d771f",
-      "8eff7bc1647243ed62f2d7ab9073c1940be84ff73cde7c80f28f0fcac2467c58"
+      "99f71ad38a9c673f8735d4e17f33d2286728d76a4b60152dd42d534a7d55e615"
     ],
     "http_status": 200,
     "reply": {
@@ -766,20 +1046,76 @@
               }
             ]
           }
+        },
+        {
+          "tool": "get_product",
+          "arguments": {
+            "id": "a"
+          },
+          "result": {
+            "id": "a",
+            "store": "shop.example",
+            "product_id": "shop.example:1031",
+            "domain": "catalog",
+            "title": "Lamp a",
+            "brand": "",
+            "category": "",
+            "subcategory": "",
+            "link": "",
+            "features": [
+              {
+                "feature": {
+                  "id": "weight",
+                  "name": "",
+                  "kind": "",
+                  "cardinality": "",
+                  "canonical_unit": null,
+                  "key": "",
+                  "rev": "",
+                  "definition": "",
+                  "definition_digest": ""
+                },
+                "source_key": "spec",
+                "raw": "120 g",
+                "split_status": "",
+                "conflict": false,
+                "numeric": false,
+                "release_id": "rel-1"
+              }
+            ],
+            "pages": null,
+            "pages_missing": false,
+            "mentions": [
+              {
+                "doc_id": "doc-a",
+                "chunk_id": "chunk-a",
+                "seq": 0,
+                "doc_title": "",
+                "doc_source": "",
+                "domain": "",
+                "excerpt": "Lamp A weighs 120 g.",
+                "matched": null
+              }
+            ],
+            "mentions_total": 1,
+            "mentions_keys": 0,
+            "mentions_partial": false
+          }
         }
       ],
       "trace": {
         "steps": 1,
         "tools": [
-          "search"
+          "search",
+          "get_product"
         ]
       },
       "usage": {
-        "input_tokens": 5355,
-        "output_tokens": 20,
-        "total_tokens": 5375,
+        "input_tokens": 5592,
+        "output_tokens": 26,
+        "total_tokens": 5618,
         "steps": 1,
-        "tool_calls": 1,
+        "tool_calls": 2,
         "estimated": true
       },
       "warnings": [

@@ -24,6 +24,7 @@ type AgentCounts struct {
 	OpenedProducts                   int    `json:"opened_products"`
 	OpenedPassages                   int    `json:"opened_passages"`
 	WithheldEventCards               int    `json:"withheld_event_cards"`
+	WithheldUnopenedCards            int    `json:"withheld_unopened_cards"`
 	Cards                            *int   `json:"cards,omitempty"`
 	Alternatives                     *int   `json:"alternatives,omitempty"`
 	Sources                          *int   `json:"sources,omitempty"`

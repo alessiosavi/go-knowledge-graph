@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -385,6 +387,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if err != nil {
 			return AskResponse{}, err
 		}
+		answer.carried = slices.Collect(maps.Values(answer.Seen.products))
 		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}

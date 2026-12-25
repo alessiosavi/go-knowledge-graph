@@ -22,7 +22,8 @@
     "steps": 1,
     "tools": [
       "search",
-      "get_chunks"
+      "get_chunks",
+      "get_product"
     ],
     "ms": 0
   },
