@@ -787,13 +787,30 @@ effective product limit, with `products` taking priority. A product cited
 in both roles appears in `products` only.
 
 For courses and events, `search` hits and `get_product` records in tool evidence
-include an `event` field. The server compares dates in the title and record
-texts with the UTC request date. Today counts as ahead, and dates more than 10
-years earlier are ignored. Its `status` is an English sentence for the model:
-the event is over, still to come, partly over, or has no readable date. The
-field lists up to eight of the latest distinct dates in ascending order, each
-with its source key and a `past` boolean. Events that are over are omitted
-from both card lists.
+include an `event` field when the date read succeeds. The last word of the
+subcategory determines whether a product is a course or event. An empty
+subcategory falls back to the category.
+The server compares dates in the title and schedule texts with the UTC request
+date. A schedule text key has an underscore-separated segment equal to `date`,
+`dates`, `datetime`, `day`, `days`, `start`, `end`, `starts`, `ends`, `schedule`,
+`scheduled`, `session`, `sessions`, `meeting`, `time`, or `when`. A segment
+equal to `birth`, `born`, `revision`, `revised`, `update`, `updated`,
+`publication`, `published`, `issue`, `issued`, `created`, `modified`,
+`document`, `registration`, or `deadline` excludes the key.
+
+Today counts as ahead, and dates more than 10 years earlier are ignored.
+The `status` sentence says whether the event is over, still to come, partly
+over, or has no readable date. The `dates` array lists up to eight of the latest
+distinct dates in ascending order, each with its source key and a `past`
+boolean. When a numeric date can be read as either past or ahead, the array
+uses the original date text and omits `past`. If no date is known to be ahead
+and such a date exists, the status reads `As of <day> it is unclear whether
+this event is over: one of its dates can be read in two ways.`
+
+Both card lists omit events that are over before applying the shared product
+limit. Events with unclear or missing schedule dates remain eligible. If the
+date read for cards fails or times out, the answer keeps ordinary cards,
+omits event cards, and includes `event_dates_unavailable` in `warnings`.
 
 The shared structured agent adds the event instructions and UTC date after a
 tool round returns an `event` field, or from the first answer turn when the
@@ -803,7 +820,8 @@ added, the instructions apply through the final turn.
 For an event that is over or has no date, `get_product` also reports
 `editions_still_to_come`: up to five same-store events with similar titles and
 a date ahead, ordered by the first such date. Each entry has a graph `id`,
-`title` and `date`. An empty array means the lookup found none. If the lookup fails, the field is omitted.
+`title` of up to 200 characters, and `date`. An empty array means the lookup
+found none. If the lookup fails, the field is omitted.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding

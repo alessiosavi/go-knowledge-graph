@@ -19,9 +19,9 @@ func isEventProduct(p graph.Product) bool {
 	return eventdate.IsEvent(p.Category, p.Subcategory)
 }
 
-func (s *Server) readEventProducts(ctx context.Context, ids []string) map[string]graph.EventProduct {
+func (s *Server) readEventProducts(ctx context.Context, ids []string) (map[string]graph.EventProduct, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, productSearchTimeout)
 	defer cancel()
@@ -31,13 +31,13 @@ func (s *Server) readEventProducts(ctx context.Context, ids []string) map[string
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "agent: event date evidence unavailable", "err", err)
-		return nil
+		return nil, err
 	}
-	return records
+	return records, nil
 }
 
 func (s *Server) readToolEvents(ctx context.Context, today time.Time, ids []string) map[string]*eventdate.Result {
-	records := s.readEventProducts(ctx, ids)
+	records, _ := s.readEventProducts(ctx, ids)
 	if len(records) == 0 {
 		return nil
 	}
@@ -72,7 +72,8 @@ func (s *Server) hasScreenEvent(ctx context.Context, answer *answerLoopState) bo
 		}
 	}
 	slices.Sort(ids)
-	return len(s.readEventProducts(ctx, ids)) > 0
+	records, _ := s.readEventProducts(ctx, ids)
+	return len(records) > 0
 }
 
 func (s *Server) hasReplayEvent(ctx context.Context, products []responsePromptProduct) bool {
@@ -80,7 +81,8 @@ func (s *Server) hasReplayEvent(ctx context.Context, products []responsePromptPr
 	for _, product := range products {
 		ids = append(ids, product.graphID)
 	}
-	return len(s.readEventProducts(ctx, ids)) > 0
+	records, _ := s.readEventProducts(ctx, ids)
+	return len(records) > 0
 }
 
 func toolResultHasEvent(result any) bool {
@@ -109,7 +111,8 @@ func (s *Server) enrichEventHits(ctx context.Context, today time.Time, hits []se
 	}
 }
 
-func (s *Server) withholdPastEventCards(ctx context.Context, today time.Time, marks *markResult, cards graph.ProductCards) error {
+// withholdEventCards reports whether the date read was unavailable.
+func (s *Server) withholdEventCards(ctx context.Context, today time.Time, marks *markResult, cards graph.ProductCards) bool {
 	var ids []string
 	for _, id := range slices.Concat(marks.Products, marks.Alternatives) {
 		if card, ok := cards.Cards[id]; ok && isEventProduct(card.Product) {
@@ -117,18 +120,21 @@ func (s *Server) withholdPastEventCards(ctx context.Context, today time.Time, ma
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return false
 	}
-	records, err := s.store.EventProducts(ctx, ids)
-	if err != nil {
-		return err
-	}
+	records, err := s.readEventProducts(ctx, ids)
 	past := make(map[string]bool)
 	for id, record := range records {
 		past[id] = eventdate.Evaluate(today, record.Title, record.Texts).State == eventdate.AllDatesPast
 	}
-	withheld := func(id string) bool { return past[cards.Cards[id].ID] }
+	withheld := func(id string) bool {
+		card, ok := cards.Cards[id]
+		if err != nil {
+			return ok && isEventProduct(card.Product)
+		}
+		return past[card.ID]
+	}
 	marks.Products = slices.DeleteFunc(marks.Products, withheld)
 	marks.Alternatives = slices.DeleteFunc(marks.Alternatives, withheld)
-	return nil
+	return err != nil
 }

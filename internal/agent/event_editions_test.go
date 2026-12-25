@@ -221,3 +221,53 @@ func TestEventLaterEditionsResponseWire(t *testing.T) {
 		t.Errorf("past date evidence = %s", got.Event["dates"])
 	}
 }
+
+func TestEventLaterEditionsUseFirstUpcomingDate(t *testing.T) {
+	store := newEventJourneyStore()
+	setEventText(store, "a", "2026-04-15")
+	var schedule []string
+	for day := 17; day <= 25; day++ {
+		schedule = append(schedule, fmt.Sprintf("2026-04-%02d", day))
+	}
+	setEventText(store, "b", strings.Join(schedule, "; "))
+	setEventText(store, "c", "2026-04-18")
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) {
+		return []graph.Product{store.details["c"].Product, store.details["b"].Product}, nil
+	}
+	s, _ := newAnswerTestServer(t, store, 2)
+	event := callEventProduct(t, s, true)
+	got := decodeAnswerToolResult[[]editionEvidence](t, string(event["editions_still_to_come"]))
+	want := []editionEvidence{{"b", "Fixture course", "2026-04-17"}, {"c", "Fixture course", "2026-04-18"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("later editions = %+v, want %+v", got, want)
+	}
+}
+
+func TestEventLaterEditionTitlesFitProductBudget(t *testing.T) {
+	store := newEventJourneyStore()
+	original := store.details["a"]
+	original.Title = "Fixture course " + strings.Repeat("<è", 1500)
+	store.details["a"] = original
+	setEventText(store, "a", "2026-04-15")
+	var candidates []graph.Product
+	for i := range 3 {
+		candidate := original.Product
+		candidate.ID, candidate.Title = fmt.Sprintf("candidate-%d", i), fmt.Sprintf("%s %d", original.Title, i)
+		store.records[candidate.ID] = graph.EventProduct{Title: candidate.Title}
+		setEventText(store, candidate.ID, "2026-04-17")
+		candidates = append(candidates, candidate)
+	}
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) { return candidates, nil }
+	s, _ := newAnswerTestServer(t, store, 2)
+	event := callEventProduct(t, s, true)
+	got := decodeAnswerToolResult[[]editionEvidence](t, string(event["editions_still_to_come"]))
+	wantTitle := string([]rune(original.Title)[:200])
+	if len(got) != len(candidates) {
+		t.Fatalf("later editions = %d, want %d", len(got), len(candidates))
+	}
+	for _, edition := range got {
+		if edition.Title != wantTitle {
+			t.Errorf("%s title = %q, want %q", edition.ID, edition.Title, wantTitle)
+		}
+	}
+}

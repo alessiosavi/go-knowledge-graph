@@ -157,9 +157,8 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 				len(result.Alternatives) != len(tc.cards)-1 || len(result.Passages) != 2 || result.Dropped == nil || *result.Dropped != (answerDropped{}) {
 				t.Errorf("answer = %+v, want %d cards and two passages", result, len(tc.cards))
 			}
-			if !slices.Equal(store.hydratedProducts, tc.cards) || !slices.Equal(store.hydratedChunks, []string{responseChunkA, responseChunkB}) {
-				t.Errorf("hydrated products %v and chunks %v", store.hydratedProducts, store.hydratedChunks)
-			}
+			// The date check needs all cited candidates before the output cap.
+			assertAnswerHydration(t, store, []string{lampA, lampB, lampC}, []string{responseChunkA, responseChunkB})
 			if len(stub.requests) != 2 {
 				t.Fatalf("provider received %d turns, want initial and budget-final", len(stub.requests))
 			}

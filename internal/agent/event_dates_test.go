@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -248,17 +249,123 @@ func TestEventCardGateAcrossTurns(t *testing.T) {
 	}
 }
 
-func TestEventCardReadFailure(t *testing.T) {
+func TestEventCardSurvivesNonScheduleDate(t *testing.T) {
+	const unclear = "As of 2026-04-16 it is unclear whether this event is over: one of its dates can be read in two ways."
+	for _, tc := range []struct {
+		name, category, subcategory, title, key, text, status string
+	}{
+		{"ordinary accessory", "Events", "Display accessories", "Reusable acrylic sign holder", "launch_date", "2026-04-15", ""},
+		{"date of birth", "Workshops", "", "Family painting workshop", "description", "Instructor born in 2017-05-01.", "This record gives no readable date."},
+		{"document revision", "Workshops", "", "Painting workshop", "document_revision_date", "Updated 2026-04-15.", "This record gives no readable date."},
+		{"past and unclear", "Workshops", "", "Painting workshop", "schedule", "14 April 2026; 04/05/2026", unclear},
+		{"only unclear", "Workshops", "", "Painting workshop", "schedule", "04/05/2026", unclear},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newEventJourneyStore()
+			card, detail := store.cards.Cards[lampA], store.details["a"]
+			card.Category, card.Subcategory, card.Title = tc.category, tc.subcategory, tc.title
+			detail.Product = card.Product
+			store.cards.Cards[lampA], store.details["a"] = card, detail
+			store.records["a"] = graph.EventProduct{Title: tc.title, Texts: []eventdate.Text{{Key: tc.key, Text: tc.text}}}
+			s, _ := newAnswerTestServer(t, store, 2,
+				toolCallReply("read", "get_product", `{"id":"a"}`),
+				contentReply("Here is the requested item [["+lampA+"]]."),
+			)
+			s.cfg.Agent.AnswerEnabled = true
+			s.clock = func() time.Time { return eventRunDate(16) }
+			out := checkResponse(t, postResponse(s, fullResponseInput))
+			assertTermCards(t, out, []string{lampA})
+			evidence := decodeAnswerToolResult[[]EvidenceItem](t, string(out["tool_calls"]))
+			result := decodeAnswerToolResult[struct {
+				Event *eventdate.Result
+			}](t, string(evidence[0].Result))
+			if tc.status == "" {
+				if result.Event != nil {
+					t.Errorf("ordinary product received event evidence: %+v", result.Event)
+				}
+			} else if result.Event == nil || result.Event.Status != tc.status {
+				t.Errorf("event = %+v, want status %q", result.Event, tc.status)
+			}
+		})
+	}
+}
+
+func TestEventPastCardsDoNotConsumeCardLimit(t *testing.T) {
 	store := newEventJourneyStore()
-	store.readErr = errors.New("fixture event read failure")
+	setEventText(store, "a", "2026-04-15")
+	setEventText(store, "b", "2026-04-17")
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) {
+		return []graph.Product{store.details["a"].Product, store.details["b"].Product}, nil
+	}
 	s, _ := newAnswerTestServer(t, store, 2,
-		toolCallReply("read", "get_product", `{"id":"a"}`),
-		contentReply("The course [["+lampA+"]] starts on 17 April."),
+		toolCallReply("search", "search", lampSearch),
+		contentReply("The course [["+lampA+"]] is over. Its next edition [["+lampB+"]] starts tomorrow."),
 	)
 	s.cfg.Agent.AnswerEnabled = true
 	s.clock = func() time.Time { return eventRunDate(16) }
-	expectAnswerHTTP(t, postResponse(s, fullResponseInput), http.StatusBadGateway, "hydration_error", "")
-	if len(store.reads) != 2 || !slices.Equal(store.reads[0], []string{"a"}) || !slices.Equal(store.reads[1], []string{"a"}) {
-		t.Errorf("event reads = %v, want a best-effort tool read and a required card read", store.reads)
+	out := checkResponse(t, postResponse(s, responseBody(`,"max_products":1,"include":["all"]`)))
+	assertTermCards(t, out, []string{lampB})
+}
+
+func TestEventCardReadFailure(t *testing.T) {
+	for _, mode := range []string{"error", "timeout", "canceled request"} {
+		t.Run(mode, func(t *testing.T) {
+			store := newEventJourneyStore()
+			setEventText(store, "a", "2026-04-17")
+			ordinary := store.details["b"]
+			ordinary.Category = "Lights"
+			store.details["b"] = ordinary
+			store.cards.Cards[lampB] = graph.ProductCard{Product: ordinary.Product}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			store.beforeEventRead = func(readCtx context.Context, ids []string) error {
+				if len(store.reads) == 1 {
+					return nil
+				}
+				if !slices.Equal(ids, []string{"a"}) {
+					t.Errorf("date read IDs = %v, want event ID only", ids)
+				}
+				deadline, ok := readCtx.Deadline()
+				if !ok || time.Until(deadline) > productSearchTimeout {
+					t.Errorf("card date read deadline = %v, want at most %v", deadline, productSearchTimeout)
+					if mode == "timeout" {
+						return errors.New("missing card date timeout")
+					}
+				}
+				switch mode {
+				case "timeout":
+					<-readCtx.Done()
+					return nil // A late successful read is still unusable.
+				case "canceled request":
+					cancel()
+					return readCtx.Err()
+				default:
+					return errors.New("date read failed after usable tool evidence")
+				}
+			}
+			s, _ := newAnswerTestServer(t, store, 3,
+				toolCallReply("read", "get_product", `{"id":"a"}`),
+				toolCallReply("other", "get_product", `{"id":"b"}`),
+				contentReply("The course [["+lampA+"]] starts on 17 April. Here is a light [["+lampB+"]]."),
+			)
+			s.cfg.Agent.AnswerEnabled = true
+			s.clock = func() time.Time { return eventRunDate(16) }
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/agent/responses", strings.NewReader(fullResponseInput))
+			w := httptest.NewRecorder()
+			s.ResponsesHandler().ServeHTTP(w, req)
+			if mode == "canceled request" {
+				expectAnswerHTTP(t, w, http.StatusGatewayTimeout, "agent_timeout", "")
+			} else {
+				out := checkResponse(t, w)
+				assertTermCards(t, out, []string{lampB})
+				if string(out["status"]) != `"completed"` || !strings.Contains(string(out["output_text"]), "starts on 17 April") ||
+					string(out["warnings"]) != `["event_dates_unavailable"]` || !strings.Contains(string(out["tool_calls"]), "still to come") {
+					t.Fatalf("answer or warning lost after card date read failed: %s", w.Body.String())
+				}
+			}
+			if len(store.reads) != 2 {
+				t.Errorf("event reads = %v, want a tool read and a card read", store.reads)
+			}
+		})
 	}
 }

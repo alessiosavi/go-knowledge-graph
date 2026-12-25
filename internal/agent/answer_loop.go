@@ -238,15 +238,14 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 			run.term.restrictPassageDocuments(docs)
 		}
 	}
-	if run.date != nil {
-		err := s.withholdPastEventCards(ctx, *run.date, &marks, cards)
-		if failure := classifyAnswerReadFailure(ctx, err); failure != nil {
-			return answerResult{}, failure
-		}
-	}
+	eventDatesUnavailable := run.date != nil && s.withholdEventCards(ctx, *run.date, &marks, cards)
+	marks.capProducts(run.maxProducts)
 	answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)
 	if failure := classifyAnswerTimeout(ctx, nil); failure != nil {
 		return answerResult{}, failure
+	}
+	if eventDatesUnavailable {
+		answer.Warnings = append(answer.Warnings, "event_dates_unavailable")
 	}
 	if slices.Contains(answer.Warnings, string(outcomeNoAnswer)) {
 		obs.AgentAsk(ctx).Answer(run.Text, string(outcomeNoAnswer))
@@ -259,12 +258,11 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 // resolveMarks updates Seen for rendering verified excerpts. finishAnswer
 // saves the full index first for conversation capture.
 func (run *answerRun) resolveMarks() markResult {
-	maxProducts := run.maxProducts
 	if run.term != nil {
 		run.Seen = run.term.projectionSeen(run.Seen)
-		maxProducts = math.MaxInt
 	}
-	marks := resolveAnswerMarks(run.Text, run.Seen, maxProducts)
+	// Eligibility and date checks can remove cards before the shared cap.
+	marks := resolveAnswerMarks(run.Text, run.Seen, math.MaxInt)
 	if run.term != nil {
 		run.term.prepareMarks(&marks)
 	}
@@ -291,6 +289,5 @@ func (s *Server) hydrateMarkedCards(ctx context.Context, domain string, ids []st
 		card, found := cards.Cards[id]
 		return found && card.Store == run.term.store && run.term.reading.Eligible(termProductRecord(card.Product, values[id]))
 	})
-	marks.capProducts(run.maxProducts)
 	return cards, nil
 }

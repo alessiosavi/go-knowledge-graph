@@ -8,16 +8,14 @@ import (
 
 var classWords = strings.Fields("event events course courses webinar webinars workshop workshops seminar seminars conference conferences congress lecture lectures masterclass ticket tickets exhibition exhibitions concert concerts festival festivals")
 
-// IsEvent reports whether the last word of the category or subcategory names
-// an event, so "golf course accessories" is an ordinary product.
+// IsEvent checks the last word of the subcategory, or the category when the
+// subcategory is empty.
 func IsEvent(category, subcategory string) bool {
-	for _, class := range [...]string{category, subcategory} {
-		words := strings.Fields(class)
-		if len(words) != 0 && slices.Contains(classWords, strings.ToLower(words[len(words)-1])) {
-			return true
-		}
+	if subcategory == "" {
+		subcategory = category
 	}
-	return false
+	words := strings.Fields(subcategory)
+	return len(words) != 0 && slices.Contains(classWords, strings.ToLower(words[len(words)-1]))
 }
 
 type State uint8
@@ -27,6 +25,7 @@ const (
 	AllDatesPast
 	SomeDatesAhead
 	AllDatesAhead
+	UnclearDates
 )
 
 // The model reads these sentences next to the dates. It translates a sentence
@@ -40,6 +39,8 @@ func (s State) sentence(today time.Time) string {
 		return "As of " + day + " some dates of this event are over and others are still to come."
 	case AllDatesAhead:
 		return "As of " + day + " this event is still to come: it has not taken place yet."
+	case UnclearDates:
+		return "As of " + day + " it is unclear whether this event is over: one of its dates can be read in two ways."
 	default:
 		return "This record gives no readable date."
 	}
@@ -49,10 +50,24 @@ type Text struct {
 	Key, Text string
 }
 
+var scheduleWords = strings.Fields("date dates datetime day days start end starts ends schedule scheduled session sessions meeting time when")
+var nonScheduleWords = strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline")
+
+func isScheduleKey(key string) bool {
+	matched := false
+	for word := range strings.SplitSeq(key, "_") {
+		if slices.Contains(nonScheduleWords, word) {
+			return false
+		}
+		matched = matched || slices.Contains(scheduleWords, word)
+	}
+	return matched
+}
+
 type Date struct {
 	Date string `json:"date"`
 	Key  string `json:"key"`
-	Past bool   `json:"past"`
+	Past *bool  `json:"past,omitempty"`
 
 	first time.Time
 }
@@ -63,13 +78,14 @@ func (d Date) Compare(other Date) int {
 }
 
 type Result struct {
-	State  State  `json:"-"`
-	Status string `json:"status"`
-	Dates  []Date `json:"dates,omitempty"`
+	State         State  `json:"-"`
+	Status        string `json:"status"`
+	Dates         []Date `json:"dates,omitempty"`
+	FirstUpcoming *Date  `json:"-"` // Includes dates outside the display limit.
 }
 
-// Evaluate compares the full dates in an event record with the UTC day of
-// today. Dates on that day count as ahead. It lists at most the eight latest dates.
+// Evaluate compares full dates from the title and schedule texts with the UTC
+// day of today. Dates on that day count as ahead. It lists at most the eight latest dates.
 func Evaluate(today time.Time, title string, texts []Text) Result {
 	year, month, day := today.UTC().Date()
 	today = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
@@ -83,9 +99,7 @@ func Evaluate(today time.Time, title string, texts []Text) Result {
 	seen := make(map[string]bool)
 	add := func(key, text string) {
 		for _, date := range findDates(text) {
-			// The two readings of a numeric date can lie on either side of today.
-			unclear := date.first.Before(today) && !date.last.Before(today)
-			if !seen[date.text] && !unclear && !date.last.Before(cutoff) {
+			if !seen[date.text] && !date.last.Before(cutoff) {
 				seen[date.text] = true
 				found = append(found, keyedDate{date, key})
 			}
@@ -93,24 +107,42 @@ func Evaluate(today time.Time, title string, texts []Text) Result {
 	}
 	add("title", title)
 	for _, text := range texts {
-		add(text.Key, text.Text)
-	}
-	if len(found) == 0 {
-		return Result{Status: NoDate.sentence(today)}
+		if isScheduleKey(text.Key) {
+			add(text.Key, text.Text)
+		}
 	}
 	slices.SortStableFunc(found, func(a, b keyedDate) int { return a.first.Compare(b.first) })
-	out := Result{State: SomeDatesAhead}
+	var out Result
+	var past, unclear bool
+	displayStart := max(0, len(found)-8)
+	for i, date := range found {
+		entry := Date{Date: date.text, Key: date.key, first: date.first}
+		switch {
+		case date.last.Before(today):
+			entry.Past = new(true)
+			past = true
+		case date.first.Before(today):
+			unclear = true
+		default:
+			entry.Past = new(false)
+			if out.FirstUpcoming == nil {
+				out.FirstUpcoming = &entry
+			}
+		}
+		if i >= displayStart {
+			out.Dates = append(out.Dates, entry)
+		}
+	}
 	switch {
-	case found[len(found)-1].first.Before(today):
-		out.State = AllDatesPast
-	case !found[0].first.Before(today):
+	case out.FirstUpcoming != nil && past:
+		out.State = SomeDatesAhead
+	case out.FirstUpcoming != nil:
 		out.State = AllDatesAhead
+	case unclear:
+		out.State = UnclearDates
+	case past:
+		out.State = AllDatesPast
 	}
 	out.Status = out.State.sentence(today)
-	for _, date := range found[max(0, len(found)-8):] {
-		out.Dates = append(out.Dates, Date{
-			Date: date.text, Key: date.key, Past: date.first.Before(today), first: date.first,
-		})
-	}
 	return out
 }

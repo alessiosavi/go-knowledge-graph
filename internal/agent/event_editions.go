@@ -108,16 +108,12 @@ func (s *Server) findLaterEditions(ctx context.Context, today time.Time, product
 			continue
 		}
 		event := eventdate.Evaluate(today, record.Title, record.Texts)
-		if event.State != eventdate.AllDatesAhead && event.State != eventdate.SomeDatesAhead {
+		date := event.FirstUpcoming
+		if date == nil {
 			continue
 		}
-		for _, date := range event.Dates {
-			if !date.Past {
-				edition := laterEdition{ID: candidate.ID, Title: candidate.Title, Date: date.Date}
-				dated = append(dated, datedEdition{edition, date})
-				break
-			}
-		}
+		edition := laterEdition{ID: candidate.ID, Title: truncateSearchRunes(candidate.Title, 200), Date: date.Date}
+		dated = append(dated, datedEdition{edition, *date})
 	}
 	slices.SortStableFunc(dated, func(a, b datedEdition) int { return a.date.Compare(b.date) })
 	out := make([]laterEdition, min(len(dated), laterEditionLimit))

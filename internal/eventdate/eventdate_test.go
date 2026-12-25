@@ -1,6 +1,7 @@
 package eventdate
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,9 @@ func TestEventClass(t *testing.T) {
 		if IsEvent(category, "") {
 			t.Errorf("%q is an ordinary class", category)
 		}
+	}
+	if IsEvent("Events", "Display accessories") {
+		t.Error("the specific merchandise class takes precedence")
 	}
 }
 
@@ -64,7 +68,9 @@ func TestEventStatus(t *testing.T) {
 		date, key string
 		past      bool
 	}
-	dateFields := func(d Date) dateEvidence { return dateEvidence{d.Date, d.Key, d.Past} }
+	matchesDate := func(d Date, want dateEvidence) bool {
+		return d.Date == want.date && d.Key == want.key && d.Past != nil && *d.Past == want.past
+	}
 	today := time.Date(2026, time.April, 17, 0, 30, 0, 0, time.FixedZone("fixture", 3600))
 	sentences := map[State]string{
 		NoDate:         "This record gives no readable date.",
@@ -84,13 +90,12 @@ func TestEventStatus(t *testing.T) {
 		{name: "cutoff inclusive", text: "15 April 2016, 16 April 2016", state: AllDatesPast, dates: []dateEvidence{{"2016-04-16", "event_date", true}}},
 		{name: "both readings past", text: "03/04/2026", state: AllDatesPast, dates: []dateEvidence{{"03/04/2026", "event_date", true}}},
 		{name: "both readings upcoming", text: "05/06/2026", state: AllDatesAhead, dates: []dateEvidence{{"05/06/2026", "event_date", false}}},
-		{name: "readings on both sides of today", text: "04/05/2026; 11/03/2026", state: NoDate},
 		{name: "mixed", title: "Course 27 March 2026", text: "27 March 2026; 17 April 2026", state: SomeDatesAhead,
 			dates: []dateEvidence{{"2026-03-27", "title", true}, {"2026-04-17", "event_date", false}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Evaluate(today, tc.title, []Text{{Key: "event_date", Text: tc.text}})
-			if got.State != tc.state || got.Status != sentences[tc.state] || !slices.EqualFunc(got.Dates, tc.dates, func(d Date, want dateEvidence) bool { return dateFields(d) == want }) {
+			if got.State != tc.state || got.Status != sentences[tc.state] || !slices.EqualFunc(got.Dates, tc.dates, matchesDate) {
 				t.Errorf("event = %+v, want %q %+v", got, sentences[tc.state], tc.dates)
 			}
 		})
@@ -103,7 +108,7 @@ func TestEventStatus(t *testing.T) {
 			}
 			var texts []Text
 			for day := start + count - 1; day >= start; day-- {
-				texts = append(texts, Text{Key: "series", Text: fmt.Sprintf("%d April 2026", day)})
+				texts = append(texts, Text{Key: "session_dates", Text: fmt.Sprintf("%d April 2026", day)})
 			}
 			got := Evaluate(today, "", texts)
 			if got.State != SomeDatesAhead || len(got.Dates) != min(8, count) {
@@ -111,9 +116,55 @@ func TestEventStatus(t *testing.T) {
 			}
 			for i, date := range got.Dates {
 				day := start + max(0, count-8) + i
-				if dateFields(date) != (dateEvidence{fmt.Sprintf("2026-04-%02d", day), "series", day < 16}) {
+				if !matchesDate(date, dateEvidence{fmt.Sprintf("2026-04-%02d", day), "session_dates", day < 16}) {
 					t.Errorf("date %d = %+v", i, date)
 				}
+			}
+		})
+	}
+}
+
+func TestEventScheduleKeys(t *testing.T) {
+	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
+	for _, word := range strings.Fields("date dates datetime day days start end starts ends schedule scheduled session sessions meeting time when") {
+		key := "course_" + word + "_local"
+		got := Evaluate(today, "", []Text{{Key: key, Text: "15 April 2026"}})
+		if got.State != AllDatesPast || len(got.Dates) != 1 || got.Dates[0].Key != key {
+			t.Errorf("%s = %+v, want past schedule evidence", key, got)
+		}
+	}
+	excluded := []string{"description", "updatedate", "sometimes", "event-date"}
+	for _, word := range strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline") {
+		excluded = append(excluded, "schedule_"+word+"_date")
+	}
+	for _, key := range excluded {
+		got := Evaluate(today, "", []Text{{Key: key, Text: "15 April 2026"}})
+		if got.State != NoDate || len(got.Dates) != 0 {
+			t.Errorf("%s = %+v, want no schedule evidence", key, got)
+		}
+	}
+}
+
+func TestEventUnclearDates(t *testing.T) {
+	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
+	const unclear = "As of 2026-04-16 it is unclear whether this event is over: one of its dates can be read in two ways."
+	const unclearDate = `{"date":"04/05/2026","key":"schedule"}`
+	const otherUnclearDate = `{"date":"11/03/2026","key":"schedule"}`
+	const pastDate = `{"date":"2026-04-14","key":"schedule","past":true}`
+	const futureDate = `{"date":"2026-04-17","key":"schedule","past":false}`
+	for _, tc := range []struct {
+		name, schedule, status, dates string
+	}{
+		{"only unclear", "04/05/2026; 11/03/2026", unclear, otherUnclearDate + "," + unclearDate},
+		{"past and unclear", "14 April 2026; 04/05/2026", unclear, unclearDate + "," + pastDate},
+		{"forward schedule", "04/05/2026; 17 April 2026", AllDatesAhead.sentence(today), unclearDate + "," + futureDate},
+		{"mixed schedule", "14 April 2026; 04/05/2026; 17 April 2026", SomeDatesAhead.sentence(today), unclearDate + "," + pastDate + "," + futureDate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Evaluate(today, "", []Text{{Key: "schedule", Text: tc.schedule}})
+			wire, err := json.Marshal(got.Dates)
+			if err != nil || got.Status != tc.status || string(wire) != "["+tc.dates+"]" {
+				t.Fatalf("status = %q, dates = %s (%v); want %q and [%s]", got.Status, wire, err, tc.status, tc.dates)
 			}
 		})
 	}
