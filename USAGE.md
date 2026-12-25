@@ -590,8 +590,10 @@ product tool returns an error if its required metadata exceeds the budget.
 For product questions, the agent is prompted to read the product record and
 linked passages, cite both, and say whether they agree. Agent search can return
 product hits, and product pages expose `chunk_ids` for reading passages with
-`get_chunks`. In mixed search (`kind=auto` or omitted), answer mode gives products
-up to half the result limit and fills the remaining slots with passages.
+`get_chunks`. In mixed search (`kind=auto` or omitted), answer mode lists up to
+20 products (the limit if lower, half of it above 40), with room for passages of at
+least half the limit beside them. A result can hold more hits than the limit: by
+default up to 20 products and 10 passages, if they are found and fit the 32 KiB budget.
 Outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3,
 valid integers 1–20) caps product hits, up to half the result limit. With
 `GKG_PRODUCT_TEXT_SEARCH=on`, both agent prompt modes ask for an additional
@@ -2481,7 +2483,7 @@ missing or different engine digest requires a fresh output file and run ID.
 ### Compare two versions
 
 Use the same frozen questions, graph snapshot and read settings for both
-versions. Engine digest version 2 covers the effective text prompt, the
+versions. Engine digest version 3 covers the effective text prompt, the
 Responses prompt variants rendered with fixed placeholders, both emitted
 tool schemas, the redacted agent, product text search and embedder settings,
 and the switches for the text view, tool calls, read timeout, fact visibility,

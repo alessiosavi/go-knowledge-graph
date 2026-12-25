@@ -337,7 +337,7 @@ func TestAskViewMixedSearchListsOnlyOpenableHits(t *testing.T) {
 	}
 	out := decodeAnswerToolResult[searchOut](t, visible)
 	kinds := searchHitKinds(out.Hits)
-	want := slices.Concat(slices.Repeat([]string{"product"}, 10), slices.Repeat([]string{"chunk"}, 10))
+	want := slices.Concat(slices.Repeat([]string{"product"}, 12), slices.Repeat([]string{"chunk"}, 10))
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("hit kinds = %v, want %v", kinds, want)
 	}

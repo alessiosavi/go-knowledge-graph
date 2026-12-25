@@ -56,6 +56,7 @@ type searchOut struct {
 	HitsOmitted      int            `json:"hits_omitted,omitempty"`
 	titleLookup      bool
 	titleMatches     int
+	extraProducts    int // products listed past half the limit of a mixed search
 }
 
 type entityRefOut struct {
@@ -500,6 +501,12 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		productLimit = limit / 2
 		if answerMode(ctx) != nil {
 			regularKind = "chunk"
+			// Products can fill a default list. The passages keep their half of
+			// the limit beside them, so the result can hold more than limit hits.
+			// A one-hit search stays a passage.
+			if productLimit > 0 {
+				productLimit = max(productLimit, min(limit, searchDefaultLimit))
+			}
 		} else {
 			productLimit = min(s.cfg.Agent.SearchProductSlots(), productLimit)
 		}
@@ -557,7 +564,8 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		}
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
-		slots := limit - len(out.Hits)
+		out.extraProducts = max(0, len(out.Hits)-limit/2)
+		slots := limit - len(out.Hits) + out.extraProducts
 		regular = regular[:min(slots, len(regular))]
 		if bestPassage.ID != "" && !slices.ContainsFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" }) {
 			if len(regular) == slots {
