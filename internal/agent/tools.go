@@ -500,6 +500,9 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		productLimit = limit / 2
 		if answerMode(ctx) != nil {
 			regularKind = "chunk"
+			// Products can fill a default list. The passages keep their half of
+			// the limit beside them, so the result can hold more than limit hits.
+			productLimit = max(productLimit, min(limit, searchDefaultLimit))
 		} else {
 			productLimit = min(s.cfg.Agent.SearchProductSlots(), productLimit)
 		}
@@ -557,7 +560,7 @@ func (s *Server) searchHits(ctx context.Context, args searchArgs) (searchOut, er
 		}
 	}
 	if len(out.Hits) != 0 && kind == "auto" {
-		slots := limit - len(out.Hits)
+		slots := limit - min(len(out.Hits), limit/2)
 		regular = regular[:min(slots, len(regular))]
 		if bestPassage.ID != "" && !slices.ContainsFunc(regular, func(h search.Hit) bool { return h.Kind == "chunk" }) {
 			if len(regular) == slots {

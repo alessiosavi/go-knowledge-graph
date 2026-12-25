@@ -230,7 +230,7 @@ func TestAnswerMixedSearchMeaningFillsProductSlots(t *testing.T) {
 	}
 	st := mixedSearchFixture(2, 30)
 	st.texts = func(ctx context.Context, _ []float64, domain string, limit int, exclude []string) (graph.ProductTextSearchResult, error) {
-		if domain != answerTestDomain || limit != 8 || !slices.Equal(exclude, []string{"product-00", "product-01"}) {
+		if domain != answerTestDomain || limit != 18 || !slices.Equal(exclude, []string{"product-00", "product-01"}) {
 			t.Errorf("meaning lookup: domain=%q limit=%d exclude=%v", domain, limit, exclude)
 		}
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > cfg.ProductText.AutoBudget() {
@@ -246,15 +246,15 @@ func TestAnswerMixedSearchMeaningFillsProductSlots(t *testing.T) {
 	s := &Server{cfg: cfg, store: st, emb: &meaningSearchEmbedder{}}
 	ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
 	out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","kind":"auto","limit":20}`)
-	if out.ProductsError != "" || out.MeaningError != "" || len(out.Hits) != 20 {
-		t.Fatalf("want 20 hits and no errors, got %+v", out)
+	if out.ProductsError != "" || out.MeaningError != "" || len(out.Hits) != 30 {
+		t.Fatalf("want 30 hits and no errors, got %+v", out)
 	}
 	for i, hit := range out.Hits {
 		kind, match := "chunk", ""
 		switch {
 		case i < 2:
 			kind, match = "product", "title"
-		case i < 10:
+		case i < 20:
 			kind, match = "product", "meaning"
 		}
 		if hit.Kind != kind || hit.Match != match {
