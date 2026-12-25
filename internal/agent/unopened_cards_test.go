@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -65,19 +64,12 @@ func TestCardsNeedAnOpenedRecord(t *testing.T) {
 // The caller may name a product by a variant ID that differs from its card.
 func TestCardOfAnUnopenedVariantOnScreen(t *testing.T) {
 	const variant = "shop.example:variant"
-	for list, mark := range map[string]string{"products": "", "alternatives": "!alt: "} {
-		store := &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{variant: lampA}}
-		s, _ := newAnswerTestServer(t, store, 2, toolCallReply("s", "search", lampSearch),
-			contentReply("You are looking at Lamp A [["+mark+lampA+"]], not at Lamp B [["+mark+lampB+"]]."))
-		s.cfg.Agent.AnswerEnabled = true
-		out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"product_ids":["`+variant+`"]}`)))
-		var cards []struct {
-			ProductID string `json:"product_id"`
-		}
-		if err := json.Unmarshal(out[list], &cards); err != nil || len(cards) != 1 || cards[0].ProductID != lampA {
-			t.Errorf("%s = %s (%v), want only the product on screen", list, out[list], err)
-		}
-	}
+	store := &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{variant: lampA}}
+	s, _ := newAnswerTestServer(t, store, 2, toolCallReply("s", "search", lampSearch),
+		contentReply("You are looking at Lamp A [["+lampA+"]], not at Lamp B [["+lampB+"]]."))
+	s.cfg.Agent.AnswerEnabled = true
+	out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"product_ids":["`+variant+`"]}`)))
+	assertTermCards(t, out, []string{lampA})
 }
 
 // The final turn drops the latest tool rounds when its prompt is too long.

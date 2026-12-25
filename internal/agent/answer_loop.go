@@ -221,7 +221,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 		cards, docs = run.term.askCards, run.term.askDocs
 	default:
 		productIDs := slices.Concat(marks.Products, marks.Alternatives)
-		if len(productIDs) != 0 || capture {
+		if len(marks.Products) != 0 || capture {
 			productIDs = append(productIDs, result.requested...)
 		}
 		cards, err = s.hydrateMarkedCards(ctx, req.Domain, productIDs, run, &marks)

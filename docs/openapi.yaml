@@ -2988,7 +2988,7 @@ components:
           description: |
             The combined limit for products and alternatives is the smaller
             of this value and GKG_AGENT_ANSWER_MAX_PRODUCTS. Omit to use the server limit.
-            The limit applies after products that may not have a card are taken out.
+            The limit applies after the rules for opened records and past events.
         max_tool_calls:
           type: integer
           minimum: 1
