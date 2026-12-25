@@ -279,7 +279,7 @@ func TestAnswerMixedSearchProductAndPassageSlots(t *testing.T) {
 		{"no products", `{"query":"reading lamp"}`, 0, 30, false, 0, 20},
 		{"no passages", `{"query":"reading lamp"}`, 12, 0, false, 12, 0},
 		{"product search unavailable", `{"query":"reading lamp"}`, 12, 30, true, 0, 20},
-		{"limit one", `{"query":"reading lamp","limit":1}`, 12, 30, false, 1, 1},
+		{"limit one", `{"query":"reading lamp","limit":1}`, 12, 30, false, 0, 1},
 		{"short list", `{"query":"reading lamp","limit":10}`, 30, 30, false, 10, 5},
 		{"long list", `{"query":"reading lamp","limit":40}`, 50, 50, false, 20, 20},
 		{"longer list", `{"query":"reading lamp","limit":60}`, 50, 50, false, 30, 30},

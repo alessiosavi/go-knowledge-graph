@@ -324,7 +324,8 @@ reported total counts the available associations when either status is set.
   `truncated`/`omitted`, or a shorter `find_products` page with a cursor.
   The agent's `search` tool also fits `auto` and `product` results before
   recording evidence and reports the number of hits dropped for the budget in
-  `hits_omitted`.
+  `hits_omitted`. In an answer mode mixed search, the products listed past half
+  the limit are dropped first.
 - In answer mode, mixed searches list up to 20 products (the limit if lower,
   half of it above 40). Passages keep at least half of the limit beside them, so
   a result can hold more hits than the limit, which the tool description still

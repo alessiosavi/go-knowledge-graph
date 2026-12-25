@@ -2190,7 +2190,7 @@ The agent reserves the best fused passage when it has room for evidence
 alongside product hits. A one-hit agent search gives priority to an exact
 entity name. When dense retrieval finds a passage and there is no exact
 entity match, the passage takes the slot. In answer mode, mixed search lists
-products and passages.
+products and passages, with a passage in a one-hit search.
 
 Set `GKG_CHUNK_VECTORS` on the gkg process, or `chunk_vectors.mode` in YAML.
 

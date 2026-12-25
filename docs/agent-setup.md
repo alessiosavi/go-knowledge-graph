@@ -66,8 +66,9 @@ Use `full` to add tool results or `off` to disable agent records. See
 
 In mixed searches outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS`
 (`agent.search_products`) caps product hits (default 3, valid integers 1–20,
-at most half the result limit). In answer mode, up to 20 products are listed
-and passages keep at least half of the limit. With `GKG_PRODUCT_TEXT_SEARCH=on`,
+at most half the result limit). In answer mode, mixed search lists up to 20
+products (the limit if lower, half of it above 40), and passages keep at least half
+of the limit beside them. With `GKG_PRODUCT_TEXT_SEARCH=on`,
 the agent is also prompted to search products using the shopper's full
 description in their language, alongside keyword searches.
 

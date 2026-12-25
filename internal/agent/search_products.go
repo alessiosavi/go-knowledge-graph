@@ -121,20 +121,24 @@ func truncateSearchRunes(text string, limit int) string {
 	return text
 }
 
-// Fit complete JSON before transcriptResult runs. Reserve space for the
-// leading hit and, in a mixed result, the best passage before filling in
-// other hits. Emit the selected hits in their original order.
+// Fit complete JSON before transcriptResult runs. Omit extra products first.
+// Reserve space for the leading hit and, in a mixed result, the best passage
+// before filling in other hits. Emit the selected hits in their original order.
 func fitSearchHits(out searchOut) (searchOut, error) {
 	if len(out.Hits) == 0 {
 		return out, nil
 	}
 	frame := out
 	frame.Hits = []searchHitOut{}
-	raw, err := json.Marshal(frame)
+	room := func(omitted int) (int, error) {
+		frame.HitsOmitted = omitted
+		raw, err := json.Marshal(frame)
+		return toolResultCap - len(raw) + 1, err // the first hit needs no comma
+	}
+	budget, err := room(0)
 	if err != nil {
 		return searchOut{}, err
 	}
-	budget := toolResultCap - len(raw) + 1 // the first hit needs no comma
 	sizes := make([]int, len(out.Hits))
 	total := 0
 	for i, hit := range out.Hits {
@@ -146,6 +150,25 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 	}
 	if total <= budget {
 		return out, nil
+	}
+	if out.extraProducts > 0 {
+		budget, err = room(out.extraProducts)
+		if err != nil {
+			return searchOut{}, err
+		}
+		end := slices.IndexFunc(out.Hits, func(hit searchHitOut) bool { return hit.Kind != "product" })
+		if end < 0 {
+			end = len(out.Hits)
+		}
+		for total > budget && out.HitsOmitted < out.extraProducts {
+			out.HitsOmitted++
+			total -= sizes[end-out.HitsOmitted]
+		}
+		out.Hits = slices.Delete(out.Hits, end-out.HitsOmitted, end)
+		sizes = slices.Delete(sizes, end-out.HitsOmitted, end)
+		if total <= budget {
+			return out, nil
+		}
 	}
 	if dropped := dropSearchReferences(out.Hits, total-budget); dropped > 0 {
 		total -= dropped
@@ -184,12 +207,10 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 
 	// Reserve enough room for the largest possible omission count before
 	// choosing hits. The field's actual count is set after selection.
-	frame.HitsOmitted = len(out.Hits)
-	raw, err = json.Marshal(frame)
+	budget, err = room(out.HitsOmitted + len(out.Hits))
 	if err != nil {
 		return searchOut{}, err
 	}
-	budget = toolResultCap - len(raw) + 1
 
 	passage := slices.IndexFunc(out.Hits, func(hit searchHitOut) bool { return hit.Kind == "chunk" })
 	if passage > 0 {
@@ -240,7 +261,7 @@ func fitSearchHits(out searchOut) (searchOut, error) {
 			budget -= sizes[i]
 		}
 	}
-	out.HitsOmitted = len(out.Hits) - len(hits)
+	out.HitsOmitted += len(out.Hits) - len(hits)
 	out.Hits = hits
 	return out, nil
 }
