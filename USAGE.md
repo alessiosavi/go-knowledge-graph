@@ -2483,7 +2483,7 @@ missing or different engine digest requires a fresh output file and run ID.
 ### Compare two versions
 
 Use the same frozen questions, graph snapshot and read settings for both
-versions. Engine digest version 2 covers the effective text prompt, the
+versions. Engine digest version 3 covers the effective text prompt, the
 Responses prompt variants rendered with fixed placeholders, both emitted
 tool schemas, the redacted agent, product text search and embedder settings,
 and the switches for the text view, tool calls, read timeout, fact visibility,
