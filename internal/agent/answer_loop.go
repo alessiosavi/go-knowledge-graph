@@ -50,7 +50,7 @@ type answerRun struct {
 	maxProducts int
 	term        *termTurn
 	date        *time.Time
-	opened      bool     // A product record reached the model in this request.
+	openedRound int      // First tool round that gave the model a product record, or 0.
 	carried     []string // Products known before the first tool call.
 }
 
@@ -221,7 +221,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 		cards, docs = run.term.askCards, run.term.askDocs
 	default:
 		productIDs := slices.Concat(marks.Products, marks.Alternatives)
-		if len(marks.Products) != 0 || capture {
+		if len(productIDs) != 0 || capture {
 			productIDs = append(productIDs, result.requested...)
 		}
 		cards, err = s.hydrateMarkedCards(ctx, req.Domain, productIDs, run, &marks)
@@ -281,7 +281,7 @@ func (run *answerRun) resolveMarks() markResult {
 // is what the shopper asked for. Products on screen or known from the stored
 // conversation keep their cards. Term turns have their own stricter filter.
 func (run *answerRun) withholdUnopenedCards(ctx context.Context, marks *markResult, requested []string, resolved map[string]string) {
-	if run.opened || run.term != nil {
+	if run.openedRound != 0 || run.term != nil {
 		return
 	}
 	withheld := func(id string) bool {

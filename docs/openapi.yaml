@@ -2988,7 +2988,7 @@ components:
           description: |
             The combined limit for products and alternatives is the smaller
             of this value and GKG_AGENT_ANSWER_MAX_PRODUCTS. Omit to use the server limit.
-            The limit applies after cards of unopened products and past events are taken out.
+            The limit applies after products that may not have a card are taken out.
         max_tool_calls:
           type: integer
           minimum: 1
@@ -3011,9 +3011,11 @@ components:
           type: array
           maxItems: 10
           description: |
-            Product cards. The list is empty when the model opened no product
-            record, except for products in context.product_ids and products known
-            from the stored conversation. Events that are over are omitted. Events with unclear
+            Product cards. When the model opened no product record, only products
+            in context.product_ids and products known from the stored conversation
+            have cards. When it opened at least one, every product it cites can
+            have a card, opened or not. Turns answered through a trade term have a
+            stricter check of their own. Events that are over are omitted. Events with unclear
             or missing schedule dates remain eligible. If the date read for cards
             fails or times out, the answer omits event cards and keeps ordinary cards.
           items:
@@ -3033,8 +3035,7 @@ components:
             marker, so the list is normally empty. The two lists share a
             card limit, with products taking priority.
             A product cited in both roles appears in products only.
-            Alternatives follow the same rules for opened records and event dates
-            as products.
+            Alternatives follow the same card rules as products.
           items:
             $ref: "#/components/schemas/AgentProductCard"
         comparison:

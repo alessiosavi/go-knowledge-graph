@@ -783,9 +783,13 @@ An answer for which the model opened no product record shows no cards. Its text
 can still name products from a search list, for example to say that none of them
 is what the shopper asked for. Products in `context.product_ids` and products
 known from the stored conversation keep their cards. The server does not check
-the products one by one: when the model opened at least one record, every product
-it cites gets a card. A reply can therefore still include cards even when
-`output_text` says nothing meets the request. Read `output_text` for the verdict. `alternatives` contains cards for products the model marks with
+the products one by one: when the model opened at least one record, the products
+it cites can have cards, opened or not, within the card limit and the event rules
+below. Turns answered through a trade term have a stricter check of their own.
+A reply can therefore still include cards even when `output_text` says nothing
+meets the request. Read `output_text` for the verdict.
+
+`alternatives` contains cards for products the model marks with
 `[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
 normally empty. Both lists use the same card shape with released feature
 evidence. Each list keeps its first-citation order and the lists share the
@@ -2476,12 +2480,14 @@ missing or different engine digest requires a fresh output file and run ID.
 ### Compare two versions
 
 Use the same frozen questions, graph snapshot and read settings for both
-versions. Engine digest version 1 covers the effective text prompt, the
+versions. Engine digest version 2 covers the effective text prompt, the
 Responses prompt variants rendered with fixed placeholders, both emitted
 tool schemas, the redacted agent, product text search and embedder settings,
 and the switches for the text view, tool calls, read timeout, fact visibility,
-passage vectors and staged vocabulary files. The build commit, reported provider model and selected questions
-are outside the engine digest.
+passage vectors and staged vocabulary files. The version number rises when the
+server's own answer rules change, such as which cards it shows. The build
+commit, reported provider model and selected questions are outside the engine
+digest.
 
 Set `GKG_AGENT_MAX_STEPS=1` for a one-step probe. It allows one tool round
 followed by a tools-free final turn. The first request is the same as in a

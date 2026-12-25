@@ -434,6 +434,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	if response != nil {
 		final := s.trimResponseFinal(ctx, responsesPrompt.finalRequest(turn), transcript.roundStarts)
+		if n := answer.openedRound; n != 0 && transcript.roundStarts[n-1] >= len(final.Messages) {
+			answer.openedRound = 0 // The final turn no longer holds the record.
+		}
 		if answer.term != nil {
 			answer.term.visibleMessages = len(final.Messages)
 		}

@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/conversation"
+	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 )
 
 func assertWithheldUnopenedCards(t *testing.T, logs string, want ...int) {
@@ -63,12 +65,43 @@ func TestCardsNeedAnOpenedRecord(t *testing.T) {
 // The caller may name a product by a variant ID that differs from its card.
 func TestCardOfAnUnopenedVariantOnScreen(t *testing.T) {
 	const variant = "shop.example:variant"
-	store := &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{variant: lampA}}
-	s, _ := newAnswerTestServer(t, store, 2, toolCallReply("s", "search", lampSearch),
-		contentReply("You are looking at Lamp A [["+lampA+"]], not at Lamp B [["+lampB+"]]."))
-	s.cfg.Agent.AnswerEnabled = true
-	out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"product_ids":["`+variant+`"]}`)))
-	assertTermCards(t, out, []string{lampA})
+	for list, mark := range map[string]string{"products": "", "alternatives": "!alt: "} {
+		store := &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{variant: lampA}}
+		s, _ := newAnswerTestServer(t, store, 2, toolCallReply("s", "search", lampSearch),
+			contentReply("You are looking at Lamp A [["+mark+lampA+"]], not at Lamp B [["+mark+lampB+"]]."))
+		s.cfg.Agent.AnswerEnabled = true
+		out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"product_ids":["`+variant+`"]}`)))
+		var cards []struct {
+			ProductID string `json:"product_id"`
+		}
+		if err := json.Unmarshal(out[list], &cards); err != nil || len(cards) != 1 || cards[0].ProductID != lampA {
+			t.Errorf("%s = %s (%v), want only the product on screen", list, out[list], err)
+		}
+	}
+}
+
+// The final turn drops the latest tool rounds when its prompt is too long.
+func TestTrimmedRecordIsNotOpened(t *testing.T) {
+	for _, tc := range []struct {
+		tokens int
+		want   []string
+	}{{9000, nil}, {50000, []string{lampA, lampB}}} {
+		store := answerJourneyStore()
+		store.detail.ProductTextFields = &graph.ProductTextFields{
+			Texts: []graph.ProductText{{Key: "long", Text: strings.Repeat("Long text. ", 2000)}},
+		}
+		s, stub := newAnswerHTTPServer(t, store, 2, toolCallReply("s", "search", lampSearch),
+			toolCallReply("open", "get_product", `{"id":"a","with_texts":true}`),
+			contentReply("Take Lamp A [["+lampA+"]] or Lamp B [["+lampB+"]]."))
+		s.cfg.Agent.CompactTokens = tc.tokens
+		out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"]`)))
+		stub.srv.Close()
+		last := string(stub.requestBodies[len(stub.requestBodies)-1])
+		if len(stub.requestBodies) != 3 || strings.Contains(last, "Long text.") != (tc.want != nil) || !strings.Contains(last, lampB) {
+			t.Fatalf("%d tokens: %d requests, the last one holds the record: %t", tc.tokens, len(stub.requestBodies), strings.Contains(last, "Long text."))
+		}
+		assertTermCards(t, out, tc.want)
+	}
 }
 
 // The evidence ledger of a stored conversation stands for its earlier reads.
@@ -95,15 +128,15 @@ func TestClippedRecordIsNotOpened(t *testing.T) {
 		s.cfg.Agent.ContextBudgetKB = 200
 		answer := &answerLoopState{answerRun: answerRun{Seen: newSeenIndex()}, stores: []string{"shop.example"}}
 		ctx := ensureAnswerScope(context.WithValue(t.Context(), answerModeKey{}, answer), answerTestDomain)
-		transcript := toolTranscript{bytes: s.contextBudgetBytes() - room, limitToolResults: true}
+		transcript := toolTranscript{bytes: s.contextBudgetBytes() - room, limitToolResults: true, roundStarts: []int{2}}
 		var call toolCall
 		call.Function.Name, call.Function.Arguments = "get_product", `{"id":"a"}`
 		visible, err := s.runToolBatch(ctx, []toolCall{call}, &transcript, nil)
 		if err != nil || len(visible) != 1 || (visible[0] == "{}") != (room == 2) {
 			t.Fatalf("room %d: visible = %v, %v", room, visible, err)
 		}
-		if answer.opened != (room != 2) {
-			t.Errorf("room %d: opened = %t", room, answer.opened)
+		if (answer.openedRound == 1) != (room != 2) {
+			t.Errorf("room %d: openedRound = %d", room, answer.openedRound)
 		}
 	}
 }
