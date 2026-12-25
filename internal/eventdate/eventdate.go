@@ -54,14 +54,17 @@ var scheduleWords = strings.Fields("date dates datetime day days start end start
 var nonScheduleWords = strings.Fields("birth born revision revised update updated publication published issue issued created modified document registration deadline launch launched release released expiry expiration expires production delivery shipping availability")
 
 func isScheduleKey(key string) bool {
-	matched := false
+	matched, moved, from := false, false, false
 	for word := range strings.SplitSeq(key, "_") {
 		if slices.Contains(nonScheduleWords, word) {
 			return false
 		}
 		matched = matched || slices.Contains(scheduleWords, word)
+		moved = moved || word == "rescheduled" || word == "postponed"
+		from = from || word == "from"
 	}
-	return matched
+	// An event that was moved away from a day did not take place on it.
+	return matched && !(moved && from)
 }
 
 type Date struct {

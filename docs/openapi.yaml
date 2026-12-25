@@ -2910,7 +2910,8 @@ components:
             start, end, starts, ends, schedule, scheduled, rescheduled, postponed,
             session, sessions, meeting, time, or when. A segment that names another
             kind of date, such as a birth, revision, publication, registration,
-            launch, release or expiry date, excludes the key. Today counts as
+            launch, release or expiry date, excludes the key, and so does a day the
+            event was moved away from (rescheduled_from, postponed_from). Today counts as
             ahead. Dates more than 10 years earlier are ignored. The status sentence
             says whether an event is over, still to come, partly over, or has no
             readable date.
@@ -2924,7 +2925,8 @@ components:
             editions_still_to_come with up to five same-store events with similar
             titles, ordered by their first date ahead. Each entry has a graph id,
             title of up to 200 characters, and date. An empty array means the
-            lookup found none. If the lookup fails, the field is omitted.
+            lookup found none. If the lookup fails or no entry fits the result
+            budget, the field is omitted.
             The agent adds the event instructions and UTC date after a tool round
             returns an event field. If the evidence ledger or products on screen
             reference a course or event, the instructions apply from the first

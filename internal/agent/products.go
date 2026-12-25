@@ -103,14 +103,22 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 	if today, ok := eventToolDate(ctx); ok && isEventProduct(detail.Product) {
 		event = s.readProductEvent(ctx, today, detail.Product)
 	}
-	for {
-		out, err := fitProductDetailWithEvent(detail, event)
-		if err == nil || event == nil || len(event.LaterEditions) == 0 {
-			return out, err
-		}
-		// The editions are a suggestion: they give way to the record itself.
-		event.LaterEditions = event.LaterEditions[:len(event.LaterEditions)-1]
+	if event == nil || len(event.LaterEditions) == 0 {
+		return fitProductDetailWithEvent(detail, event)
 	}
+	// The editions are a suggestion: they give way to the record and its texts.
+	// Without room for any, the list is absent, because an empty one says that none exist.
+	record, err := fitProductDetailWithEvent(detail, &productDetailEvent{Result: event.Result})
+	if err != nil {
+		return nil, err
+	}
+	for n := len(event.LaterEditions); n > 0; n-- {
+		out, err := fitProductDetailWithEvent(detail, &productDetailEvent{event.Result, event.LaterEditions[:n]})
+		if err == nil && (detail.ProductTextFields == nil || out.TextsOmitted == record.TextsOmitted) {
+			return out, nil
+		}
+	}
+	return record, nil
 }
 
 func fitProductDetail(detail graph.ProductDetailWithMentions) (productDetailOut, error) {

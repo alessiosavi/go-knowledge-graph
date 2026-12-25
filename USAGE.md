@@ -796,7 +796,9 @@ date. A schedule text key has an underscore-separated segment equal to `date`,
 `scheduled`, `rescheduled`, `postponed`, `session`, `sessions`, `meeting`, `time`,
 or `when`. A segment that names another kind of date excludes the key: birth,
 revision, update, publication, issue, creation, registration, deadline, launch,
-release, expiry, production, delivery, shipping or availability.
+release, expiry, production, delivery, shipping or availability. A key such as
+`rescheduled_from` or `postponed_from` is excluded too: it names a day the event
+was moved away from.
 
 Today counts as ahead, and dates more than 10 years earlier are ignored.
 The `status` sentence says whether the event is over, still to come, partly
@@ -820,9 +822,9 @@ added, the instructions apply through the final turn.
 For an event that is over or has no date, `get_product` also reports
 `editions_still_to_come`: up to five same-store events with similar titles and
 a date ahead, ordered by the first such date. The list is shortened when the
-record would otherwise exceed the result budget. Each entry has a graph `id`,
-`title` of up to 200 characters, and `date`. An empty array means the lookup
-found none. If the lookup fails, the field is omitted.
+record and its texts would not fit the result budget otherwise. Each entry has a
+graph `id`, `title` of up to 200 characters, and `date`. An empty array means the
+lookup found none. If the lookup fails or no entry fits, the field is omitted.
 
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding
@@ -2018,7 +2020,7 @@ The same `counts` fields appear in logs and eval rows.
 | `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete hits in the first search result after fitting, including how many lack an opening tool in the active mode. A final turn that is trimmed to its token budget can still drop that result. |
 | `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
 | `opened_products`, `opened_passages` | Distinct IDs returned by the model's successful product and passage opens whose result was not clipped. Records the server reads for a trade term are not counted. |
-| `withheld_event_cards` | Products the answer marked that got no card because their event is over, or because the date read failed. |
+| `withheld_event_cards` | Products the answer marked that were taken out before the card limit applies, because their event is over or the date read failed. |
 | `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Text answers have no `cards`, `alternatives` or `sources`. |
 | `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. Calls discarded before they run, by the token preflight or a compaction turn, are not counted. |
 

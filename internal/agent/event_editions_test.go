@@ -305,3 +305,41 @@ func TestEventLaterEditionsYieldToProductBudget(t *testing.T) {
 		t.Fatalf("result has %d bytes (%v)", len(wire), err)
 	}
 }
+
+func TestEventLaterEditionsYieldToRequestedText(t *testing.T) {
+	store := newEventJourneyStore()
+	original := store.details["a"]
+	setEventText(store, "a", "2026-04-15")
+	s, _ := newAnswerTestServer(t, store, 2)
+	read := func(text string) productDetailOut {
+		original.ProductTextFields = &graph.ProductTextFields{Texts: []graph.ProductText{{Key: "prerequisites", Text: text}}}
+		store.details["a"] = original
+		ctx := context.WithValue(withScope(t.Context(), graph.Exact(answerTestDomain)), answerModeKey{}, &answerLoopState{})
+		ctx = context.WithValue(ctx, responseDateKey{}, eventRunDate(16))
+		out, err := s.toolGetProduct(ctx, json.RawMessage(`{"id":"a","with_texts":true,"text_keys":["prerequisites"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(productDetailOut)
+	}
+	text := strings.Repeat("x", agentResultBudget-len(answerJSON(t, read("")))-20)
+	var candidates []graph.Product
+	for i := range laterEditionLimit {
+		candidate := original.Product
+		candidate.ID, candidate.Title = fmt.Sprintf("candidate-%d", i), fmt.Sprintf("%s %d", original.Title, i)
+		store.records[candidate.ID] = graph.EventProduct{Title: candidate.Title}
+		setEventText(store, candidate.ID, "2026-04-17")
+		candidates = append(candidates, candidate)
+	}
+	store.products = func(context.Context, string, string, int) ([]graph.Product, error) { return candidates, nil }
+	if out := read("short"); len(out.Event.LaterEditions) != laterEditionLimit {
+		t.Fatalf("fixture found %d editions, want %d", len(out.Event.LaterEditions), laterEditionLimit)
+	}
+	out := read(text)
+	if len(out.Texts) != 1 || out.Texts[0].Text != text || out.TextsOmitted != 0 {
+		t.Errorf("requested text gave way to editions: %d texts, %d omitted", len(out.Texts), out.TextsOmitted)
+	}
+	if out.Event == nil || out.Event.State != eventdate.AllDatesPast || out.Event.LaterEditions != nil {
+		t.Errorf("event = %+v, want its status and no edition list, because an empty list says that none exist", out.Event)
+	}
+}

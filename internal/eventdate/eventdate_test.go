@@ -153,6 +153,19 @@ func TestRescheduledEventIsNotOver(t *testing.T) {
 	}
 }
 
+func TestSupersededDateIsNoScheduleEvidence(t *testing.T) {
+	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
+	for _, key := range []string{"rescheduled_from", "postponed_from_date"} {
+		got := Evaluate(today, "", []Text{{Key: key, Text: "15 April 2026"}, {Key: "rescheduled_to", Text: "To be announced"}})
+		if got.State != NoDate {
+			t.Errorf("%s: event = %+v, want no date: the event moved away from that day", key, got)
+		}
+	}
+	if got := Evaluate(today, "", []Text{{Key: "date_from", Text: "15 April 2026"}}); got.State != AllDatesPast {
+		t.Errorf("date_from: event = %+v, want a past event", got)
+	}
+}
+
 func TestEventUnclearDates(t *testing.T) {
 	today := time.Date(2026, time.April, 16, 0, 0, 0, 0, time.UTC)
 	const unclear = "As of 2026-04-16 it is unclear whether this event is over: one of its dates can be read in two ways."
