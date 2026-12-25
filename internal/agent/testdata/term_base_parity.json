@@ -73,46 +73,7 @@
       "object": "agent.response",
       "output_text": "The first lamp.",
       "passages": [],
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "stored": false,
@@ -196,46 +157,7 @@
       "object": "agent.response",
       "output_text": "The first lamp.",
       "passages": [],
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "stored": false,
@@ -320,46 +242,7 @@
       "output_text": "The first lamp.",
       "passages": [],
       "previous_response_id": "fixture-0",
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "tool_calls": [
@@ -443,46 +326,7 @@
       "output_text": "The first lamp.",
       "passages": [],
       "previous_response_id": "fixture-0",
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "tool_calls": [
@@ -565,46 +409,7 @@
       "object": "agent.response",
       "output_text": "The first lamp.",
       "passages": [],
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "stored": false,
@@ -688,46 +493,7 @@
       "object": "agent.response",
       "output_text": "The first lamp.",
       "passages": [],
-      "products": [
-        {
-          "product_id": "shop.example:1031",
-          "title": "Lamp a",
-          "id": "a",
-          "store": "shop.example",
-          "domain": "catalog",
-          "brand": "",
-          "category": "",
-          "subcategory": "",
-          "product_type": null,
-          "link": "",
-          "commerce": null,
-          "features": [
-            {
-              "feature": {
-                "id": "weight",
-                "name": "",
-                "kind": "",
-                "cardinality": "",
-                "canonical_unit": null,
-                "key": "",
-                "rev": "",
-                "definition": "",
-                "definition_digest": ""
-              },
-              "source_key": "spec",
-              "raw": "120 g",
-              "split_status": "",
-              "conflict": false,
-              "numeric": false,
-              "release_id": "rel-1"
-            }
-          ],
-          "features_omitted": 0,
-          "texts": [],
-          "texts_omitted": 0,
-          "passage_ids": []
-        }
-      ],
+      "products": [],
       "sources": [],
       "status": "completed",
       "stored": false,

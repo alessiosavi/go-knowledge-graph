@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -385,6 +387,7 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 		if err != nil {
 			return AskResponse{}, err
 		}
+		answer.carried = slices.Collect(maps.Values(answer.Seen.products))
 		if err := s.applyResponseTerm(ctx, ask.Question, ask.Domain, answer, &turn, &responsesPrompt); err != nil {
 			return AskResponse{}, err
 		}
@@ -431,6 +434,9 @@ func (s *Server) runWithEvents(ctx context.Context, ask AskRequest, events askEv
 	}
 	if response != nil {
 		final := s.trimResponseFinal(ctx, responsesPrompt.finalRequest(turn), transcript.roundStarts)
+		if n := answer.openedRound; n != 0 && transcript.roundStarts[n-1] >= len(final.Messages) {
+			answer.openedRound = 0 // The final turn no longer holds the record.
+		}
 		if answer.term != nil {
 			answer.term.visibleMessages = len(final.Messages)
 		}

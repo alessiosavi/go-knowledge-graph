@@ -777,9 +777,20 @@ agent is prompted to open every hit that may fit, up to the effective product
 limit, requesting at most GKG_AGENT_MAX_CALLS_PER_STEP tool calls per turn and
 continuing on later turns until it has opened them. It is prompted
 to cite each opened product that fits, subject to the shopper's requested
-count. The tool budgets can end retrieval earlier. A reply can include cards
-even when `output_text` says nothing meets the request. Read `output_text` for the
-verdict. `alternatives` contains cards for products the model marks with
+count. The tool budgets can end retrieval earlier.
+
+An answer for which the model opened no product record shows no cards. A record
+that the final prompt had to drop for its token budget does not count. Its text
+can still name products from a search list, for example to say that none of them
+is what the shopper asked for. Products in `context.product_ids` and products
+known from the stored conversation keep their cards. The server does not check
+the products one by one: when the model opened at least one record, the products
+it cites can have cards, opened or not, within the card limit and the event rules
+below. Turns answered through a trade term have a stricter check of their own.
+A reply can therefore still include cards even when `output_text` says nothing
+meets the request. Read `output_text` for the verdict.
+
+`alternatives` contains cards for products the model marks with
 `[[!alt: product_id]]`. The answer prompt omits this marker, so the list is
 normally empty. Both lists use the same card shape with released feature
 evidence. Each list keeps its first-citation order and the lists share the
@@ -2020,6 +2031,7 @@ The same `counts` fields appear in logs and eval rows.
 | `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete hits in the first search result after fitting, including how many lack an opening tool in the active mode. A final turn that is trimmed to its token budget can still drop that result. |
 | `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
 | `opened_products`, `opened_passages` | Distinct IDs returned by the model's successful product and passage opens whose result was not clipped. Records the server reads for a trade term are not counted. |
+| `withheld_unopened_cards` | Products the answer marked that were taken out because the final prompt held no opened product record and the product was neither on screen nor known from the conversation. A record that the model opened but the final prompt had to drop does not count, so `opened_products` can be above zero here. They are not counted in `dropped_markers`. |
 | `withheld_event_cards` | Products the answer marked that were taken out before the card limit applies, because their event is over or the date read failed. |
 | `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Text answers have no `cards`, `alternatives` or `sources`. |
 | `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. Calls discarded before they run, by the token preflight or a compaction turn, are not counted. |
@@ -2469,12 +2481,14 @@ missing or different engine digest requires a fresh output file and run ID.
 ### Compare two versions
 
 Use the same frozen questions, graph snapshot and read settings for both
-versions. Engine digest version 1 covers the effective text prompt, the
+versions. Engine digest version 2 covers the effective text prompt, the
 Responses prompt variants rendered with fixed placeholders, both emitted
 tool schemas, the redacted agent, product text search and embedder settings,
 and the switches for the text view, tool calls, read timeout, fact visibility,
-passage vectors and staged vocabulary files. The build commit, reported provider model and selected questions
-are outside the engine digest.
+passage vectors and staged vocabulary files. The version number rises when the
+server's own answer rules change, such as which cards it shows. The build
+commit, reported provider model and selected questions are outside the engine
+digest.
 
 Set `GKG_AGENT_MAX_STEPS=1` for a one-step probe. It allows one tool round
 followed by a tools-free final turn. The first request is the same as in a

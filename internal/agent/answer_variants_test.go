@@ -58,7 +58,10 @@ func TestVariantManualAnswerE1(t *testing.T) {
 		toolCallReply("manual", "get_chunks", answerJSON(t, map[string]any{"ids": []string{chunkID}, "with_products": true})),
 		contentReply("Tighten to 15 Ncm [["+graphtest.VariantOwner+"]] [["+chunkID+"]]."),
 	)
-	out := variantAnswer(t, s, responseFixtureRequest{Domain: graphtest.VariantDomain, Input: "How tightly should I fasten it?"})
+	out := variantAnswer(t, s, responseFixtureRequest{
+		Domain: graphtest.VariantDomain, Input: "How tightly should I fasten it?",
+		Context: &AnswerContext{ProductIDs: []string{graphtest.VariantMember}}, // The variant on screen keeps its card.
+	})
 	if len(out.Products) != 1 || out.Products[0].ProductID != graphtest.VariantOwner ||
 		!slices.Equal(out.Products[0].PassageIDs, []string{chunkID}) || out.Dropped.NotFound != 0 || len(out.Passages) != 1 {
 		t.Fatalf("answer = %+v", out)

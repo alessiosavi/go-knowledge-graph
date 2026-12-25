@@ -19,7 +19,11 @@ func TestTermJourneyProof(t *testing.T) {
 	s, stub, sim, startup := newTermStepServer(t, contentReply(termJourneyAskBack),
 		contentReply(termJourneyMarkDrive+" Sources [["+termJourneyChunkB+"]] [["+termJourneyChunkA+"]]."),
 		contentReply(termJourneyNote+" "+termJourneyMarkDrive),
-		toolCallReply("ordinary", "search", lampSearch), contentReply("A protective sleeve [["+lampC+"]]."))
+		toolCallsReply(
+			scriptedCall{"ordinary", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"c"}`},
+		),
+		contentReply("A protective sleeve [["+lampC+"]]."))
 	s.SetVocabulary(startup)
 	store := conversation.NewMemory(conversation.MemoryOptions{})
 	s.SetConversationStore(store)
@@ -108,7 +112,12 @@ func TestTermJourneyG5WebUI(t *testing.T) {
 
 func TestTermJourneyG5NegativeParity(t *testing.T) {
 	run := func(active bool) [][]byte {
-		s, stub, sim, startup := newTermStepServer(t, toolCallReply("ordinary", "search", lampSearch), contentReply("A bench drive [["+lampA+"]]."))
+		s, stub, sim, startup := newTermStepServer(t,
+			toolCallsReply(
+				scriptedCall{"ordinary", "search", lampSearch},
+				scriptedCall{"open", "get_product", `{"id":"a"}`},
+			),
+			contentReply("A bench drive [["+lampA+"]]."))
 		if active {
 			s.SetVocabulary(startup)
 		}

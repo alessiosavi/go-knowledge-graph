@@ -10,7 +10,9 @@
     {
       "product_id": "shop.example:1031",
       "title": "Lamp a",
-      "passage_ids": []
+      "passage_ids": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0"
+      ]
     },
     {
       "product_id": "shop.example:1032",

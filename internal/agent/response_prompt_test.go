@@ -339,7 +339,11 @@ func TestResponsePromptLayers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 1,
-				toolCallReply("find", "search", lampSearch), contentReply("Lamp A [["+lampA+"]]."))
+				toolCallsReply(
+					scriptedCall{"find", "search", lampSearch},
+					scriptedCall{"open", "get_product", `{"id":"a"}`},
+				),
+				contentReply("Lamp A [["+lampA+"]]."))
 			out := checkResponse(t, postResponse(s, responseBody(tc.fields)))
 			if !strings.Contains(string(out["products"]), lampA) {
 				t.Fatalf("strict marker rejected the tool's store-prefixed ID: %s", out["products"])

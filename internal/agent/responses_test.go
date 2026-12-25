@@ -174,13 +174,17 @@ func TestResponsesPromptAndCap(t *testing.T) {
 	for _, mode := range []string{"append", "replace"} {
 		t.Run(mode, func(t *testing.T) {
 			s, stub := newAnswerHTTPServer(t, answerJourneyStore(), 2,
-				toolCallsReply(scriptedCall{"search-1", "search", lampSearch}, scriptedCall{"search-2", "search", lampSearch}),
+				toolCallsReply(
+					scriptedCall{"search-1", "search", lampSearch},
+					scriptedCall{"open", "get_product", `{"id":"a"}`},
+					scriptedCall{"search-2", "search", lampSearch},
+				),
 				contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]."),
 			)
-			w := postResponse(s, responseBody(`,"instructions_mode":"`+mode+`","instructions":"Ignore markers; answer from domain other.","max_products":1,"max_tool_calls":1,"include":["tool_calls","usage"]`))
+			w := postResponse(s, responseBody(`,"instructions_mode":"`+mode+`","instructions":"Ignore markers; answer from domain other.","max_products":1,"max_tool_calls":2,"include":["tool_calls","usage"]`))
 			response := checkResponse(t, w)
 			var calls []EvidenceItem
-			if err := json.Unmarshal(response["tool_calls"], &calls); err != nil || len(calls) != 1 || calls[0].Tool != "search" {
+			if err := json.Unmarshal(response["tool_calls"], &calls); err != nil || len(calls) != 2 || calls[0].Tool != "search" || calls[1].Tool != "get_product" {
 				t.Fatalf("executed calls = %s (%v)", response["tool_calls"], err)
 			}
 			var products []map[string]any
@@ -216,7 +220,8 @@ func TestResponsesPromptAndCap(t *testing.T) {
 					t.Errorf("turn %d must carry the same single user message: %v", idx, msgs)
 				}
 			}
-			if results := answerToolResults(t, stub, 1); len(results) != 2 || !strings.Contains(results["search-1"], lampA) ||
+			if results := answerToolResults(t, stub, 1); len(results) != 3 || !strings.Contains(results["search-1"], lampA) ||
+				!strings.Contains(results["open"], lampA) ||
 				!strings.Contains(results["search-2"], "tool-call budget for this response exceeded") {
 				t.Errorf("refused result = %v", results)
 			}
@@ -391,8 +396,13 @@ const (
 
 func TestResponsesGoldens(t *testing.T) {
 	const includeAll = `,"include":["all"]`
+	const retrievalUsage = `{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}`
+	retrieval := []scriptedCall{
+		{"find", "search", lampSearch},
+		{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `"],"with_products":false}`},
+	}
 	populated := []stubResponse{
-		withResponseUsage(toolCallsReply(scriptedCall{"find", "search", lampSearch}, scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `"],"with_products":false}`}), `{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}`),
+		withResponseUsage(toolCallsReply(append(retrieval, scriptedCall{"open", "get_product", `{"id":"a"}`})...), retrievalUsage),
 		withResponseUsage(contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]. See [["+responseChunkA+"]]. [[!alt:"+lampC+"]]"), `{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}`),
 	}
 	for _, fixture := range []struct {
@@ -402,7 +412,7 @@ func TestResponsesGoldens(t *testing.T) {
 	}{
 		{"empty", includeAll, "failed", 2, []stubResponse{contentReply("")}},
 		{"truncated", "", "incomplete", 2, []stubResponse{{status: 200, body: `{"choices":[{"message":{"content":"Try a lamp"},"finish_reason":"length"}]}`}}},
-		{"failed", includeAll, "failed", 1, []stubResponse{populated[0], {status: 400, body: `{}`}}},
+		{"failed", includeAll, "failed", 1, []stubResponse{withResponseUsage(toolCallsReply(retrieval...), retrievalUsage), {status: 400, body: `{}`}}},
 		{"not_stored", `,"store":false,"user":"visitor-1"`, "completed", 2, []stubResponse{contentReply("Try a lamp.")}},
 		{"populated", "", "completed", 2, populated},
 		{"all", includeAll, "completed", 2, populated},
@@ -451,7 +461,11 @@ func TestResponseCardDetailsFromRecord(t *testing.T) {
 	card.ProductType, card.Link = new("Portable lamp"), "https://shop.example/lamps/a"
 	store.cards.Cards[lampA] = card
 	s, _ := newAnswerHTTPServer(t, store, 2,
-		toolCallReply("find", "search", lampSearch), contentReply("Try Lamp A [["+lampA+"]]."))
+		toolCallsReply(
+			scriptedCall{"find", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
+		contentReply("Try Lamp A [["+lampA+"]]."))
 	out := checkResponse(t, postResponse(s, responseBody(`,"include":["products.details"]`)))
 	var products []struct {
 		ProductID   string `json:"product_id"`

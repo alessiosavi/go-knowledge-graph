@@ -220,6 +220,11 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				result = capTranscriptResult(raw, limit)
 				call.Truncated, transcript.clipped = true, true
 			}
+			if answer != nil && answer.openedRound == 0 && call.Err == nil && encErr == nil && !call.Truncated {
+				if record, ok := outcome.result.(productDetailOut); ok && record.ProductID != "" {
+					answer.openedRound = len(transcript.roundStarts)
+				}
+			}
 			transcript.bytes += len(result)
 			visible[call.Call-1] = result
 			call.Err, call.Result, call.CapResult = errors.Join(call.Err, encErr), raw, transcriptResult[string]

@@ -138,6 +138,7 @@ func TestResponsePrefixRecoveryJourney(t *testing.T) {
 	tools := toolCallsReply(
 		scriptedCall{"search", "search", lampSearch},
 		scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
+		scriptedCall{"open", "get_product", `{"id":"a"}`},
 	)
 	reply := contentReply(modelText)
 	s, _ := newAnswerHTTPServer(t, answerJourneyStoreWithChunks(responseChunkA, responseChunkB), 3, tools, reply, tools, reply)

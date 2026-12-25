@@ -186,9 +186,12 @@ func TestRound2DuplicateSSEUsage(t *testing.T) {
 
 func TestRound2ResponseAlternatives(t *testing.T) {
 	logs := captureAskLogs(t)
-	search := toolCallReply("c1", "search", lampSearch).body
+	retrieval := toolCallsReply(
+		scriptedCall{"c1", "search", lampSearch},
+		scriptedCall{"open", "get_product", `{"id":"a"}`},
+	).body
 	final := contentReply("An alternative [[!alt:" + lampA + "]].").body
-	s := newAskSummaryServer(t, 2, search, final)
+	s := newAskSummaryServer(t, 2, retrieval, final)
 	rr := postResponse(s, fullResponseInput)
 	expectAnswerHTTP(t, rr, http.StatusOK, "", "")
 	var out responseResult

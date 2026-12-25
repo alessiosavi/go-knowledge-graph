@@ -399,7 +399,10 @@ func TestAnswerHTTPAlternativesCarryCardTexts(t *testing.T) {
 func TestAnswerHTTPAlternativesOnly(t *testing.T) {
 	store := answerJourneyStore()
 	s, _ := newAnswerHTTPServer(t, store, 3,
-		toolCallReply("find", "search", lampSearch),
+		toolCallsReply(
+			scriptedCall{"find", "search", lampSearch},
+			scriptedCall{"open", "get_product", `{"id":"a"}`},
+		),
 		contentReply("[[!alt:"+lampA+"]]"),
 	)
 	got := performAnswerJourney(t, s, validResponseInput)

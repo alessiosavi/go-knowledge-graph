@@ -178,8 +178,8 @@ func TestAnswerToolCounts(t *testing.T) {
 		plain, titleMiss, titleError bool
 		want                         map[string]int
 	}{
-		{"products only", "product", "product", false, false, false, map[string]int{"searches": 1, "listed_products": 3, "cards": 1}},
-		{"mixed", "", "mixed", false, false, false, map[string]int{"searches": 1, "listed_products": 3, "listed_passages": 1, "cards": 1}},
+		{"products only", "product", "product", false, false, false, map[string]int{"searches": 1, "listed_products": 3, "opened_products": 1, "cards": 1}},
+		{"mixed", "", "mixed", false, false, false, map[string]int{"searches": 1, "listed_products": 3, "listed_passages": 1, "opened_products": 1, "cards": 1}},
 		{"mixed plain", "auto", "mixed", true, false, false, map[string]int{"searches": 1, "listed_products": 3, "listed_passages": 1, "listed_other": 1}},
 		{"title lookup failed", "product", "product", false, false, true, map[string]int{"searches": 1, "product_search_errors": 1}},
 		{"no title match", "product", "product", false, true, false, map[string]int{"searches": 1, "product_searches_without_title_match": 1}},
@@ -208,6 +208,8 @@ func TestAnswerToolCounts(t *testing.T) {
 				final += " Pick [[" + lampA + "]]."
 			}
 			switch tc.name {
+			case "products only", "mixed":
+				calls = append(calls, scriptedCall{"p1", "get_product", `{"id":"a"}`})
 			case "unknown and refused":
 				calls = []scriptedCall{{"u", "nonexistent", "{}"}, {"r", "get_entity", "{}"}}
 			case "unknown in plain mode":
@@ -227,7 +229,7 @@ func TestAnswerToolCounts(t *testing.T) {
 			}
 			rows := logRecords(t, logs.String(), "agent ask")
 			got, _ := rows[0]["counts"].(map[string]any)
-			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages withheld_event_cards dropped_markers unknown_tools tool_errors refused_tools")
+			fields := strings.Fields("searches listed_products listed_passages listed_other listed_unopenable product_searches_without_title_match product_search_errors opened_products opened_passages withheld_event_cards withheld_unopened_cards dropped_markers unknown_tools tool_errors refused_tools")
 			if !tc.plain {
 				fields = append(fields, "cards", "alternatives", "sources")
 			}
