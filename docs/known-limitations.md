@@ -327,9 +327,9 @@ reported total counts the available associations when either status is set.
   `hits_omitted`. In an answer mode mixed search, the products listed past half
   the limit are dropped first.
 - In answer mode, mixed searches list up to 20 products (the limit if lower,
-  half of it above 40). Passages keep at least half of the limit beside them, so
-  a result can hold more hits than the limit, which the tool description still
-  calls a maximum. Outside answer mode,
+  half of it above 40), with room for passages of at least half the limit beside
+  them. A result can hold more hits than the limit, which the tool description
+  still calls a maximum. A search with limit 1 returns a passage. Outside answer mode,
   `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3, valid integers
   1–20) caps product hits, up to half the result limit. The prompt rule to search
   with the shopper's whole description is active only with `GKG_PRODUCT_TEXT_SEARCH=on`.

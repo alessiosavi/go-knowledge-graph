@@ -591,9 +591,9 @@ For product questions, the agent is prompted to read the product record and
 linked passages, cite both, and say whether they agree. Agent search can return
 product hits, and product pages expose `chunk_ids` for reading passages with
 `get_chunks`. In mixed search (`kind=auto` or omitted), answer mode lists up to
-20 products (the limit if lower, half of it above 40). Passages keep at least half of
-the limit beside them, so a result can hold more hits than the limit: by default 20
-products and 10 passages.
+20 products (the limit if lower, half of it above 40), with room for passages of at
+least half the limit beside them. A result can hold more hits than the limit: by
+default up to 20 products and 10 passages, if they are found and fit the 32 KiB budget.
 Outside answer mode, `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`, default 3,
 valid integers 1–20) caps product hits, up to half the result limit. With
 `GKG_PRODUCT_TEXT_SEARCH=on`, both agent prompt modes ask for an additional
