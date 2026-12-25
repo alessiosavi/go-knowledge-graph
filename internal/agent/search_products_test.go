@@ -134,6 +134,10 @@ func (s *productSearchToolStore) EntitySearchRowsByID(_ context.Context, ids []s
 	return rows, nil
 }
 
+func (*productSearchToolStore) EventProducts(context.Context, []string) (map[string]graph.EventProduct, error) {
+	return nil, nil
+}
+
 func (s *productSearchToolStore) SearchProductLinks(ctx context.Context, query, domain string, limit int) ([]graph.Product, error) {
 	return s.products(ctx, query, domain, limit)
 }

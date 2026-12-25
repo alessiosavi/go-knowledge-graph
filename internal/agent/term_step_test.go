@@ -472,6 +472,7 @@ func TestTermSharedStateAndThresholdParity(t *testing.T) {
 	reply.body = strings.TrimSuffix(reply.body, "}") + `,"usage":{"prompt_tokens":2500,"completion_tokens":12,"total_tokens":2512}}`
 	run := func(term bool) ([][]byte, [][]byte) {
 		s, stub, _, startup := newTermStepServer(t, reply, reply, contentReply("Ordinary reply."))
+		s.clock = func() time.Time { return time.Date(2025, time.October, 15, 0, 0, 0, 0, time.UTC) }
 		s.SetVocabulary(startup)
 		s.llm.observePromptTokens(measuredPromptSample(t, 12000, 3000))
 		s.llm.observePromptTokens(measuredPromptSample(t, 12000, 3000))
@@ -491,7 +492,8 @@ func TestTermSharedStateAndThresholdParity(t *testing.T) {
 		}
 		base := s.chatRequest(nil, nil)
 		base.Tools, base.ToolChoice = modelTools[true], "auto"
-		prompt := buildResponsePrompts(withScope(t.Context(), graph.Exact(answerTestDomain)), s.cfg, responsePromptInput{
+		ctx := s.captureResponseDate(withScope(t.Context(), graph.Exact(answerTestDomain)))
+		prompt := buildResponsePrompts(ctx, s.cfg, responsePromptInput{
 			input: "Ordinary query", maxProducts: s.cfg.Agent.AnswerProductLimit(), callLimit: s.cfg.Agent.ToolCallLimit()})
 		base.Messages = prompt.messages
 		raw, err := marshalChatRequest(base)
@@ -526,13 +528,14 @@ func TestTermEncodedPreflightFallsBackToNone(t *testing.T) {
 		if active {
 			s.SetVocabulary(startup)
 		}
-		s.cfg.Agent.CompactTokens = 5500
+		// Leave room for the ordinary request while the escaped term evidence exceeds the limit.
+		s.cfg.Agent.CompactTokens = 5600
 		checkResponse(t, termPost(s, t.Context(), map[string]any{"input": termJourneyPhrase, "store": false}))
 		stub.srv.Close()
 		return stub.requestBodies
 	}
 	if before, after := run(false), run(true); len(before) != 2 || !slices.EqualFunc(before, after, bytes.Equal) {
-		t.Fatal("oversized encoded term changed fallback provider bytes")
+		t.Fatalf("oversized encoded term changed fallback provider bytes: %d base requests, %d active requests", len(before), len(after))
 	}
 }
 

@@ -128,6 +128,10 @@ func TestReviewCalibrationOutlier(t *testing.T) {
 	}
 }
 
+// These instructions leave space for the compacted final request under the
+// fixture's 4,000-token budget while the request with tools still exceeds it.
+const compactionFinalInstructionWords = 900
+
 func TestReviewCompactedFinalStillFits(t *testing.T) {
 	s, count := compactionReviewServer(t, func(req chatRequest, call int) string {
 		if strings.Contains(req.Messages[0].Content, "Summarize the conversation") {
@@ -147,7 +151,7 @@ func TestReviewCompactedFinalStillFits(t *testing.T) {
 	store := conversation.NewMemory(conversation.MemoryOptions{})
 	s.SetConversationStore(store)
 	parent := seedCompactionReplay(t, store, conversation.Turn{Input: "Previous question", Output: strings.Repeat("Previously discussed. ", 1000)})
-	instructions := strings.Repeat("words ", 1000)
+	instructions := strings.Repeat("words ", compactionFinalInstructionWords)
 	fields := `,"instructions":"` + instructions + `"`
 	ref := responsePromptReference{checkpointSummary: `{"constraints":["max EUR 50"]}`}
 	prompt := buildResponsePrompts(ensureAnswerScope(t.Context(), answerTestDomain), s.cfg, responsePromptInput{
@@ -418,8 +422,8 @@ func TestReviewCompactionFailedFinalLeavesNoDescendant(t *testing.T) {
 		name, instructions, answer string
 		providerStatus             int
 	}{
-		{name: "provider_rejection", instructions: strings.Repeat("words ", 1000), providerStatus: http.StatusBadRequest},
-		{name: "empty_tools_less", instructions: strings.Repeat("words ", 1000)},
+		{name: "provider_rejection", instructions: strings.Repeat("words ", compactionFinalInstructionWords), providerStatus: http.StatusBadRequest},
+		{name: "empty_tools_less", instructions: strings.Repeat("words ", compactionFinalInstructionWords)},
 		{name: "empty_with_tools", answer: "   "},
 		{name: "unresolved_citation_only", answer: "[[" + lampA + "]]"},
 	} {

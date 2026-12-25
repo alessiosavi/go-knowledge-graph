@@ -29,10 +29,11 @@ var errProductToolBudget = errors.New("product tool metadata exceeds the agent r
 
 type productDetailOut struct {
 	graph.ProductDetailWithMentions
-	FeaturesOmitted   int `json:"features_omitted,omitempty"`
-	MentionsOmitted   int `json:"mentions_omitted_for_budget,omitempty"`
-	PagesOmitted      int `json:"pages_omitted_for_budget,omitempty"`
-	VariantsTruncated int `json:"variants_truncated,omitempty"`
+	Event             *productDetailEvent `json:"event,omitempty"`
+	FeaturesOmitted   int                 `json:"features_omitted,omitempty"`
+	MentionsOmitted   int                 `json:"mentions_omitted_for_budget,omitempty"`
+	PagesOmitted      int                 `json:"pages_omitted_for_budget,omitempty"`
+	VariantsTruncated int                 `json:"variants_truncated,omitempty"`
 
 	selectedVariant string
 }
@@ -98,10 +99,33 @@ func (s *Server) toolGetProduct(ctx context.Context, raw json.RawMessage) (any, 
 		displayLimit = *limit
 	}
 	detail.LimitMentions(displayLimit)
-	return fitProductDetail(detail)
+	var event *productDetailEvent
+	if today, ok := eventToolDate(ctx); ok && isEventProduct(detail.Product) {
+		event = s.readProductEvent(ctx, today, detail.Product)
+	}
+	if event == nil || len(event.LaterEditions) == 0 {
+		return fitProductDetailWithEvent(detail, event)
+	}
+	// The editions are a suggestion: they give way to the record and its texts.
+	// Without room for any, the list is absent, because an empty one says that none exist.
+	record, err := fitProductDetailWithEvent(detail, &productDetailEvent{Result: event.Result})
+	if err != nil {
+		return nil, err
+	}
+	for n := len(event.LaterEditions); n > 0; n-- {
+		out, err := fitProductDetailWithEvent(detail, &productDetailEvent{event.Result, event.LaterEditions[:n]})
+		if err == nil && (detail.ProductTextFields == nil || out.TextsOmitted == record.TextsOmitted) {
+			return out, nil
+		}
+	}
+	return record, nil
 }
 
 func fitProductDetail(detail graph.ProductDetailWithMentions) (productDetailOut, error) {
+	return fitProductDetailWithEvent(detail, nil)
+}
+
+func fitProductDetailWithEvent(detail graph.ProductDetailWithMentions, event *productDetailEvent) (productDetailOut, error) {
 	featureCount, pageCount, mentionCount := len(detail.Features), len(detail.Pages), 0
 	if detail.ProductMentionFields != nil {
 		mentionCount = len(detail.Mentions)
@@ -131,6 +155,7 @@ func fitProductDetail(detail graph.ProductDetailWithMentions) (productDetailOut,
 		mentions := firstMention + max(0, remaining-extraPages)
 		out := productDetailOut{
 			ProductDetailWithMentions: detail,
+			Event:                     event,
 			FeaturesOmitted:           featureCount - features,
 			MentionsOmitted:           mentionCount - mentions,
 			PagesOmitted:              pageCount - pages,

@@ -37,6 +37,7 @@ type evalAgentOptions struct {
 	engineDigest                                                                   string
 	historyProfile                                                                 string
 	stopFile, embedLedger, embedCap, embedPrice                                    string
+	today                                                                          *time.Time
 	bindInvocation                                                                 bool
 	exactScope                                                                     bool
 	legs                                                                           map[string]bool
@@ -151,6 +152,14 @@ func runEvalAgent(args []string, stderr io.Writer) int {
 	fs.StringVar(&opt.allotment, "allotment", "", "run allotment in USD")
 	fs.StringVar(&opt.only, "only", "", "comma-separated frozen question row IDs")
 	fs.StringVar(&opt.route, "route", evalAskRoute, "agent route (ask or responses)")
+	fs.Func("today", "fixed UTC prompt date (YYYY-MM-DD) for the run", func(raw string) error {
+		today, err := time.Parse(time.DateOnly, raw)
+		if err != nil {
+			return err
+		}
+		opt.today = &today
+		return nil
+	})
 	fs.StringVar(&opt.historyProfile, "history-profile", evalgate.HistoryCommerce, "history profile for chained responses (webui or commerce)")
 	fs.StringVar(&opt.stopFile, "stop-file", "", "stop on the first provider rate limit and write a JSON marker here")
 	fs.StringVar(&opt.embedLedger, "embed-ledger", "", "existing shared query-embedding reservation and status JSONL")
@@ -275,6 +284,9 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 	default:
 		return fail(errors.New("history profile must be webui or commerce"))
 	}
+	if opt.today != nil && opt.route == evalAskRoute && !cfg.Agent.AskView {
+		return fail(errors.New("--today with --route ask needs GKG_AGENT_ASK_VIEW=true: the old text prompts carry no date"))
+	}
 	if opt.family != "A" && opt.family != "S" {
 		return fail(errors.New("family must be A or S"))
 	}
@@ -342,7 +354,7 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 		}
 	}
 	opt.bindInvocation = slices.ContainsFunc(questions, func(q evalAgentQuestion) bool { return len(q.turns) != 0 })
-	if opt.snapshotID != "" || (opt.route == evalAskRoute && cfg.Agent.AskView) {
+	if opt.snapshotID != "" || opt.today != nil || (opt.route == evalAskRoute && cfg.Agent.AskView) {
 		opt.settingsHash, err = boundEvalAgentSettings(cfg, opt, questions, validManifest)
 		if err != nil {
 			return fail(err)
@@ -463,6 +475,9 @@ func runEvalAgentWithGraph(ctx context.Context, opt evalAgentOptions, cfg config
 		transport.StopOnRateLimit()
 	}
 	options = append(options, agent.WithEvalTransport(transport, ledger.Check))
+	if opt.today != nil {
+		options = append(options, agent.WithEvalToday(*opt.today))
+	}
 	if st != nil {
 		vocab := agent.LoadVocabulary(ctx, cfg.Vocabulary, st, st)
 		options = append(options, agent.WithEvalVocabulary(vocab))

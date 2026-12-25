@@ -17,12 +17,16 @@ import (
 func TestEvalResponsePromptsDeterministicCallerVariants(t *testing.T) {
 	var cfg config.Config
 	got := EvalResponsePrompts(cfg)
-	if !maps.Equal(got, EvalResponsePrompts(cfg)) || len(got) != 3 {
-		t.Fatal("eval must bind stable default, append and replace prompt variants")
+	if !maps.Equal(got, EvalResponsePrompts(cfg)) || len(got) != 4 {
+		t.Fatal("eval must bind stable default, append and replace prompt variants and the event rule")
+	}
+	if want := (EvalResponsePrompt{System: fmt.Sprintf(wantEventRule, "0001-01-01")}); got["event"] != want {
+		t.Errorf("event settings entry = %+v, want %+v", got["event"], want)
 	}
 	for _, mode := range []string{"default", "append", "replace"} {
 		prompt := got[mode]
 		for _, system := range []string{prompt.System, prompt.FinalSystem} {
+			assertResponseDateRules(t, system, "")
 			if strings.Contains(system, `<caller_instructions nonce="`) != (mode != "default") ||
 				strings.Contains(system, "GitHub-flavoured Markdown") != (mode != "replace") ||
 				strings.Contains(system, answerLanguageRule) != (mode != "replace") {

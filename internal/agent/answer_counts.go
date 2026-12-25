@@ -50,6 +50,13 @@ func recordAnswerProjection(ctx context.Context, cards, alternatives, sources, d
 	}
 }
 
+func recordWithheldEventCards(ctx context.Context, withheld int) {
+	if t := currentAnswerTelemetry(ctx); t != nil {
+		t.counts.WithheldEventCards = withheld
+		t.publish(ctx)
+	}
+}
+
 func recordDroppedMarkers(ctx context.Context, dropped int) {
 	if t := currentAnswerTelemetry(ctx); t != nil {
 		t.counts.DroppedMarkers = dropped

@@ -13,6 +13,7 @@ import (
 	"github.com/alessiosavi/go-knowledge-graph/internal/api"
 	"github.com/alessiosavi/go-knowledge-graph/internal/argerr"
 	"github.com/alessiosavi/go-knowledge-graph/internal/chunkread"
+	"github.com/alessiosavi/go-knowledge-graph/internal/eventdate"
 	"github.com/alessiosavi/go-knowledge-graph/internal/graph"
 	"github.com/alessiosavi/go-knowledge-graph/internal/obs"
 	"github.com/alessiosavi/go-knowledge-graph/internal/search"
@@ -21,16 +22,17 @@ import (
 // Result shapes mirror the REST/MCP wire vocabulary so the model, the
 // evidence array and the UI share one language.
 type searchHitOut struct {
-	Domain     *string  `json:"domain,omitempty"`
-	Kind       string   `json:"kind"`
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Score      *float64 `json:"score,omitempty"`
-	Snippet    *string  `json:"snippet,omitempty"`
-	DocumentID string   `json:"document_id,omitempty"`
-	Store      string   `json:"store,omitempty"`
-	ProductID  string   `json:"product_id,omitempty"`
-	Brand      string   `json:"brand,omitempty"`
+	Domain     *string           `json:"domain,omitempty"`
+	Kind       string            `json:"kind"`
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Score      *float64          `json:"score,omitempty"`
+	Snippet    *string           `json:"snippet,omitempty"`
+	DocumentID string            `json:"document_id,omitempty"`
+	Store      string            `json:"store,omitempty"`
+	ProductID  string            `json:"product_id,omitempty"`
+	Brand      string            `json:"brand,omitempty"`
+	Event      *eventdate.Result `json:"event,omitempty"`
 
 	Match         string  `json:"match,omitempty"`
 	Key           *string `json:"key,omitempty"`
@@ -447,6 +449,9 @@ func (s *Server) toolSearch(ctx context.Context, raw json.RawMessage) (any, erro
 	out, err := s.searchHits(ctx, args)
 	if err != nil {
 		return nil, err
+	}
+	if today, ok := eventToolDate(ctx); ok {
+		s.enrichEventHits(ctx, today, out.Hits)
 	}
 	if args.Kind == "auto" || args.Kind == "product" || answerMode(ctx) != nil {
 		fitted, err := fitSearchHits(out)

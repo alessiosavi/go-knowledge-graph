@@ -23,6 +23,7 @@ type AgentCounts struct {
 	ProductSearchErrors              int    `json:"product_search_errors"`
 	OpenedProducts                   int    `json:"opened_products"`
 	OpenedPassages                   int    `json:"opened_passages"`
+	WithheldEventCards               int    `json:"withheld_event_cards"`
 	Cards                            *int   `json:"cards,omitempty"`
 	Alternatives                     *int   `json:"alternatives,omitempty"`
 	Sources                          *int   `json:"sources,omitempty"`

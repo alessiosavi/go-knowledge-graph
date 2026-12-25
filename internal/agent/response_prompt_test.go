@@ -241,10 +241,11 @@ func TestResponsePromptsCallerNonce(t *testing.T) {
 		seen[nonce] = true
 		open := strings.Index(system, match[0])
 		close := `</caller_instructions nonce="` + nonce + `">`
-		if system[open:] != match[0]+in.instructions+close || strings.Count(system, close) != 1 || !strings.Contains(system[:open], nonce) {
+		caller := match[0] + in.instructions + close + "\n"
+		if !strings.HasPrefix(system[open:], caller) || strings.Count(system, close) != 1 || !strings.Contains(system[:open], nonce) {
 			t.Error("instructions must be verbatim and terminate only at the matching nonce")
 		}
-		if !strings.HasSuffix(got.finalSystem, match[0]+in.instructions+close) {
+		if strings.Count(got.finalSystem, caller) != 1 {
 			t.Error("the budget-final prompt must carry the same instructions and nonce")
 		}
 	}

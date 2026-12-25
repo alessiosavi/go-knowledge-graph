@@ -272,7 +272,7 @@ func searchHitSize(hit searchHitOut) (int, error) {
 }
 
 func compactSearchProduct(hit searchHitOut, budget int) (searchHitOut, int, error) {
-	compact := searchHitOut{Kind: hit.Kind, ID: hit.ID, Title: hit.Title}
+	compact := searchHitOut{Kind: hit.Kind, ID: hit.ID, Title: hit.Title, Event: hit.Event}
 	size, err := searchHitSize(compact)
 	if err != nil || size <= budget {
 		return compact, size, err

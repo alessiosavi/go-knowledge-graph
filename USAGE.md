@@ -786,6 +786,46 @@ evidence. Each list keeps its first-citation order and the lists share the
 effective product limit, with `products` taking priority. A product cited
 in both roles appears in `products` only.
 
+For courses and events, `search` hits and `get_product` records in tool evidence
+include an `event` field when the date read succeeds. The last word of the
+subcategory determines whether a product is a course or event. An empty
+subcategory falls back to the category.
+The server compares dates in the title and schedule texts with the UTC request
+date. A schedule text key has an underscore-separated segment equal to `date`,
+`dates`, `datetime`, `day`, `days`, `start`, `end`, `starts`, `ends`, `schedule`,
+`scheduled`, `rescheduled`, `postponed`, `session`, `sessions`, `meeting`, `time`,
+or `when`. A segment that names another kind of date excludes the key: birth,
+revision, update, publication, issue, creation, registration, deadline, launch,
+release, expiry, production, delivery, shipping or availability. A key such as
+`rescheduled_from` or `postponed_from` is excluded too: it names a day the event
+was moved away from.
+
+Today counts as ahead, and dates more than 10 years earlier are ignored.
+The `status` sentence says whether the event is over, still to come, partly
+over, or has no readable date. The `dates` array lists up to eight of the latest
+distinct dates in ascending order, each with its source key and a `past`
+boolean. When a numeric date can be read as either past or ahead, the array
+uses the original date text and omits `past`. If no date is known to be ahead
+and such a date exists, the status reads `As of <day> it is unclear whether
+this event is over: one of its dates can be read in two ways.`
+
+Both card lists omit events that are over before applying the shared product
+limit. Events with unclear or missing schedule dates remain eligible. If the
+date read for cards fails or times out, the answer keeps ordinary cards,
+omits event cards, and includes `event_dates_unavailable` in `warnings`.
+
+The shared structured agent adds the event instructions and UTC date after a
+tool round returns an `event` field, or from the first answer turn when the
+evidence ledger or products on screen reference a course or event. Once
+added, the instructions apply through the final turn.
+
+For an event that is over or has no date, `get_product` also reports
+`editions_still_to_come`: up to five same-store events with similar titles and
+a date ahead, ordered by the first such date. The list is shortened when the
+record and its texts would not fit the result budget otherwise. Each entry has a
+graph `id`, `title` of up to 200 characters, and `date`. An empty array means the
+lookup found none. If the lookup fails or no entry fits, the field is omitted.
+
 `passages` contains up to 10 cited excerpts in first-citation order and can
 link to cards in either list. Linked cards expose the corresponding
 `passage_ids`. Comparison rows show features shared by at least two cards
@@ -1980,6 +2020,7 @@ The same `counts` fields appear in logs and eval rows.
 | `listed_products`, `listed_passages`, `listed_other`, `listed_unopenable` | Complete hits in the first search result after fitting, including how many lack an opening tool in the active mode. A final turn that is trimmed to its token budget can still drop that result. |
 | `product_searches_without_title_match`, `product_search_errors` | Successful product title lookups with zero title matches, and failed product title lookups, respectively. Matches from the product meaning search do not affect either count. |
 | `opened_products`, `opened_passages` | Distinct IDs returned by the model's successful product and passage opens whose result was not clipped. Records the server reads for a trade term are not counted. |
+| `withheld_event_cards` | Products the answer marked that were taken out before the card limit applies, because their event is over or the date read failed. |
 | `cards`, `alternatives`, `sources`, `dropped_markers` | Counts from the final answer projection. Responses counts include optional fields even when the caller omits them from `include`. Text answers have no `cards`, `alternatives` or `sources`. |
 | `unknown_tools`, `tool_errors`, `refused_tools` | Unregistered tool names, failed executions, and refused calls. An unknown tool can also be counted as a failure or refusal. Calls discarded before they run, by the token preflight or a compaction turn, are not counted. |
 
@@ -2306,6 +2347,12 @@ the arm and configured agent model. Its genesis is the SHA-256 of the header
 line including the newline. `--family A` is the default. Use `--family S`
 for smoke, probe or warm-up runs.
 
+Use `--today YYYY-MM-DD` to fix the UTC date used for event evidence and
+instructions for the whole evaluation, including conversation turns on either
+route. Without it, each request uses its start date. With `--route ask` it needs
+`GKG_AGENT_ASK_VIEW=true`. The settings hash binds the date policy so a run can
+resume across midnight.
+
 Each question must set a boolean `sse`. A value of `true` exercises
 `POST /v1/agent/ask` with `Accept: text/event-stream`.
 With `GKG_AGENT_ASK_VIEW=true`, the text route uses the shared agent run and
@@ -2338,7 +2385,7 @@ rows are kept and the interrupted question or turn is retried. Set a model
 output token limit at or below the LLM ledger's `output_ceiling_tokens`.
 An explicitly empty `--stop-file` exits with code 2. A stop path that names
 the output, the LLM ledger or the embedding ledger also exits with code 2,
-including when the paths are linked.
+including when an existing path is a link to it.
 
 Pass `--embed-ledger PATH`, `--embed-cap USD` and `--embed-price USD` together
 to meter query embeddings. Start with an existing empty file with mode

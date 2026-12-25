@@ -121,7 +121,7 @@ func (s *Server) applyResponseTerm(ctx context.Context, question, domain string,
 		// The fallback goes directly to the shared tools-less final turn.
 		candidate.Tools, candidate.ToolChoice = nil, ""
 	} else {
-		shapes = append(shapes, candidate)
+		shapes = append(shapes, applied.withEventRule(candidate))
 	}
 	for _, shape := range shapes {
 		if err := s.responsePreflight(shape); err != nil {

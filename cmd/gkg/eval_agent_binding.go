@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/alessiosavi/go-knowledge-graph/internal/agent"
 	"github.com/alessiosavi/go-knowledge-graph/internal/config"
@@ -18,6 +19,11 @@ func boundEvalAgentSettings(cfg config.Config, opt evalAgentOptions, questions [
 	projected := agent.ProjectEvalSettings(cfg)
 	settings := evalSettingsProjectionWithAgent(cfg, projected)
 	settings["route"] = opt.route
+	today := "request"
+	if opt.today != nil {
+		today = opt.today.Format(time.DateOnly)
+	}
+	settings["today"] = today
 	settings["provider_arm"] = opt.providerArm
 	settings["exact_scope"] = opt.exactScope || opt.route == evalAskRoute
 	settings["leg_overrides"] = search.EvalLegSettings(opt.legs)
