@@ -28,12 +28,12 @@ func EngineForConfig(cfg config.Config) obs.AgentEngine {
 		PromptsSHA256: settings.SHA256(prompts), ToolsSHA256: settings.SHA256(tools),
 	}
 	payload, err := json.Marshal(struct {
-		Version       int // Raise it when the server's own answer rules change, such as which cards it shows.
+		Version       int // Raise it when the server's own answer rules change, such as which cards it shows or what a search lists.
 		PromptsSHA256 string
 		ToolsSHA256   string
 		Settings      EvalSettings
 		Reads         map[string]any
-	}{2, engine.PromptsSHA256, engine.ToolsSHA256, ProjectEvalSettings(cfg), engineReads(cfg)})
+	}{3, engine.PromptsSHA256, engine.ToolsSHA256, ProjectEvalSettings(cfg), engineReads(cfg)})
 	if err == nil {
 		engine.Digest = settings.SHA256(payload)
 	}

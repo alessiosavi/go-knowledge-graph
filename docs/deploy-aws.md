@@ -108,8 +108,9 @@ least 1 second and at least 5 seconds below the sync wait. An HTTP timeout of
 
 `GKG_AGENT_SEARCH_PRODUCTS` (`agent.search_products`) caps product hits in mixed
 searches outside answer mode (default 3, valid integers 1–20, at most half the
-result limit). In answer mode, products get up to half and passages fill the
-rest. The agent's whole-description search rule requires
+result limit). In answer mode, mixed search lists up to 20 products (the limit if
+lower, half of it above 40), with room for passages of at least half the limit
+beside them. The agent's whole-description search rule requires
 `GKG_PRODUCT_TEXT_SEARCH=on` in the serving process. `make box-env` does not
 copy `GKG_PRODUCT_TEXT_*`: on a box that uses product value search, set them in
 `box.secrets.env` again after each run and before the upload.

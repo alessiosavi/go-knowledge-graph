@@ -230,7 +230,7 @@ func TestAnswerMixedSearchMeaningFillsProductSlots(t *testing.T) {
 	}
 	st := mixedSearchFixture(2, 30)
 	st.texts = func(ctx context.Context, _ []float64, domain string, limit int, exclude []string) (graph.ProductTextSearchResult, error) {
-		if domain != answerTestDomain || limit != 8 || !slices.Equal(exclude, []string{"product-00", "product-01"}) {
+		if domain != answerTestDomain || limit != 18 || !slices.Equal(exclude, []string{"product-00", "product-01"}) {
 			t.Errorf("meaning lookup: domain=%q limit=%d exclude=%v", domain, limit, exclude)
 		}
 		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > cfg.ProductText.AutoBudget() {
@@ -246,20 +246,64 @@ func TestAnswerMixedSearchMeaningFillsProductSlots(t *testing.T) {
 	s := &Server{cfg: cfg, store: st, emb: &meaningSearchEmbedder{}}
 	ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
 	out, _ := meaningSearchResult(t, ctx, s, `{"query":"reading lamp","kind":"auto","limit":20}`)
-	if out.ProductsError != "" || out.MeaningError != "" || len(out.Hits) != 20 {
-		t.Fatalf("want 20 hits and no errors, got %+v", out)
+	if out.ProductsError != "" || out.MeaningError != "" || len(out.Hits) != 30 {
+		t.Fatalf("want 30 hits and no errors, got %+v", out)
 	}
 	for i, hit := range out.Hits {
 		kind, match := "chunk", ""
 		switch {
 		case i < 2:
 			kind, match = "product", "title"
-		case i < 10:
+		case i < 20:
 			kind, match = "product", "meaning"
 		}
 		if hit.Kind != kind || hit.Match != match {
 			t.Errorf("hit %d = %s/%s, want %s/%s", i, hit.Kind, hit.Match, kind, match)
 		}
+	}
+}
+
+func TestAnswerMixedSearchOmitsExtraProductsFirst(t *testing.T) {
+	for _, meaning := range []bool{false, true} {
+		t.Run(fmt.Sprintf("meaning=%t", meaning), func(t *testing.T) {
+			st := mixedSearchFixture(20, 20)
+			short := st.products
+			st.products = func(ctx context.Context, query, domain string, limit int) ([]graph.Product, error) {
+				products, err := short(ctx, query, domain, limit)
+				for i := range products {
+					products[i].Title = strings.Repeat("𠮷", 200)
+					products[i].Brand = strings.Repeat("𠮷", 80)
+				}
+				return products, err
+			}
+			for i := range st.chunks {
+				st.chunks[i].Title = strings.Repeat("𠮷", 200)
+			}
+			s := &Server{store: st, cfg: config.Config{ProductText: config.ProductTextConfig{Search: meaning}}}
+			ctx := context.WithValue(withDomain(t.Context(), answerTestDomain), answerModeKey{}, &answerLoopState{})
+			result, err := s.toolSearch(ctx, json.RawMessage(`{"query":"reading lamp"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := result.(searchOut)
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			products := len(out.Hits) - 10
+			if products < 10 || products >= 20 || out.HitsOmitted != 20-products || len(raw) > toolResultCap {
+				t.Fatalf("got %d hits, %d omitted, %d bytes, want only extra products omitted", len(out.Hits), out.HitsOmitted, len(raw))
+			}
+			for i, hit := range out.Hits {
+				want := fmt.Sprintf("product-%02d", i)
+				if i >= products {
+					want = fmt.Sprintf("passage-%02d", i-products)
+				}
+				if hit.ID != want || hit.Title == "" {
+					t.Errorf("hit %d = %s with title %t, want %s with its title", i, hit.ID, hit.Title != "", want)
+				}
+			}
+		})
 	}
 }
 
