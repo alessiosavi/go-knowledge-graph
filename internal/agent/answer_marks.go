@@ -2,6 +2,8 @@ package agent
 
 import (
 	"cmp"
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -120,6 +122,16 @@ func (m markResult) summary(text string) string {
 		return cleaned
 	}
 	return cleanSummary(text, m.Spans)
+}
+
+// shownText is the summary as a reader sees it, with JSON escapes decoded.
+func (m markResult) shownText(text string) string {
+	text = m.summary(text)
+	var value any
+	if m.json && json.Unmarshal([]byte(text), &value) == nil {
+		return fmt.Sprint(value)
+	}
+	return text
 }
 
 // replaceLeftoverLabels handles citation groups the resolver could not match.

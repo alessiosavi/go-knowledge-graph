@@ -3011,11 +3011,12 @@ components:
           type: array
           maxItems: 10
           description: |
-            Product cards. When the model opened no product record, only products
-            in context.product_ids and products known from the stored conversation
-            have cards. When it opened at least one, every product it cites can
-            have a card, opened or not. Turns answered through a trade term have a
-            stricter check of their own. Events that are over are omitted. Events with unclear
+            Product cards. Cited products in context.product_ids and those known
+            from the stored conversation can always have one. Any other cited product
+            needs the model to have opened its record, or to have opened another
+            record and to name it: output_text holds more than half of the
+            different words of its title. Turns answered through a
+            trade term have a stricter check of their own. Events that are over are omitted. Events with unclear
             or missing schedule dates remain eligible. If the date read for cards
             fails or times out, the answer omits event cards and keeps ordinary cards.
           items:

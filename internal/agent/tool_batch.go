@@ -220,9 +220,9 @@ func (s *Server) runToolBatch(ctx context.Context, calls []toolCall, transcript 
 				result = capTranscriptResult(raw, limit)
 				call.Truncated, transcript.clipped = true, true
 			}
-			if answer != nil && answer.openedRound == 0 && call.Err == nil && encErr == nil && !call.Truncated {
+			if answer != nil && call.Err == nil && encErr == nil && !call.Truncated {
 				if record, ok := outcome.result.(productDetailOut); ok && record.ProductID != "" {
-					answer.openedRound = len(transcript.roundStarts)
+					answer.recordOpened(record.ProductID, len(transcript.roundStarts))
 				}
 			}
 			transcript.bytes += len(result)

@@ -173,7 +173,7 @@ func TestAnswerHTTPCardTextsFromModelVisibleTools(t *testing.T) {
 		scriptedCall{"search", "search", `{"query":"lamp intensity","kind":"product","limit":3}`},
 		scriptedCall{"find", "find_products", `{"query":"lamp intensity"}`},
 		scriptedCall{"repeat", "get_product", `{"id":"a","with_texts":true}`},
-	), contentReply("Lamps [["+lampA+"]], [["+lampC+"]], [["+cutCard.ProductID+"]], and [["+fullCard.ProductID+"]]."))
+	), contentReply("Lamp A [["+lampA+"]], Lamp C [["+lampC+"]], Lamp D [["+cutCard.ProductID+"]], and Lamp E [["+fullCard.ProductID+"]]."))
 	s.cfg.Agent.AnswerEnabled = true
 	s.cfg.ProductText.Search = true
 	s.emb = graphtest.ProductTextEmbedder{}

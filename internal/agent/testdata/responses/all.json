@@ -90,7 +90,7 @@
   },
   "id": "ask_000000000000000000000000",
   "object": "agent.response",
-  "output_text": "Try Lamp A, Lamp B. See. ",
+  "output_text": "Try Lamp A, Lamp B. See. Or Lamp C ",
   "passages": [
     {
       "chunk_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-c0",

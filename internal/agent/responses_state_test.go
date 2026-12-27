@@ -132,8 +132,8 @@ func TestResponseStoresOriginalQuestion(t *testing.T) {
 }
 
 func TestResponsePrefixRecoveryJourney(t *testing.T) {
-	const output = "Lamps A and B fit. See the manuals."
-	const modelText = "Lamps A and B[[shop.example:" + lampA + ", " + lampB + ", shop.example:unknown]] fit. " +
+	const output = "Lamp A and Lamp B fit. See the manuals."
+	const modelText = "Lamp A and Lamp B[[shop.example:" + lampA + ", " + lampB + ", shop.example:unknown]] fit. " +
 		"See the manuals [[chunk id: " + responseChunkA + "]] [[manual:" + responseChunkB + "]]."
 	tools := toolCallsReply(
 		scriptedCall{"search", "search", lampSearch},

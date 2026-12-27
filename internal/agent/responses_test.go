@@ -403,7 +403,7 @@ func TestResponsesGoldens(t *testing.T) {
 	}
 	populated := []stubResponse{
 		withResponseUsage(toolCallsReply(append(retrieval, scriptedCall{"open", "get_product", `{"id":"a"}`})...), retrievalUsage),
-		withResponseUsage(contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]. See [["+responseChunkA+"]]. [[!alt:"+lampC+"]]"), `{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}`),
+		withResponseUsage(contentReply("Try Lamp A [["+lampA+"]], Lamp B [["+lampB+"]]. See [["+responseChunkA+"]]. Or Lamp C [[!alt:"+lampC+"]]"), `{"prompt_tokens":20,"completion_tokens":7,"total_tokens":27}`),
 	}
 	for _, fixture := range []struct {
 		name, fields, status string

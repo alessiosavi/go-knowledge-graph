@@ -25,7 +25,7 @@
   "domain": "catalog",
   "id": "ask_000000000000000000000000",
   "object": "agent.response",
-  "output_text": "Try Lamp A, Lamp B. See. ",
+  "output_text": "Try Lamp A, Lamp B. See. Or Lamp C ",
   "products": [
     {
       "product_id": "shop.example:1031",

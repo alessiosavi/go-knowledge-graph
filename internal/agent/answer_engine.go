@@ -33,7 +33,7 @@ func EngineForConfig(cfg config.Config) obs.AgentEngine {
 		ToolsSHA256   string
 		Settings      EvalSettings
 		Reads         map[string]any
-	}{3, engine.PromptsSHA256, engine.ToolsSHA256, ProjectEvalSettings(cfg), engineReads(cfg)})
+	}{4, engine.PromptsSHA256, engine.ToolsSHA256, ProjectEvalSettings(cfg), engineReads(cfg)})
 	if err == nil {
 		engine.Digest = settings.SHA256(payload)
 	}
