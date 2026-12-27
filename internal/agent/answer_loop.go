@@ -221,7 +221,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 		cards, docs = run.term.askCards, run.term.askDocs
 	default:
 		productIDs := slices.Concat(marks.Products, marks.Alternatives)
-		if len(marks.Products) != 0 || capture {
+		if len(productIDs) != 0 || capture {
 			productIDs = append(productIDs, result.requested...)
 		}
 		cards, err = s.hydrateMarkedCards(ctx, req.Domain, productIDs, run, &marks)
@@ -308,7 +308,7 @@ func (run *answerRun) withholdUnopenedCards(ctx context.Context, marks *markResu
 			return true
 		}
 		if reply == nil {
-			reply = productNameWords(marks.summary(run.Text))
+			reply = productNameWords(marks.shownText(run.Text))
 		}
 		card, found := cards.Cards[id]
 		return found && !namesProduct(reply, card.Title)
@@ -336,7 +336,7 @@ func namesProduct(reply map[string]bool, title string) bool {
 			common++
 		}
 	}
-	return len(words) == 0 || 2*common > len(words)
+	return 2*common > len(words)
 }
 
 type cardEligibilityStore interface {

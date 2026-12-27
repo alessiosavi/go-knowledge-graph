@@ -44,6 +44,8 @@ func TestCardsNeedAnOpenedRecord(t *testing.T) {
 			"Lamp A [[" + lampA + "]] fits. Another lamp [[!alt: " + lampB + "]] is smaller.", []string{lampA}, 1},
 		{"one opened, the other on screen", `"context":{"product_ids":["` + lampB + `"]}`, []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
 			"Lamp A [[" + lampA + "]] is brighter than this one [[" + lampB + "]].", []string{lampA, lampB}, 0},
+		{"one opened, the other named in escaped JSON", "", []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
+			`{"best":"Lamp A [[` + lampA + `]]","second":"L\u0061mp \u0042 [[` + lampB + `]]"}`, []string{lampA, lampB}, 0},
 		{"on screen", `"context":{"product_ids":["` + lampB + `"]}`, []scriptedCall{{"s", "search", lampSearch}}, both, []string{lampB}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,6 +78,23 @@ func TestCardOfAnUnopenedVariantOnScreen(t *testing.T) {
 	s.cfg.Agent.AnswerEnabled = true
 	out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"context":{"product_ids":["`+variant+`"]}`)))
 	assertTermCards(t, out, []string{lampA})
+}
+
+// A reply without a best product still resolves the variant on screen.
+func TestAlternativeCardOfAnUnopenedVariantOnScreen(t *testing.T) {
+	const variant = "shop.example:variant"
+	for _, calls := range [][]scriptedCall{
+		{{"s", "search", lampSearch}},
+		{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
+	} {
+		store := &responseAliasStore{answerHTTPStore: answerJourneyStore(), aliases: map[string]string{variant: lampB}}
+		s, _ := newAnswerTestServer(t, store, 2, toolCallsReply(calls...), contentReply("This one could work [[!alt: "+lampB+"]]."))
+		s.cfg.Agent.AnswerEnabled = true
+		out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"],"store":false,"context":{"product_ids":["`+variant+`"]}`)))
+		if got := string(out["alternatives"]); !strings.Contains(got, lampB) {
+			t.Errorf("%d calls: alternatives = %s, want Lamp B", len(calls), got)
+		}
+	}
 }
 
 // The final turn drops the latest tool rounds when its prompt is too long.

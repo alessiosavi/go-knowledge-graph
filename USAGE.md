@@ -786,9 +786,9 @@ that the final prompt had to drop for its token budget does not count. Its text
 can still name products from a search list, for example to say that none of them
 is what the shopper asked for. Products in `context.product_ids` and products
 known from the stored conversation keep their cards. When the model opened at
-least one record, a cited product it did not open has a card only if the text
-names it, which takes more than half of the words of its title. The card limit and
-the event rules below still apply. Turns answered through a trade term have a
+least one record, any other cited product it did not open has a card only if the
+text names it, which takes more than half of the different words of its title. The
+card limit and the event rules below still apply. Turns answered through a trade term have a
 stricter check of their own.
 A reply can therefore still include cards even when `output_text` says nothing
 meets the request. Read `output_text` for the verdict.
