@@ -124,14 +124,26 @@ func (m markResult) summary(text string) string {
 	return cleanSummary(text, m.Spans)
 }
 
-// shownText is the summary as a reader sees it, with JSON escapes decoded.
+// shownText is the summary as a reader sees it. Of a JSON reply it keeps the
+// keys, strings and numbers, with escapes decoded.
 func (m markResult) shownText(text string) string {
 	text = m.summary(text)
-	var value any
-	if m.json && json.Unmarshal([]byte(text), &value) == nil {
-		return fmt.Sprint(value)
+	if !m.json {
+		return text
 	}
-	return text
+	var words strings.Builder
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return words.String()
+		}
+		switch token.(type) {
+		case string, json.Number:
+			fmt.Fprintln(&words, token)
+		}
+	}
 }
 
 // replaceLeftoverLabels handles citation groups the resolver could not match.
