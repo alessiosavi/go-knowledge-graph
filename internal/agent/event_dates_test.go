@@ -323,7 +323,7 @@ func TestEventPastCardsDoNotConsumeCardLimit(t *testing.T) {
 			scriptedCall{"search", "search", lampSearch},
 			scriptedCall{"open", "get_product", `{"id":"a"}`},
 		),
-		contentReply("The course [["+lampA+"]] is over. Its next edition [["+lampB+"]] starts tomorrow."),
+		contentReply("The Fixture course [["+lampA+"]] is over. Its next edition [["+lampB+"]] starts tomorrow."),
 	)
 	s.cfg.Agent.ParallelTools = 1
 	s.cfg.Agent.AnswerEnabled = true

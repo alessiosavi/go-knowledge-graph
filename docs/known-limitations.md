@@ -343,7 +343,9 @@ reported total counts the available associations when either status is set.
   products on screen or known from the stored conversation, so a fitting product
   cited straight from a search list has no card. Reading a passage linked to a
   product does not count as opening its record. When the model opened any record,
-  products it cites can have cards without having been opened. A reply that marks
+  products it cites can have cards without having been opened, if the reply holds
+  more than half of the words of their title. A product it names in another way,
+  such as by code only, then has no card. A reply that marks
   only alternatives does not resolve variant IDs on screen, so such a product can
   lose its card.
 - Answer HTML uses the reader’s sanitized Markdown pipeline, with all images

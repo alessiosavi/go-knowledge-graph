@@ -50,8 +50,8 @@ type answerRun struct {
 	maxProducts int
 	term        *termTurn
 	date        *time.Time
-	openedRound int      // First tool round that gave the model a product record, or 0.
-	carried     []string // Products known before the first tool call.
+	opened      map[string]int // Product records the model read, by the first tool round that gave each.
+	carried     []string       // Products known before the first tool call.
 }
 
 type answerModeKey struct{}
@@ -240,7 +240,7 @@ func (s *Server) finishAnswer(ctx context.Context, req answerRequest, run answer
 			run.term.restrictPassageDocuments(docs)
 		}
 	}
-	run.withholdUnopenedCards(ctx, &marks, result.requested, cards.Resolved)
+	run.withholdUnopenedCards(ctx, &marks, result.requested, cards)
 	eventDatesUnavailable := run.date != nil && s.withholdEventCards(ctx, *run.date, &marks, cards)
 	marks.capProducts(run.maxProducts)
 	answer := buildMarkedAnswer(run, marks, cards, docs, req.Domain)
@@ -276,23 +276,67 @@ func (run *answerRun) resolveMarks() markResult {
 	return marks
 }
 
-// withholdUnopenedCards drops the cards of a run that read no product record.
-// Such a run marks products from a search list, often to say that none of them
-// is what the shopper asked for. Products on screen or known from the stored
-// conversation keep their cards. Term turns have their own stricter filter.
-func (run *answerRun) withholdUnopenedCards(ctx context.Context, marks *markResult, requested []string, resolved map[string]string) {
-	if run.openedRound != 0 || run.term != nil {
+// recordOpened notes the tool round that first gave the model a product record.
+func (run *answerRun) recordOpened(productID string, round int) {
+	if _, ok := run.opened[productID]; ok {
 		return
 	}
+	if run.opened == nil {
+		run.opened = make(map[string]int)
+	}
+	run.opened[productID] = round
+}
+
+// withholdUnopenedCards drops cards of products whose record the model did not
+// read. A run that read no record marks products from a search list, often to
+// say that none of them is what the shopper asked for, so it loses them all. A
+// run that read a record loses only those its reply does not name: their marker
+// stands beside something else. Products on screen or known from the stored
+// conversation keep their cards. Term turns have their own stricter filter.
+func (run *answerRun) withholdUnopenedCards(ctx context.Context, marks *markResult, requested []string, cards graph.ProductCards) {
+	if run.term != nil {
+		return
+	}
+	var reply map[string]bool
 	withheld := func(id string) bool {
-		return !slices.Contains(run.carried, id) && !slices.ContainsFunc(requested, func(alias string) bool {
-			return alias == id || resolved[alias] == id
-		})
+		if _, ok := run.opened[id]; ok || slices.Contains(run.carried, id) || slices.ContainsFunc(requested, func(alias string) bool {
+			return alias == id || cards.Resolved[alias] == id
+		}) {
+			return false
+		}
+		if len(run.opened) == 0 {
+			return true
+		}
+		if reply == nil {
+			reply = productNameWords(marks.summary(run.Text))
+		}
+		card, found := cards.Cards[id]
+		return found && !namesProduct(reply, card.Title)
 	}
 	marked := len(marks.Products) + len(marks.Alternatives)
 	marks.Products = slices.DeleteFunc(marks.Products, withheld)
 	marks.Alternatives = slices.DeleteFunc(marks.Alternatives, withheld)
 	recordWithheldUnopenedCards(ctx, marked-len(marks.Products)-len(marks.Alternatives))
+}
+
+func productNameWords(text string) map[string]bool {
+	words := make(map[string]bool)
+	for _, word := range graph.ProductSearchTokens(graph.FoldProductSearchText(text)) {
+		words[word] = true
+	}
+	return words
+}
+
+// namesProduct reports whether the reply holds more than half of the title's words.
+func namesProduct(reply map[string]bool, title string) bool {
+	words := productNameWords(title)
+	common := 0
+	for word := range words {
+		if reply[word] {
+			common++
+		}
+	}
+	return len(words) == 0 || 2*common > len(words)
 }
 
 type cardEligibilityStore interface {

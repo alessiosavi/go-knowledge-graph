@@ -146,7 +146,7 @@ func TestAnswerJourneyProductLimit(t *testing.T) {
 					scriptedCall{"chunks", "get_chunks", `{"ids":["` + responseChunkA + `","` + responseChunkB + `"],"with_products":false}`},
 					scriptedCall{"open", "get_product", `{"id":"a"}`},
 				),
-				contentReply("Pick Lamp A [["+lampA+"]]. See [["+responseChunkA+"]] [["+responseChunkB+"]]. [[!alt:"+lampB+", "+lampC+"]]"),
+				contentReply("Pick Lamp A [["+lampA+"]]. See [["+responseChunkA+"]] [["+responseChunkB+"]]. Lamp B and Lamp C fit too [[!alt:"+lampB+", "+lampC+"]]"),
 			)
 			cfg.Agent.Enabled = true
 			cfg.Agent.AnswerEnabled = true
@@ -420,7 +420,7 @@ func TestAnswerJourneyFollowUp(t *testing.T) {
 			scriptedCall{"find", "search", lampSearch},
 			scriptedCall{"open", "get_product", `{"id":"a"}`},
 		),
-		contentReply("Try A [["+lampA+"]] and B [["+lampB+"]]."),
+		contentReply("Try Lamp A [["+lampA+"]] and Lamp B [["+lampB+"]]."),
 		toolCallReply("find", "search", lampSearch),
 		contentReply("A [["+lampA+"]] weighs less than B [["+lampB+"]]."),
 	)

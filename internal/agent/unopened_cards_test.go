@@ -38,6 +38,12 @@ func TestCardsNeedAnOpenedRecord(t *testing.T) {
 		{"only listed", "", []scriptedCall{{"s", "search", lampSearch}}, listed, nil, 2},
 		{"failed open", "", []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", "{}"}}, both, nil, 2},
 		{"one opened", "", []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}}, both, []string{lampA, lampB}, 0},
+		{"one opened, the other not named", "", []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
+			"Lamp A [[" + lampA + "]] fits your desk [[" + lampB + "]].", []string{lampA}, 1},
+		{"one opened, half of the other's name", "", []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
+			"Lamp A [[" + lampA + "]] fits. Another lamp [[!alt: " + lampB + "]] is smaller.", []string{lampA}, 1},
+		{"one opened, the other on screen", `"context":{"product_ids":["` + lampB + `"]}`, []scriptedCall{{"s", "search", lampSearch}, {"p", "get_product", `{"id":"a"}`}},
+			"Lamp A [[" + lampA + "]] is brighter than this one [[" + lampB + "]].", []string{lampA, lampB}, 0},
 		{"on screen", `"context":{"product_ids":["` + lampB + `"]}`, []scriptedCall{{"s", "search", lampSearch}}, both, []string{lampB}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,8 +57,8 @@ func TestCardsNeedAnOpenedRecord(t *testing.T) {
 			assertTermCards(t, out, tc.want)
 			assertWithheldUnopenedCards(t, logs.String(), tc.withheld)
 			text := string(out["output_text"])
-			if !strings.Contains(text, "Lamp A") || !strings.Contains(text, "Lamp B") || strings.Contains(text, "[[") {
-				t.Errorf("output_text = %s, want both names and no markers", text)
+			if strings.Contains(text, "Lamp A") != strings.Contains(tc.reply, "Lamp A") || strings.Contains(text, "Lamp B") != strings.Contains(tc.reply, "Lamp B") || strings.Contains(text, "[[") {
+				t.Errorf("output_text = %s, want the names of the reply and no markers", text)
 			}
 			if len(tc.want) == 0 && string(out["comparison"]) != "null" {
 				t.Errorf("comparison = %s without cards", out["comparison"])
@@ -96,6 +102,34 @@ func TestTrimmedRecordIsNotOpened(t *testing.T) {
 	}
 }
 
+// Of several opened records, only those the final turn still holds count.
+func TestTrimmedRecordAmongOthersIsNotOpened(t *testing.T) {
+	for _, tc := range []struct {
+		tokens int
+		want   []string
+	}{{9000, []string{lampA}}, {50000, []string{lampA, lampB}}} {
+		store := answerJourneyProductDetailsStore()
+		long := store.details["b"]
+		long.ProductTextFields = &graph.ProductTextFields{
+			Texts: []graph.ProductText{{Key: "long", Text: strings.Repeat("Long text. ", 2000)}},
+		}
+		store.details["b"] = long
+		s, stub := newAnswerTestServer(t, store, 2,
+			toolCallsReply(scriptedCall{"s", "search", lampSearch}, scriptedCall{"a", "get_product", `{"id":"a"}`}),
+			toolCallReply("b", "get_product", `{"id":"b","with_texts":true}`),
+			contentReply("Lamp A [["+lampA+"]] is brighter than the other one [["+lampB+"]]."))
+		s.cfg.Agent.AnswerEnabled = true
+		s.cfg.Agent.CompactTokens = tc.tokens
+		out := checkResponse(t, postResponse(s, responseBody(`,"include":["all"]`)))
+		stub.srv.Close()
+		last := string(stub.requestBodies[len(stub.requestBodies)-1])
+		if len(stub.requestBodies) != 3 || strings.Contains(last, "Long text.") != (len(tc.want) == 2) {
+			t.Fatalf("%d tokens: %d requests, the last one holds the long record: %t", tc.tokens, len(stub.requestBodies), strings.Contains(last, "Long text."))
+		}
+		assertTermCards(t, out, tc.want)
+	}
+}
+
 // The evidence ledger of a stored conversation stands for its earlier reads.
 func TestCardsCarriedByAConversation(t *testing.T) {
 	logs := captureAskLogs(t)
@@ -127,8 +161,8 @@ func TestClippedRecordIsNotOpened(t *testing.T) {
 		if err != nil || len(visible) != 1 || (visible[0] == "{}") != (room == 2) {
 			t.Fatalf("room %d: visible = %v, %v", room, visible, err)
 		}
-		if (answer.openedRound == 1) != (room != 2) {
-			t.Errorf("room %d: openedRound = %d", room, answer.openedRound)
+		if want := map[bool]int{false: 1}[room == 2]; len(answer.opened) != want || answer.opened[lampA] != want {
+			t.Errorf("room %d: opened = %v", room, answer.opened)
 		}
 	}
 }
